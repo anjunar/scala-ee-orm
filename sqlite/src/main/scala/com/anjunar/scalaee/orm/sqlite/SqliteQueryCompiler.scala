@@ -56,6 +56,18 @@ private[orm] final class SqliteQueryCompiler(root: EntityMapping, locales: Seq[S
     val p = s"'$$.\"' || ${Statements.Locale} || '\"'"
     s"$q = case when $value is null then json_remove(coalesce(t.$q, '{}'), $p) else json_set(coalesce(t.$q, '{}'), $p, $value) end"
 
+  /** SQLite's storage classes for the mapping's types (1.1, WP15): integers, reals, the rest as text. */
+  override protected def castExpr(e: String, sqlType: String): String = sqlType match
+    case "int4" | "int8" | "bool" => s"cast($e as integer)"
+    case "float8" | "numeric"     => s"cast($e as real)"
+    case _                        => s"cast($e as text)"
+
+  /** A value array is JSON text (3.4): its elements by `json_each` (1.1, WP15). */
+  override protected def arrayHolds(array: String, value: String): String =
+    s"exists (select 1 from json_each($array) where value = $value)"
+
+  override protected def arrayLength(array: String): String = s"coalesce(json_array_length($array), 0)"
+
   // SQLite has no `distinct on`: distinctRoots keeps the first row of each group by row_number() (1.1, D3)
   override protected def nativeDistinctOn: Boolean = false
 

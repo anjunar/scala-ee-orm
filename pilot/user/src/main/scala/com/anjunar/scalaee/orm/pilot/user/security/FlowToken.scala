@@ -83,9 +83,4 @@ object FlowToken:
     val base = sql"""select t.id from "Security#FlowToken" t join "Core#Credential" c on c.id = t.credential_id
           join "Core#Email" e on e.id = c.e_mail_id where t.purpose = ${FlowPurpose.EmailConfirmation} and t.secret_hash = ${hash}
           and lower(e.value) = ${EMail.canonical(recipient)} and t.used_at is null and t.expires_at > ${now}::timestamp"""
-    s.rows(concat(base, scope, " limit 1").from[FlowToken].from[User]).nonEmpty
-
-  // Fragments do not compose (F-UP14): the pilot joins two by hand
-  private def concat(a: Fragment, b: Fragment, tail: String): Fragment =
-    val joined = a.parts.init ++ Seq(a.parts.last + b.parts.head) ++ b.parts.tail
-    Fragment(joined.init :+ (joined.last + tail), a.args ++ b.args)
+    s.rows((base ++ scope ++ sql" limit 1").from[FlowToken].from[User]).nonEmpty

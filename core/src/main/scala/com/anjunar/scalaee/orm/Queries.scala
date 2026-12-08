@@ -16,13 +16,19 @@ private[orm] final case class QueryBase(
     lim: Option[Int],
     off: Option[Int],
     distinct: Vector[Expr[?]] = Vector.empty,
-    lock: Option[LockWait] = None
+    lock: Option[LockWait] = None,
+    having: Vector[Pred] = Vector.empty
 ):
   def compiler = session.compilerOf(mapping)
 
+  /** A projection's statement and its expressions' codecs; with `having` conditions on the groups (1.1, WP15). */
+  def projected(select: Expr[?], groups: Vector[Expr[?]], sorts2: Vector[Sort]): (Compiled, Vector[Option[core.Codec]]) =
+    if having.isEmpty then compiler.projection(select, preds, groups, sorts ++ sorts2, lim, off, extra)
+    else compiler.projectionHaving(select, preds, groups, having, sorts ++ sorts2, lim, off, extra)
+
   /** The rows of a projection, decoded by the expressions' codecs. */
   def project[R](select: Expr[R], groups: Vector[Expr[?]], sorts2: Vector[Sort]): Vector[R] =
-    val (c, codecs) = compiler.projection(select, preds, groups, sorts ++ sorts2, lim, off, extra)
+    val (c, codecs) = projected(select, groups, sorts2)
     val tuple = select.isInstanceOf[Expr.Tuple[?]]
     session.queryRows(c).map { values =>
       val decoded = values.zip(codecs).map((j, codec) => session.decode(j, codec))
@@ -149,23 +155,29 @@ final class Query2[A <: Root, B <: Root] private[orm] (private[orm] val base: Qu
 final class Projection[T <: Root, R] private[orm] (base: QueryBase, select: Expr[R], groups: Vector[Expr[?]], sorts: Vector[Sort]):
   inline def groupBy(inline body: T => Expr[?]): Projection[T, R] = withGroup(PathCapture.rooted1[T, Expr[?]](body))
   inline def orderBy(inline body: T => Sort): Projection[T, R]    = withSort(PathCapture.rooted1[T, Sort](body))
+  /** A condition on the groups (1.1, WP15), aggregates included: `.groupBy(o => o.status.col).having(_ => count > 1L)`. */
+  inline def having(inline body: T => Pred): Projection[T, R]     = withHaving(PathCapture.rooted1[T, Pred](body))
 
+  def withHaving(p: Pred): Projection[T, R]   = new Projection(base.copy(having = base.having :+ p), select, groups, sorts)
   def withGroup(e: Expr[?]): Projection[T, R] = new Projection(base, select, groups :+ e, sorts)
   def withSort(s: Sort): Projection[T, R]     = new Projection(base, select, groups, sorts :+ s)
   def limit(n: Int): Projection[T, R]         = new Projection(base.copy(lim = Some(n)), select, groups, sorts)
   def offset(n: Int): Projection[T, R]        = new Projection(base.copy(off = Some(n)), select, groups, sorts)
-  def compiled: Compiled                      = base.compiler.projection(select, base.preds, groups, base.sorts ++ sorts, base.lim, base.off, base.extra)._1
+  def compiled: Compiled                      = base.projected(select, groups, sorts)._1
   def list: Vector[R]                         = base.project(select, groups, sorts)
 
 /** Rows of expressions over two joined sources. */
 final class Projection2[A <: Root, B <: Root, R] private[orm] (base: QueryBase, select: Expr[R], groups: Vector[Expr[?]], sorts: Vector[Sort]):
   inline def groupBy(inline body: (A, B) => Expr[?]): Projection2[A, B, R] = withGroup(PathCapture.rooted2[A, B, Expr[?]](body))
   inline def orderBy(inline body: (A, B) => Sort): Projection2[A, B, R]    = withSort(PathCapture.rooted2[A, B, Sort](body))
+  /** A condition on the groups (1.1, WP15). */
+  inline def having(inline body: (A, B) => Pred): Projection2[A, B, R]     = withHaving(PathCapture.rooted2[A, B, Pred](body))
 
+  def withHaving(p: Pred): Projection2[A, B, R]   = new Projection2(base.copy(having = base.having :+ p), select, groups, sorts)
   def withGroup(e: Expr[?]): Projection2[A, B, R] = new Projection2(base, select, groups :+ e, sorts)
   def withSort(s: Sort): Projection2[A, B, R]     = new Projection2(base, select, groups, sorts :+ s)
   def limit(n: Int): Projection2[A, B, R]         = new Projection2(base.copy(lim = Some(n)), select, groups, sorts)
-  def compiled: Compiled                          = base.compiler.projection(select, base.preds, groups, base.sorts ++ sorts, base.lim, base.off, base.extra)._1
+  def compiled: Compiled                          = base.projected(select, groups, sorts)._1
   def list: Vector[R]                             = base.project(select, groups, sorts)
 
 /** A bulk update of a root table (7.3): `s.update[Order].set(o => o.status := Paid).where(o => …).execute()`. The

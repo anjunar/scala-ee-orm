@@ -20,6 +20,23 @@ case class Compiled(sql: String, params: Vector[String | Null])
   */
 private[orm] final class CountingCompiled(sql: String, params: Vector[String | Null]) extends Compiled(sql, params)
 
+private[orm] object SqlQueryCompiler:
+  /** The codec of a bound value where no column types it (1.1, WP15: a `case` branch, `coalesce`'s fallback, `concat`). */
+  def codecOfValue(v: Any): Option[Codec] = v match
+    case _: String                  => Some(Codec.Text)
+    case _: Int                     => Some(Codec.Int4)
+    case _: Long                    => Some(Codec.Int8)
+    case _: Double                  => Some(Codec.Float8)
+    case _: Boolean                 => Some(Codec.Bool)
+    case _: BigDecimal              => Some(Codec.Numeric)
+    case _: java.math.BigDecimal    => Some(Codec.JavaBigDecimal)
+    case _: java.util.UUID          => Some(Codec.Uuid)
+    case _: java.time.Instant       => Some(Codec.Timestamp)
+    case _: java.time.LocalDate     => Some(Codec.LocalDate)
+    case _: java.time.LocalDateTime => Some(Codec.LocalDateTime)
+    case _: java.time.LocalTime     => Some(Codec.LocalTime)
+    case _                          => None
+
 /** PostgreSQL's rendering of captured queries (the leaves of [[SqlQueryCompiler]] as they are). */
 private[orm] final class PostgresQueryCompiler(root: EntityMapping, locales: Seq[String] = Nil) extends SqlQueryCompiler(root, locales)
 
@@ -64,6 +81,12 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
   protected def localizedSet(q: String, value: String): String =
     q + " = case when " + value + " is null then coalesce(t." + q + ", '{}'::jsonb) - " + Statements.Locale +
       " else coalesce(t." + q + ", '{}'::jsonb) || jsonb_build_object(" + Statements.Locale + ", " + value + ") end"
+  /** `e` as a value of `sqlType`, the mapping's PostgreSQL name (1.1, WP15). */
+  protected def castExpr(e: String, sqlType: String): String = s"($e)::$sqlType"
+  /** Whether the array column `array` holds the parameter `value` (1.1, WP15). */
+  protected def arrayHolds(array: String, value: String): String = s"$value = any($array)"
+  /** The number of elements of the array column `array`, 0 for NULL (1.1, WP15). */
+  protected def arrayLength(array: String): String = s"coalesce(cardinality($array), 0)"
   /** A bulk write (`dml` answers `returning 1` per row) whose answer is the count. */
   protected def counted(dml: String, params: Vector[String | Null]): Compiled =
     Compiled("with w as (" + dml + " returning 1) select count(*)::text from w", params)
@@ -88,6 +111,8 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
     val params  = mutable.ArrayBuffer.empty[String | Null]
     var aliases = 0
     var scope: PathScope | Null = null
+    /** The lambdas of `as[V]` (1.1, WP15): their paths start at the variant's mapping and the entity's alias. */
+    var bases: List[(PathScope, EntityMapping, String)] = Nil
     def alias(): String = { aliases += 1; s"j$aliases" }
     def param(v: String | Null, sqlType: String): String =
       params += paramText(v, sqlType)
@@ -99,16 +124,27 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       if column.localized then localized(s"$alias.${column.quoted}", column) else columnSql(s"$alias.${column.quoted}", column)
 
   private def checkScope(c: Captured[?], ctx: Ctx): Unit =
+    if ctx.bases.exists(_._1 eq c.scope) then return
     if c.slot > ctx.extra.size then throw new MappingException(s"${c.path.render}: a path at parameter ${c.slot}; this query has ${ctx.extra.size + 1} sources (7.1)")
     if ctx.scope == null then ctx.scope = c.scope
     else if !(ctx.scope eq c.scope) then
       throw new MappingException(s"${c.path.render}: a path of another lambda's scope; each clause binds its own (7.1)")
 
   private def column(c: Captured[?], ctx: Ctx, scope: Scope): Column =
+    walk(c, ctx, scope, entity = false)._3.nn
+
+  /** The entity a path ends at (1.1, WP15: `isA`, `as`): its mapping and its alias. */
+  private def entityAt(c: Captured[?], ctx: Ctx, scope: Scope): (EntityMapping, String) =
+    val (m, a, _) = walk(c, ctx, scope, entity = true)
+    (m, a)
+
+  /** Walks a path over the mapping: to its column, or with `entity` to the entity it ends at (`Column` null then). */
+  private def walk(c: Captured[?], ctx: Ctx, scope: Scope, entity: Boolean): (EntityMapping, String, Column | Null) =
     checkScope(c, ctx)
     val steps = c.path.steps
-    var (m, alias)       = ctx.source(c.slot)
-    var route            = s"${c.slot}"
+    val based            = ctx.bases.find(_._1 eq c.scope)
+    var (m, alias)       = based.fold(ctx.source(c.slot))(b => (b._2, b._3))
+    var route            = based.fold(s"${c.slot}")(b => s"@${b._3}")
     var via              = Vector.empty[String]
     var i                = 0
     var result: Column | Null = null
@@ -188,10 +224,12 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
         case PathStep.Element => throw new MappingException(s"$where: each on a member that is not an owned collection")
         case other            => throw new MappingException(s"$where: $other is not supported in queries yet")
     if result == null then
+      if entity && via.isEmpty && i == steps.size then return (m, alias, null)
       if via.isEmpty && i == steps.size && !alias.matches("r|s[0-9]+") then
         throw new MappingException(s"$where: ends at an entity; compare its id or a column, or use a reference's own column")
       throw new MappingException(s"$where: does not end at a column")
-    result.nn
+    if entity then throw new MappingException(s"$where: ends at a column, not at an entity")
+    (m, alias, result)
 
   /** A to-one join, in the scope that holds the alias it starts from: `pattern` has `%s` for the new alias twice. */
   private def join(scope: Scope, ctx: Ctx, route: String, pattern: String): String =
@@ -220,8 +258,34 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       val sql = locale.fold(inLocale(q, Statements.Locale))(l => s"($q ->> '${l.replace("'", "''")}')")
       (sql, Some(col.column.codec))
     case Expr.Value(v) =>
-      val codec = typeOf.getOrElse(throw new MappingException(s"a value ($v) compared with no column; its type is unknown"))
-      (ctx.param(text(codec.encode(v)), codec.sqlType), Some(codec))
+      val codec = typeOf.orElse(SqlQueryCompiler.codecOfValue(v))
+        .getOrElse(throw new MappingException(s"a value ($v) compared with no column; its type is unknown"))
+      // a plain value where the column is optional (`coalesce(o.note.col, "")`, a case's branch)
+      val value = codec match
+        case _: Codec.Optional if !v.isInstanceOf[Option[?]] => Some(v)
+        case _                                               => v
+      (ctx.param(text(codec.encode(value)), codec.sqlType), Some(codec))
+    case Expr.Coalesce(items) =>
+      val typed = items.collectFirst { case x if !x.isInstanceOf[Expr.Value[?]] => x }
+      val first = typed.map(x => expr(x, ctx, scope, typeOf)._2).getOrElse(typeOf)
+      val sqls  = items.map(x => expr(x, ctx, scope, first)._1)
+      (sqls.mkString("coalesce(", ", ", ")"), first.map(Codec.underlying))
+    case Expr.Cast(x, sqlType) =>
+      (castExpr(expr(x, ctx, scope, None)._1, sqlType), Some(Codec.ofSqlType(sqlType)))
+    case Expr.Concat(items) =>
+      (items.map(x => expr(x, ctx, scope, Some(Codec.Text))._1).mkString("(", " || ", ")"), Some(Codec.Text))
+    case Expr.Cardinality(a) =>
+      val (s, c) = expr(a, ctx, scope, None)
+      if !c.map(Codec.underlying).exists(_.isInstanceOf[Codec.ArrayOf]) then
+        throw new MappingException("cardinality is for a set or list of values, an array column (3.4)")
+      (arrayLength(s), Some(Codec.Int4))
+    case Expr.Case(branches, fallback) =>
+      val typed = (branches.map(_._2) ++ fallback).collectFirst { case x if !x.isInstanceOf[Expr.Value[?]] => x }
+      val codec = typed.map(x => expr(x, ctx, scope, typeOf)._2).getOrElse(typeOf)
+      val whens = branches.map((p, x) => s" when ${pred(p, ctx, scope)} then ${expr(x, ctx, scope, codec)._1}")
+      val other = fallback.map(x => s" else ${expr(x, ctx, scope, codec)._1}").getOrElse("")
+      val c     = codec.orElse(branches.headOption.collect { case (_, Expr.Value(v)) => v }.flatMap(SqlQueryCompiler.codecOfValue))
+      (s"case${whens.mkString}$other end", c)
     case Expr.Aggregate(fn, None, _) => (s"$fn(*)", Some(Codec.Int8))
     case Expr.Aggregate(fn, Some(a), distinct) =>
       val (s, c) = expr(a, ctx, scope, None)
@@ -270,6 +334,28 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       val (s, c) = expr(e, ctx, scope, None)
       val codec = c.getOrElse(throw new MappingException("isIn on an expression without a column type"))
       among(s, codec, values.map(codec.encode).toVector, (v, t) => ctx.param(v, t))
+    case Pred.Holds(a, v) =>
+      val (s, c) = expr(a, ctx, scope, None)
+      val element = c.map(Codec.underlying) match
+        case Some(arr: Codec.ArrayOf) => arr.element
+        case _ => throw new MappingException("holds is for a set or list of values, an array column (3.4)")
+      arrayHolds(s, ctx.param(text(element.encode(v)), element.sqlType))
+    case Pred.TypeIs(Expr.Path(c), types) =>
+      val (m, a) = entityAt(c, ctx, scope)
+      discriminated(m, a, types, c.path.render)
+    case Pred.AsVariant(Expr.Path(c), variant, inner) =>
+      val (m, a) = entityAt(c, ctx, scope)
+      val is     = discriminated(m, a, Vector(variant), c.path.render)
+      val v      = root.mapping.of(variant.asInstanceOf[com.anjunar.scalaee.reflection.ClassDescriptor[?]])
+      val saved  = ctx.scope
+      val cond   = innerScope(inner) match
+        case Some(sc) =>
+          ctx.bases = (sc, v, a) :: ctx.bases
+          try pred(inner, ctx, scope) finally ctx.bases = ctx.bases.tail
+        case None => pred(inner, ctx, scope)
+      ctx.scope = saved
+      s"($is and $cond)"
+    case _: Pred.TypeIs | _: Pred.AsVariant => throw new MappingException("isA and as take a path to an entity (7.2)")
     case Pred.Raw(f)    => s"(${fragment(f, ctx)})"
     case Pred.And(a, b) => s"(${pred(a, ctx, scope)} and ${pred(b, ctx, scope)})"
     case Pred.Or(a, b)  => s"(${pred(a, ctx, scope)} or ${pred(b, ctx, scope)})"
@@ -280,6 +366,46 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       if sub.from.isEmpty then throw new MappingException("exists(…) needs a path through an owned collection (each)")
       val joins = sub.joins.values.map(_._2).filter(_.nonEmpty)
       s"exists (select 1 from ${sub.from.mkString(" cross join ")}${joins.map(" " + _).mkString} where ${(sub.links :+ cond).mkString(" and ")})"
+
+  /** The condition that the entity of `m` at `a` is one of `types` or a subclass (3.5; 1.1, WP15). */
+  private def discriminated(m: EntityMapping, a: String, types: Vector[com.anjunar.scalaee.reflection.ClassDescriptor[?]], where: String): String =
+    val base = m.base
+    val column = base.discriminatorColumn.getOrElse(
+      throw new MappingException(s"$where: ${m.descriptor.name} is not in a single-table hierarchy (3.5); isA has nothing to test"))
+    val values = types.flatMap { d =>
+      val t = root.mapping.of(d.asInstanceOf[com.anjunar.scalaee.reflection.ClassDescriptor[?]])
+      if !(t.base eq base) then throw new MappingException(s"$where: ${d.name} is not a class of ${base.descriptor.name}'s hierarchy (3.5)")
+      base.variants.filter(v => v.descriptor.isSubclassOf(d)).flatMap(_.discriminatorValue)
+    }.distinct
+    if values.isEmpty then "false"
+    else s"$a.${quote(column)} in (${values.map(v => "'" + v.replace("'", "''") + "'").mkString(", ")})"
+
+  /** The scope of the first path an `as` condition captures: its lambda's. */
+  private def innerScope(p: Pred): Option[PathScope] =
+    def ofExpr(e: Expr[?]): Option[PathScope] = e match
+      case Expr.Path(c)                => Some(c.scope)
+      case Expr.InLocale(Expr.Path(c), _) => Some(c.scope)
+      case Expr.Aggregate(_, a, _)     => a.flatMap(ofExpr)
+      case Expr.Function(_, as, _)     => as.iterator.flatMap(ofExpr).nextOption()
+      case Expr.Coalesce(as)           => as.iterator.flatMap(ofExpr).nextOption()
+      case Expr.Concat(as)             => as.iterator.flatMap(ofExpr).nextOption()
+      case Expr.Cast(x, _)             => ofExpr(x)
+      case Expr.Cardinality(x)         => ofExpr(x)
+      case Expr.Case(bs, f)            => bs.iterator.flatMap((p, x) => innerScope(p).orElse(ofExpr(x))).nextOption().orElse(f.flatMap(ofExpr))
+      case _                           => None
+    p match
+      case Pred.Cmp(l, _, r)       => ofExpr(l).orElse(ofExpr(r))
+      case Pred.Like(e, _, _)      => ofExpr(e)
+      case Pred.IsNull(e, _)       => ofExpr(e)
+      case Pred.In(e, _)           => ofExpr(e)
+      case Pred.Holds(e, _)        => ofExpr(e)
+      case Pred.And(a, b)          => innerScope(a).orElse(innerScope(b))
+      case Pred.Or(a, b)           => innerScope(a).orElse(innerScope(b))
+      case Pred.Not(a)             => innerScope(a)
+      case Pred.Exists(a)          => innerScope(a)
+      case Pred.TypeIs(e, _)       => ofExpr(e)
+      case Pred.AsVariant(e, _, _) => ofExpr(e)
+      case Pred.Raw(_)             => None
 
   /** A `sql"…"` fragment (7.3): its arguments bound as untyped parameters, which PostgreSQL types from the context. */
   private def fragment(f: Fragment, ctx: Ctx): String =
@@ -425,6 +551,10 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
   /** A projection (7.3): one JSON array per row with the selected expressions; their codecs decode it. */
   def projection(select: Expr[?], preds: Seq[Pred], groups: Seq[Expr[?]], sorts: Seq[Sort], limit: Option[Int],
                  offset: Option[Int], extra: Vector[EntityMapping]): (Compiled, Vector[Option[Codec]]) =
+    projectionHaving(select, preds, groups, Nil, sorts, limit, offset, extra)
+
+  override def projectionHaving(select: Expr[?], preds: Seq[Pred], groups: Seq[Expr[?]], having: Seq[Pred], sorts: Seq[Sort],
+                                limit: Option[Int], offset: Option[Int], extra: Vector[EntityMapping]): (Compiled, Vector[Option[Codec]]) =
     val ctx  = new Ctx(extra)
     val main = new Scope(None)
     val items = select match
@@ -432,9 +562,10 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       case one            => Vector(one)
     val cols = items.map { x => ctx.scope = null; expr(x, ctx, main, None) }
     val gs   = groups.map { g => ctx.scope = null; expr(g, ctx, main, None)._1 }
+    val hs   = having.map { h => ctx.scope = null; pred(h, ctx, main) }
     val order = orderBy(sorts, ctx, main)
     val (from, where) = fromWhere(preds, ctx, main)
-    val gb = if gs.isEmpty then "" else gs.mkString(" group by ", ", ", "")
+    val gb = (if gs.isEmpty then "" else gs.mkString(" group by ", ", ", "")) + (if hs.isEmpty then "" else hs.mkString(" having ", " and ", ""))
     val ob = if order.isEmpty then "" else order.map((e, a, _) => s"$e ${if a then "asc" else "desc"}").mkString(" order by ", ", ", "")
     (Compiled(s"select ${asText(jsonArray(cols.map(_._1)))} from $from$where$gb$ob${suffix(limit, offset)}",
       ctx.params.toVector), cols.map(_._2))

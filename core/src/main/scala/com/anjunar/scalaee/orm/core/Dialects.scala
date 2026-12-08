@@ -84,6 +84,11 @@ trait QueryCompiler:
   /** How many distinct values of `distinct` the matching roots have (`count` of a `distinctOn` query). */
   def distinctCount(distinct: Seq[Expr[?]], preds: Seq[Pred]): Compiled =
     throw new UnsupportedOperationException(s"${getClass.getName} has no distinctOn (1.1)")
+  /** A projection with conditions on its groups (1.1, WP15): `having`. New in 1.1, so concrete here. */
+  def projectionHaving(select: Expr[?], preds: Seq[Pred], groups: Seq[Expr[?]], having: Seq[Pred], sorts: Seq[Sort],
+                       limit: Option[Int], offset: Option[Int], extra: Vector[EntityMapping] = Vector.empty): (Compiled, Vector[Option[Codec]]) =
+    if having.isEmpty then projection(select, preds, groups, sorts, limit, offset, extra)
+    else throw new UnsupportedOperationException(s"${getClass.getName} has no having (1.1)")
   /** The row of a joined query (`Query2`): the two sources' rows as one JSON array, in the dialect's function (1.1). */
   def pairRow(a: String, b: String): String = s"json_build_array($a, $b)"
   /** The roots a locking query locks (1.1, WP15): `<id>:<version>` per row in the query's order, the root rows locked by

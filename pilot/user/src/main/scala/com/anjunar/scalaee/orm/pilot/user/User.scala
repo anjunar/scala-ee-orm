@@ -33,16 +33,14 @@ final class User extends AbstractEntity:
 
 object User:
   /** Accounts that never confirmed their registration before `cutoff`, in id order after `after`. The application's
-    * JPQL walks the credentials' roles and the empty membership set: paths of the query language since WP11. Its test
-    * of the credential's type is not one (F-UP9), so that part stays a condition in SQL on the root's alias; it no
-    * longer asks the same credential for both, a wider candidate set that `RegistrationRetention` narrows (one credential).
+    * JPQL walks the credentials' roles and the empty membership set (paths since WP11) and tests the credential's type
+    * (`isA` since WP15, F-UP9): one credential that is a guest's and a password or WebAuthn credential, as in JPQL.
     */
   def expiredRegistrationIds(cutoff: LocalDateTime, after: Option[UUID], limit: Int)(using s: Session): Vector[UUID] =
     var q = s.query[User]
       .where(u => u.created <= cutoff && u.locked === false && u.membershipRoles.hasNone &&
-        exists(u.emails.each.credentials.each.roles.each.get.name === UserAdministration.Guest))
-      .withPred(raw(sql"""exists (select 1 from "Core#Email" e join "Core#Credential" c on c.e_mail_id = e.id
-            where e.user_id = r.id and c.dtype in ('PasswordCredential', 'WebAuthnCredential'))"""))
+        exists(u.emails.each.credentials.each.roles.each.get.name === UserAdministration.Guest &&
+          (u.emails.each.credentials.each.isA[PasswordCredential] || u.emails.each.credentials.each.isA[WebAuthnCredential])))
     after.foreach(a => q = q.where(_.id > a))
     q.select(_.id.col).orderBy(_.id.asc).limit(limit).list
 

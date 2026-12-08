@@ -56,6 +56,26 @@ object Expr:
       extends Expr[V]:
     def partitionBy(es: Expr[?]*): Window[V] = copy(partition = partition ++ es)
     def orderBy(ss: Sort*): Window[V]        = copy(order = order ++ ss)
+  /** The first of `items` that is not NULL (1.1, WP15): built by `coalesce`. Typed by the first item's column. */
+  final case class Coalesce[V](items: Vector[Expr[?]]) extends Expr[V]
+  /** `e` as a value of the SQL type `sqlType` (1.1, WP15), the mapping's PostgreSQL name: built by `cast`. */
+  final case class Cast[V](e: Expr[?], sqlType: String) extends Expr[V]
+  /** Texts joined with `||` (1.1, WP15): built by `concat`; NULL where one of them is NULL. */
+  final case class Concat(items: Vector[Expr[?]]) extends Expr[String]
+  /** The number of elements of a value array (`SetProperty`/`ListProperty` of values, 3.4; 1.1, WP15); 0 for none. */
+  final case class Cardinality(array: Expr[?]) extends Expr[Int]
+  /** `case when … then … else … end` (1.1, WP15): built by `when(p, e)`, continued by `when`, closed by `otherwise`;
+    * NULL where no branch holds and there is no `otherwise`. Typed by the first branch with a column.
+    */
+  final case class Case[V](branches: Vector[(Pred, Expr[?])], fallback: Option[Expr[?]]) extends Expr[V]:
+    /** One more branch: an expression or a value. */
+    def when(p: Pred, x: V | Expr[V]): Case[V] = copy(branches = branches :+ (p -> Case.of(x)))
+    /** The value where no branch holds: an expression or a value. */
+    def otherwise(x: V | Expr[V]): Case[V]     = copy(fallback = Some(Case.of(x)))
+  object Case:
+    private[orm] def of(x: Any): Expr[?] = x match
+      case e: Expr[?] => e
+      case v          => Value(v)
 
 /** A condition. Combined with `&&`, `||` and `!`. */
 sealed trait Pred:
@@ -75,6 +95,12 @@ object Pred:
   final case class Raw(fragment: Fragment) extends Pred
   /** Some element of the owned collections the predicate's paths walk through (`each`) fulfils it (7.2, 7.3). */
   final case class Exists(p: Pred) extends Pred
+  /** A value array (3.4) holds `value` (1.1, WP15): built by `holds`. */
+  final case class Holds(array: Expr[?], value: Any) extends Pred
+  /** The entity at `entity`'s path is one of `types` or a subclass of one (3.5; 1.1, WP15): built by `isA`. */
+  final case class TypeIs(entity: Expr[?], types: Vector[com.anjunar.scalaee.reflection.ClassDescriptor[?]]) extends Pred
+  /** The entity at `entity`'s path is a `variant` and `condition`, captured at the variant, holds (1.1, WP15): `as`. */
+  final case class AsVariant(entity: Expr[?], variant: com.anjunar.scalaee.reflection.ClassDescriptor[?], condition: Pred) extends Pred
 
 /** An order key. */
 final case class Sort(e: Expr[?], ascending: Boolean)
@@ -157,6 +183,32 @@ extension [R <: Root](inline p: ListProperty[Ref[R]])
   @targetName("listHasNone") inline def hasNone: Pred =
     Pred.Not(Pred.Exists(Pred.IsNull(Expr.Path(PathCapture.path[Ref[R]](p.each)), negated = true)))
 
+/** A member kept as an array column (3.4): a `SetProperty` or `ListProperty` of values, its elements `T` (1.1, WP15). */
+sealed trait ValueArray[C, T]
+object ValueArray:
+  given set[T]: ValueArray[SetProperty[T], T]   = null
+  given list[T]: ValueArray[ListProperty[T], T] = null
+
+extension [C, T](inline p: C)(using ValueArray[C, T])
+  /** A set or list of values, an array column (3.4), holds `v` (1.1, WP15): `= any(…)`. A set of references is a link
+    * table: `includes`.
+    */
+  infix inline def holds(v: T): Pred = Pred.Holds(Expr.Path(PathCapture.path[C](p)), v)
+  /** The number of values in the array column (1.1, WP15): `where(r => r.principals.cardinality > 0)`. */
+  inline def cardinality: Expr[Int] = Expr.Cardinality(Expr.Path(PathCapture.path[C](p)))
+extension [E <: Entity](inline e: E)
+  /** The entity at this path is a `V` or a subclass of it (1.1, WP15; 3.5): its discriminator, in a query's lambda.
+    * `where(u => exists(u.emails.each.credentials.each.isA[PasswordCredential]))`. Combine with `||` for several types.
+    */
+  inline def isA[V <: E](using t: com.anjunar.scalaee.reflection.TypeToken[V]): Pred =
+    Pred.TypeIs(Expr.Path(PathCapture.path[E](e)), Vector(com.anjunar.scalaee.reflection.Reflection.of[V]))
+  /** A condition on the entity at this path as the variant `V` (1.1, WP15; 3.5): it is a `V`, and `body`, whose paths
+    * start at the variant and reach its own members, holds:
+    * `exists(u.emails.each.credentials.each.as[TwitchCredential](t => t.twitchUserId === id))`.
+    */
+  inline def as[V <: E](inline body: V => Pred)(using t: com.anjunar.scalaee.reflection.TypeToken[V]): Pred =
+    Pred.AsVariant(Expr.Path(PathCapture.path[E](e)), com.anjunar.scalaee.reflection.Reflection.of[V], PathCapture.rooted1[V, Pred](body))
+
 // ---- functions, aggregates, tuples -------------------------------------------------------------------------------
 
 /** Some element of the owned collections the predicate walks with `each` fulfils it: `exists(o.lines.each.quantity > 5)`. */
@@ -170,6 +222,30 @@ def sum[V](e: Expr[V]): Expr[BigDecimal]      = Expr.Aggregate("sum", Some(e), d
 def avg[V](e: Expr[V]): Expr[BigDecimal]      = Expr.Aggregate("avg", Some(e), distinct = false)
 def lower(e: Expr[String]): Expr[String]      = Expr.Function("lower", Vector(e), "text")
 def upper(e: Expr[String]): Expr[String]      = Expr.Function("upper", Vector(e), "text")
+/** The text without leading and trailing spaces (1.1, WP15). */
+def trim(e: Expr[String]): Expr[String]       = Expr.Function("trim", Vector(e), "text")
+/** The text's number of characters (1.1, WP15). */
+def length(e: Expr[String]): Expr[Int]        = Expr.Function("length", Vector(e), "int4")
+/** `e`'s value, `fallback` where it is NULL (1.1, WP15): `coalesce(o.note.col, "")`. */
+def coalesce[V](e: Expr[Option[V]], fallback: V): Expr[V]       = Expr.Coalesce(Vector(e, Expr.Value(fallback)))
+/** `e`'s value, `fallback`'s where it is NULL (1.1, WP15). */
+def coalesce[V](e: Expr[Option[V]], fallback: Expr[V]): Expr[V] = Expr.Coalesce(Vector(e, fallback))
+/** Texts joined (1.1, WP15): `concat(u.firstName.col, " ", u.lastName.col)`; a `String` is a bound text. NULL where one
+  * of them is NULL: wrap an optional member in `coalesce`.
+  */
+def concat(items: (Expr[?] | String)*): Expr[String] =
+  Expr.Concat(items.toVector.map {
+    case s: String  => Expr.Value(s)
+    case e: Expr[?] => e
+  })
+/** `e` as the SQL type `sqlType` (1.1, WP15), the mapping's PostgreSQL name (`text`, `int4`, `int8`, `numeric`, `uuid`,
+  * `date`, …): `cast[String](o.amount.col, "text")`.
+  */
+def cast[V](e: Expr[?], sqlType: String): Expr[V] = Expr.Cast(e, sqlType)
+/** The start of `case when p then e … else … end` (1.1, WP15): `when(o.total > 100, "big").otherwise("small")`. */
+def when[V](p: Pred, e: Expr[V]): Expr.Case[V] = Expr.Case(Vector(p -> e), None)
+/** The start of a `case` with a value in its first branch (1.1, WP15). */
+def when[V](p: Pred, v: V): Expr.Case[V]       = Expr.Case(Vector(p -> Expr.Value(v)), None)
 
 def tuple[A, B](a: Expr[A], b: Expr[B]): Expr[(A, B)]                               = Expr.Tuple(Vector(a, b))
 def tuple[A, B, C](a: Expr[A], b: Expr[B], c: Expr[C]): Expr[(A, B, C)]             = Expr.Tuple(Vector(a, b, c))
@@ -195,9 +271,20 @@ def lead[V](e: Expr[V], offset: Int = 1): Expr.Window[Option[V]] =
 /** SQL text with bound arguments, never spliced: `sql"r.note ~ ${pattern}"`. Usable as a condition (`raw`), as a typed
   * expression (`rawExpr`) and as a statement of its own (`Session.rows`).
   */
-final case class Fragment(parts: Seq[String], args: Seq[Any])
+final case class Fragment(parts: Seq[String], args: Seq[Any]):
+  /** This fragment followed by `other` (1.1, WP15, F-UP14): a condition added on a branch,
+    * `base ++ credential.fold(sql"")(c => sql" and t.credential_id = ${c}::uuid") ++ sql" limit 1"`.
+    */
+  def ++(other: Fragment): Fragment =
+    Fragment((parts.init :+ (parts.last + other.parts.head)) ++ other.parts.tail, args ++ other.args)
 
 object Fragment:
+  /** No text, no arguments: the neutral element of `++`. */
+  val empty: Fragment = Fragment(Seq(""), Nil)
+  /** Fragments joined with `separator` between them (1.1, WP15): `Fragment.join(conditions, " and ")`. */
+  def join(fragments: Seq[Fragment], separator: String): Fragment =
+    if fragments.isEmpty then empty
+    else fragments.tail.foldLeft(fragments.head)((a, b) => a ++ Fragment(Seq(separator), Nil) ++ b)
   /** An argument as a text parameter: PostgreSQL types it from its context. */
   def text(arg: Any): String | Null = arg match
     case null                 => null

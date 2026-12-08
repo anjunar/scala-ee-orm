@@ -3,7 +3,6 @@ package com.anjunar.scalaee.orm.pilot.user
 import java.util.UUID
 
 import com.anjunar.scalaee.orm.*
-import com.anjunar.scalaee.orm.pilot.user.platform.Rows
 import com.anjunar.scalaee.property.Property
 
 /** `publicKey` is a byte array, `bytea`, as in the application (WP12, F-UP4). The boxed `Long`s are `Option[Long]`: a variant's column is nullable by itself (3.5).
@@ -19,10 +18,7 @@ final class WebAuthnCredential extends Credential:
 object WebAuthnCredential:
   /** Whether an authenticator already registered this credential id on this site. */
   def registered(credentialId: String)(using s: Session): Boolean =
-    s.rows(
-      sql"""select 1 as hit from "Core#Credential" c where c.dtype = 'WebAuthnCredential' and c.credential_id = ${credentialId} limit 1"""
-        .from[User]
-    ).nonEmpty
+    s.query[User].where(u => exists(u.emails.each.credentials.each.as[WebAuthnCredential](_.credentialId === credentialId))).exists
 
   /** The credential that signs in `email`, only ever the one bound to that address. */
   def forSignIn(credentialId: String, email: String)(using s: Session): Option[(User, WebAuthnCredential)] =
