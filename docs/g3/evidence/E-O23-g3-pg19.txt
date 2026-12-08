@@ -1,0 +1,39 @@
+E-O23: G3 on loopback, the ORM against Hibernate 7.4.11.Final and hand-written JDBC (docs/g3/report.md)
+command: sbt --server -batch "g3Bench/runMain g3.g3Bench 21 50" (forked JVM pinned to 0xFFFF; under LOADRUN.lock, 2026-12-08 07:15 to 07:17)
+load: no other benchmark; background below one core (find, the IDE)
+network: loopback, no network hop (G3 asks for one; see the report)
+pgJDBC 42.7.13 for all three; Hibernate: built-in pool of 2, jdbc.batch_size 16, ordered inserts and updates, @BatchSize 16 and 32 as in the ORM's model
+
+[info] running (fork) g3.g3Bench 21 50
+statement shapes, one load step of Order.lines for 16 orders, 3000 executions each on one connection:
+  ORM path, nested json_agg per owner (the ORM's load step)     109.4 us
+  ORM path, one json row per element                             82.8 us
+  plain JDBC, typed columns, uuid[] bound as an array            56.0 us
+  plain JDBC, the ORM's nested statement, text parameter        100.9 us
+ORM page statements:
+  select json_build_array(r."id", r."version", r."status", r."customer_id", r."note", r."created_at", (select json_build_array(r_0."id", r_0."carrier") 
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+server: {"v":"PostgreSQL 19.0 on x86_64-windows, compiled by msvc-19.44.35230, 64-bit"}
+java 25.0.4.1, orders 5000, rounds 21 (first discarded), 50 operations per round, workload and contender
+(P) a page of 50 orders with shipment, lines (chunks of 16 owners) and discounts (chunks of 32 owners)
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  2062.6     4007.0       12.00     1868.5
+Hibernate 7.4        1487.4     4542.5       12.00      595.6
+JDBC by hand          734.5     1078.0       10.00      148.2
+(S) load one order with its lines, change a line and the note, add a line with a discount or remove the last, save
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                   934.4     1516.2        3.00       71.1
+Hibernate 7.4         701.2     2195.6        8.52       45.6
+JDBC by hand          279.3      553.6        5.52        5.1
+ORM: waiting for statements (lease, round trip, text rows) 66 % of the page time, 88 % of the save time
+sink 32250467

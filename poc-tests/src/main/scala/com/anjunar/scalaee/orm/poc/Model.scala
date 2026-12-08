@@ -76,3 +76,23 @@ final class Shipment extends Entity:
 final class Parcel extends Entity:
   Constructions.count.incrementAndGet()
   val weight = Property(BigDecimal(0))
+
+// Phase 3 (docs/phase3/report.md): one table in three versions of its class, for the schema module's renames by stable
+// id (9). Version 2 renames a member and adds one; version 3 renames the table.
+
+@Table("memo") @SchemaId("memo")
+final class MemoV1 extends Root:
+  @SchemaId("memo.text") val text = Property("")
+  val stamp = Property(0)
+
+@Table("memo") @SchemaId("memo")
+final class MemoV2 extends Root:
+  @SchemaId("memo.text") val body = Property("")
+  val stamp = Property(0)
+  @Index val extra = Property(Option.empty[String])
+
+@Table("memo_v3") @SchemaId("memo")
+final class MemoV3 extends Root:
+  @SchemaId("memo.text") val body = Property("")
+  val stamp = Property(0)
+  @Index val extra = Property(Option.empty[String])

@@ -5,7 +5,7 @@ import java.util.UUID
 import scala.collection.mutable
 
 import com.anjunar.scalaee.json.Json
-import com.anjunar.scalaee.orm.core.{CollectionMapping, Codec, ColumnMapping, Compiled, EntityMapping, Mapping, QueryCompiler, RefBinder, Statements}
+import com.anjunar.scalaee.orm.core.{CollectionMapping, Codec, ColumnMapping, Compiled, EntityMapping, Mapping, QueryCompiler, RefBinder, Schema, SchemaDef, Statements}
 import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, SqlFailure, Validator}
 import com.anjunar.scalaee.property.{ListProperty, Observable, SetProperty, Subscription}
 import com.anjunar.scalaee.property.internal.Context
@@ -44,13 +44,16 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
     try body(using s)
     finally s.close()
 
-  /** The laboratory's schema for these roots (phase 3 derives and validates it properly). Drops what is there. */
+  /** The schema the mapping implies for the aggregates of `roots` (9); the schema module compares it with a database. */
+  def schema(roots: ClassDescriptor[?]*): SchemaDef = synchronized(Schema.derive(mapping, roots))
+
+  /** Creates the schema of `roots` afresh, for laboratories and tests: drops their tables first, with their data. */
   def recreateSchema(roots: ClassDescriptor[?]*): Unit =
-    val stmts = roots.map(d => statements(mappingOf(d)))
-    val c     = source.lease()
+    val s = schema(roots*)
+    val c = source.lease()
     try
-      for s <- stmts.reverse; t <- s.tables.reverse do c.query(s"drop table if exists $t cascade", Nil)
-      for s <- stmts; d <- s.ddl do
+      for t <- s.tables.reverse do c.query(s"drop table if exists ${Mapping.quote(t.name)} cascade", Nil)
+      for d <- s.create do
         try c.query(d, Nil)
         catch case f: SqlFailure => throw new DatabaseError(f.sqlState, s"${f.getMessage} in: $d", f)
     finally c.release(false)
@@ -99,6 +102,10 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   /** Statements this session sent, for the tests of 4.2 (one per load step, none on a second access). */
   var statementCount: Int = 0
+  /** Nanoseconds spent waiting for statements (lease, round trip, reading the text rows), for the report beside the
+    * statement count (R-O10).
+    */
+  var statementNanos: Long = 0L
   /** The statements as sent, newest last (for the report). */
   val log: mutable.ArrayBuffer[String] = mutable.ArrayBuffer.empty
 
@@ -107,6 +114,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   private def run(sql: String, params: Seq[String], onError: SqlFailure => Throwable = defaultError): Vector[String | Null] =
     statementCount += 1
     log += sql.linesIterator.next()
+    val t0      = System.nanoTime()
     val c       = pinned
     val leased  = if c == null then db.source.lease() else c
     var broken  = false
@@ -119,7 +127,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         broken = true
         if c != null then rollbackOnly = true
         throw t
-    finally if c == null then leased.release(broken)
+    finally
+      if c == null then leased.release(broken)
+      statementNanos += System.nanoTime() - t0
 
   private def defaultError(f: SqlFailure): Throwable = f.sqlState match
     case "23505" => new UniqueViolation(f.constraint.getOrElse("?"), f)
@@ -266,10 +276,15 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val rows  = run(db.statements(rm).loadCollection(c), Seq(uuidArray(byId.keys)))
     val e     = c.element
     var found = false
+    // one row per element, grouped by owner; a null element for an owner without elements (Statements.loadCollection)
+    val grouped = mutable.LinkedHashMap.empty[UUID, (Long, mutable.ArrayBuffer[Json])]
     for row <- rows do
       val values = Json.parse(row.nn).asInstanceOf[Json.Arr].elements
       val id     = m.id.codec.decode(values(0), binder).asInstanceOf[UUID]
-      val now    = rm.version.get.codec.decode(values(1), binder).asInstanceOf[Long]
+      val entry  = grouped.getOrElseUpdate(id,
+        (rm.version.get.codec.decode(values(1), binder).asInstanceOf[Long], mutable.ArrayBuffer.empty[Json]))
+      if values(2) != Json.Null then entry._2 += values(2)
+    for (id, (now, elementRows)) <- grouped do
       val o      = byId(id)
       val st     = snapshotOf(o).nn.collections(c.name)
       val was    = version(st.root)
@@ -278,7 +293,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         if o eq owner then
           throw new StaleAggregate(rm.descriptor.name, st.root.id.get, was, s"the root is at version $now; ${c.path} would mix two states")
       else if !st.loaded then
-        val elements = values(2).asInstanceOf[Json.Arr].elements.map(ej => hydrateElement(e, ej.asInstanceOf[Json.Arr].elements, st.root))
+        val elements = elementRows.toVector.map(ej => hydrateElement(e, ej.asInstanceOf[Json.Arr].elements, st.root))
         st.loaded = true
         st.hydrating = true
         try c.setElements(o, elements)

@@ -98,12 +98,21 @@ lazy val jdbc = projectMatrix
   )
   .jvmPlatform(scalaVersions = Seq(scalaV))
 
+// The schema module (9): comparison with the database, `validate`, `apply-safe`, `plan`. The derivation itself is in the
+// core (`core.Schema`), which the laboratory and the tests use.
+lazy val schema = projectMatrix
+  .in(file("schema"))
+  .withId("schema")
+  .dependsOn(core)
+  .settings(name := "scala-ee-orm-schema")
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+
 // AP0 (15): the Order slice against PostgreSQL 19, the laboratory cluster on 127.0.0.1:54329 (docs/ap0/report.md).
 // SCALA_EE_ORM_URL overrides the JDBC URL. Not published.
 lazy val pocTests = projectMatrix
   .in(file("poc-tests"))
   .withId("pocTests")
-  .dependsOn(jdbc)
+  .dependsOn(jdbc, schema)
   .enablePlugins(ScalaEeReflectionPlugin)
   .settings(
     name                := "scala-ee-orm-poc-tests",
@@ -116,7 +125,21 @@ lazy val pocTests = projectMatrix
   )
   .jvmPlatform(scalaVersions = Seq(scalaV))
 
+// G3 (15): the ORM against Hibernate 7.4 and hand-written JDBC on the same tables (docs/phase2/report.md, G3). Not part of
+// the aggregate, not published; Hibernate comes from the local Coursier cache (the owner's decision 7, 14.2).
+lazy val g3Bench = projectMatrix
+  .in(file("g3-bench"))
+  .withId("g3Bench")
+  .dependsOn(pocTests)
+  .settings(
+    name                := "scala-ee-orm-g3-bench",
+    publish / skip      := true,
+    libraryDependencies += "org.hibernate.orm" % "hibernate-core" % "7.4.11.Final",
+    run / fork          := true
+  )
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+
 lazy val root = project
   .in(file("."))
-  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ pocTests.projectRefs*)
+  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ schema.projectRefs ++ pocTests.projectRefs*)
   .settings(name := "scala-ee-orm-root", publish / skip := true)

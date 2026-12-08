@@ -110,6 +110,8 @@ object Codec:
 
   /** A Scala 3 enum without parameters: `text`, the case's name (3.4). */
   final class EnumText(e: EnumDescriptor[Any]) extends Codec:
+    /** The cases' names in declaration order: the values a check constraint admits (9). */
+    val caseNames: Vector[String] = e.cases.filter(_.value.isDefined).map(_.name).toVector
     private val byName = e.cases.flatMap(c => c.value.map(v => c.name -> v)).toMap
     private val names  = e.cases.flatMap(c => c.value.map(v => v -> c.name)).toMap
     def sqlType                    = "text"
@@ -119,7 +121,7 @@ object Codec:
       byName.getOrElse(n, throw new IllegalStateException(s"$n is not a case of ${e.name}"))
 
   /** `Option[T]`: the same column, nullable. */
-  final class Optional(inner: Codec) extends Codec:
+  final class Optional(val inner: Codec) extends Codec:
     def sqlType                    = inner.sqlType
     override def nullable          = true
     def encode(v: Any): Json       = v.asInstanceOf[Option[Any]].fold(Json.Null)(inner.encode)
@@ -405,9 +407,12 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
         case other =>
           throw new MappingException(s"${where(other)}: a ${other.kindName} member is not mapped")
 
+  private val constructor = descriptor.constructors.find(_.parameters.isEmpty)
+
+  /** A fresh instance to fill from a row: constructed without drawing an id (G3-F2), which the row's id replaces. */
   def newInstance(): Any =
-    descriptor.constructors.find(_.parameters.isEmpty).getOrElse(
-      throw new MappingException(s"${descriptor.name} needs a constructor without parameters")).newInstance()
+    val c = constructor.getOrElse(throw new MappingException(s"${descriptor.name} needs a constructor without parameters"))
+    Uuid7.whileFilling(c.newInstance())
 
   def idOf(entity: Any): UUID = id.property.asInstanceOf[LogicalProperty.Scalar[Any]].get(entity).asInstanceOf[UUID]
 

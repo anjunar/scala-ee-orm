@@ -24,3 +24,12 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   * `@reflect`.
   */
 @reflect final class Embedded() extends StaticAnnotation
+
+/** A stable id for a class's table or a member's column (9): the schema module recognises a renamed class or member by
+  * it, so that a rename is a rename and not a drop and an add. Kept in the database as the table's or column's comment.
+  * Once given, an id never changes; it is unique among the tables, and among the columns of one table.
+  */
+@reflect final class SchemaId(val id: String) extends StaticAnnotation
+
+/** An index on the member's column (9), beside those the schema module derives for foreign keys. */
+@reflect final class Index() extends StaticAnnotation

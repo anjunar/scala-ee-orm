@@ -60,13 +60,15 @@ final class Statements(val root: EntityMapping):
     val (from, ra) = chain(c.owner)
     val order      = if c.ordered then "c.\"position\"" else s"c.${e.id.quoted}"
     c.path -> s"""select json_build_array(o0.${c.owner.id.quoted}, $ra.${root.version.get.quoted},
-       |  coalesce((select json_agg(${row("c", e)} order by $order) from ${e.quotedTable} c
-       |            where c.${quote(c.ownerColumn)} = o0.${c.owner.id.quoted}), '[]'::json))::text
-       |from $from where o0.${c.owner.id.quoted} = any($$1::uuid[])""".stripMargin
+       |  case when c.${e.id.quoted} is null then null else ${row("c", e)} end)::text
+       |from $from left join ${e.quotedTable} c on c.${quote(c.ownerColumn)} = o0.${c.owner.id.quoted}
+       |where o0.${c.owner.id.quoted} = any($$1::uuid[]) order by o0.${c.owner.id.quoted}, $order""".stripMargin
   }.toMap
 
   /** One load step (4.2): a collection for a chunk of owners (roots or owned entities), with each owner's current root
-    * version. One row per owner still in the database: `[owner id, root version, [element rows in order]]`.
+    * version. One row per element, `[owner id, root version, element row]`, grouped by owner and in the collection's
+    * order; an owner without elements has one row whose element is null; an owner no longer in the database has none.
+    * Flat rows, not one `json_agg` per owner: the server builds them in half the time (G3-F1, E-O23).
     */
   def loadCollection(c: CollectionMapping): String =
     loads.getOrElse(c.path, throw new IllegalArgumentException(s"${c.path} is not a loadable collection of ${root.descriptor.name}"))
@@ -183,33 +185,3 @@ final class Statements(val root: EntityMapping):
   val lock: String =
     s"select ${root.id.quoted}::text from ${root.quotedTable} where ${root.id.quoted} = $$1::uuid for no key update"
 
-  /** The tables of the aggregate, root first (for dropping in reverse). */
-  def tables: Seq[String] = root.quotedTable +: tree.map(_.element.quotedTable)
-
-  /** The DDL for the laboratory (phase 3 derives it properly, with stable ids). */
-  def ddl: Seq[String] =
-    def colDef(c: ColumnMapping): String =
-      val tpe = c.codec.sqlType
-      val nn  = if c.codec.nullable then "" else " not null"
-      val ref = c.codec match
-        case r: Codec.Reference => s" references ${root.mapping.of(r.target).quotedTable}"
-        case _                  => ""
-      val default = if c.generated then (if tpe == "timestamptz" then " default now()" else "") else ""
-      s"${c.quoted} $tpe$nn$ref$default"
-    val r = root
-    val rootDdl =
-      s"create table ${r.quotedTable} (${r.id.quoted} uuid primary key, ${r.version.get.quoted} int8 not null${r.data.map(c => ", " + colDef(c)).mkString})"
-    val elements = tree.flatMap { c =>
-      val e   = c.element
-      val own = quote(c.ownerColumn)
-      val pos = if c.ordered then ", \"position\" int4 not null" else ""
-      val key = c.holding match
-        case Holding.List => s", unique ($own, \"position\") deferrable initially immediate"
-        case Holding.One  => s", unique ($own) deferrable initially immediate"
-        case Holding.Set  => ""
-      val table =
-        s"create table ${e.quotedTable} (${e.id.quoted} uuid primary key, $own uuid not null references ${c.owner.quotedTable} on delete cascade" +
-          s"$pos${e.data.map(x => ", " + colDef(x)).mkString}$key)"
-      if c.holding == Holding.Set then Seq(table, s"create index on ${e.quotedTable} ($own)") else Seq(table)
-    }
-    rootDdl +: elements
