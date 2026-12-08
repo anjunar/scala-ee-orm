@@ -5,7 +5,7 @@ load: holder identity true; element identity true; a second access sends 0
 load: products product 1,product 2,product 3,product 4,product 5,product 6,product 7,product 8,product 9,product 10 after 5 statement(s) (chunks of 8)
 load: discounts of line 0 A=5,B=10; customer phones +49 1|+49 2
 load: one instance per id true; statements 7
-save: changed true in 10 statement(s); version 1; again false
+save: changed true in 5 statement(s); version 1; again false
 save: read back 1,20,3,4,5,6,7,8,9,99; note Some(edited); discounts B
 stale: the second writer gets StaleAggregate; version 2
 transaction: locked the held instance true; version inside 3
@@ -26,6 +26,10 @@ links: loaded false; on access statements 1; the chunk true; green,red
 links: change tags; version moved true; statements 3; again false
 links: includes blue a; hasNone c; exists green a,b
 links: a linked tag is StillReferenced
+lists: insert statements 2
+lists: stored blue,red,green
+lists: change ranking; statements 2; again false
+lists: read back green,blue,red; includes red ranked
 codecs: at 2026-12-08T09:30:15.123456; time 23:59:58; amount 1234567890.0123456789; bytes 0,1,127,-128,-1
 codecs: doc {"a":[1,{"b":null}]}; secret sesame; label sesame; cache ''; unchanged saves false
 codecs: stored secret emases; queries 1,1,1,1,1

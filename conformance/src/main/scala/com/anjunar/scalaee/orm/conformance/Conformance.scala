@@ -76,6 +76,8 @@ final class CArticle extends Root:
   val title = Property("")
   @BatchSize(4)
   val tags  = SetProperty[Ref[CTag]]()
+  // 1.1, WP11b: an ordered list of references, a position column
+  @OrderColumn("rank") val ranking = ListProperty[Ref[CTag]]()
 
 // 1.1, WP12: the new codecs, a converter, a JSON column, members left alone
 object CSecret extends ColumnConverter[String, String]:
@@ -272,6 +274,29 @@ object Conformance:
         try { s.delete(s.get[CTag](tags(1))); out("links: a linked tag deleted (wrong)") }
         catch case _: StillReferenced => out("links: a linked tag is StillReferenced")
 
+    // 1.1, WP11b: an ordered list of references, its order kept through moves, removals and duplicates
+    step("lists"):
+      val tags = db.session(Session.current.query[CTag].list.map(t => t.name.get -> t.id.get).toMap)
+      def tag(n: String) = Ref[CTag](tags(n))
+      val id = db.session:
+        val s = Session.current
+        val a = CArticle(); a.title.set("ranked"); Seq("blue", "red", "green").foreach(n => a.ranking.add(tag(n)))
+        val n0 = s.statementCount
+        s.save(a)
+        out(s"lists: insert statements ${s.statementCount - n0}")
+        a.id.get
+      def names(a: CArticle) = a.ranking.snapshot.map(_.get.name.get).mkString(",")
+      db.session:
+        val s = Session.current
+        val a = s.get[CArticle](id)
+        out(s"lists: stored ${names(a)}")
+        a.ranking.move(0, 2); a.ranking.add(tag("red")); a.ranking.removeAt(0)
+        val n1 = s.statementCount
+        val ch = s.saveChanges(a)
+        out(s"lists: change ${ch.flatMap(_.properties.map(_.property)).mkString(",")}; statements ${s.statementCount - n1}; again ${s.save(a)}")
+      db.session:
+        val s = Session.current
+        out(s"lists: read back ${names(s.get[CArticle](id))}; includes red ${s.query[CArticle].where(_.ranking.includesId(tags("red"))).list.map(_.title.get).mkString(",")}")
     // 1.1, WP12: round trips of the new codecs, the converter's stored form, a query on each kind
     step("codecs"):
       val at = java.time.LocalDateTime.of(2026, 12, 8, 9, 30, 15, 123456000)

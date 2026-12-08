@@ -122,7 +122,7 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
     val (from, ra) = chain(o)
     l.path -> s"""select json_array(o0.${o.id.quoted}, $ra.${root.version.get.quoted}, k.${quote(l.targetColumn)})
        |from $from left join ${l.quotedTable} k on k.${quote(l.ownerColumn)} = o0.${o.id.quoted}
-       |where o0.${o.id.quoted} in (select value from json_each(?1))${scoped(ra)} order by o0.${o.id.quoted}, k.${quote(l.targetColumn)}""".stripMargin
+       |where o0.${o.id.quoted} in (select value from json_each(?1))${scoped(ra)} order by o0.${o.id.quoted}, k.${quote(l.positionColumn.getOrElse(l.targetColumn))}""".stripMargin
   }.toMap
 
   override def loadLinks(l: LinkMapping): String =
@@ -135,12 +135,14 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
 
   private val linkOwner  = s"x.value ->> '$$.${label("o")}'"
   private val linkTarget = s"x.value ->> '$$.${label("t")}'"
+  private val linkPos    = s"x.value ->> '$$.${label("p")}'"
 
   /** The added links of member `j` (WP11), after every step of the tree: their owners exist by then. */
   private def linkInsertStep(j: Int, param: Int): WriteStep =
     val l    = links(j)
-    val into = (Seq(quote(l.ownerColumn), quote(l.targetColumn)) ++ (if tenant then Seq(tenantCol) else Nil)).mkString(", ")
-    val sel  = (Seq(linkOwner, linkTarget) ++ (if tenant then Seq(Tenant) else Nil)).mkString(", ")
+    val pos  = l.positionColumn.toSeq
+    val into = (Seq(quote(l.ownerColumn), quote(l.targetColumn)) ++ pos.map(quote) ++ (if tenant then Seq(tenantCol) else Nil)).mkString(", ")
+    val sel  = (Seq(linkOwner, linkTarget) ++ pos.map(_ => linkPos) ++ (if tenant then Seq(Tenant) else Nil)).mkString(", ")
     WriteStep(
       s"""insert into ${l.quotedTable} ($into)
          |select $sel
@@ -149,13 +151,25 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
          |returning 1""".stripMargin,
       WriteCheck.Count(param - 1))
 
-  /** The removed links of member `j` (WP11). */
+  /** The removed links of member `j` (WP11); a list's by position (WP11b). */
   private def linkDeleteStep(j: Int, param: Int): WriteStep =
     val l = links(j)
+    val (key, value) = l.positionColumn.fold((quote(l.targetColumn), linkTarget))(p => (quote(p), linkPos))
     WriteStep(
       s"""delete from ${l.quotedTable}
-         |where (${quote(l.ownerColumn)}, ${quote(l.targetColumn)}) in (select $linkOwner, $linkTarget from json_each(?$param) x)
+         |where (${quote(l.ownerColumn)}, $key) in (select $linkOwner, $value from json_each(?$param) x)
          |  and ${quote(l.ownerColumn)} in (${idsOf(l.owner)})
+         |returning 1""".stripMargin,
+      WriteCheck.Count(param - 1))
+
+  /** The positions of a list of references whose target changed (WP11b). */
+  private def linkUpdateStep(j: Int, param: Int): WriteStep =
+    val l = links(j)
+    val p = quote(l.positionColumn.get)
+    WriteStep(
+      s"""update ${l.quotedTable} as k set ${quote(l.targetColumn)} = ($linkTarget)
+         |from (select value from json_each(?$param)) x
+         |where k.${quote(l.ownerColumn)} = ($linkOwner) and k.$p = ($linkPos) and k.${quote(l.ownerColumn)} in (${idsOf(l.owner)})
          |returning 1""".stripMargin,
       WriteCheck.Count(param - 1))
 
@@ -234,7 +248,10 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
       Vector(delete, update, insertStep(c, pi))
     }
     val lp = 2 + 3 * tree.size
-    val linked = links.indices.flatMap(j => Vector(linkDeleteStep(j, lp + 2 * j), linkInsertStep(j, lp + 2 * j + 1)))
+    // per link: the deleted, the updated (a list's, WP11b) and the inserted rows
+    val linked = links.indices.flatMap { j =>
+      Vector(linkDeleteStep(j, lp + 3 * j)) ++ Option.when(links(j).ordered)(linkUpdateStep(j, lp + 3 * j + 1)) :+ linkInsertStep(j, lp + 3 * j + 2)
+    }
     (guard +: children) ++ linked
 
   /** Not used: SQLite's writes are `insertSteps`. */

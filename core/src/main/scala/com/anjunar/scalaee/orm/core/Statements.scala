@@ -107,7 +107,7 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
     val (from, ra) = chain(o)
     l.path -> s"""select json_build_array(o0.${o.id.quoted}, $ra.${root.version.get.quoted}, k.${quote(l.targetColumn)})::text
        |from $from left join ${l.quotedTable} k on k.${quote(l.ownerColumn)} = o0.${o.id.quoted}
-       |where o0.${o.id.quoted} = any($$1::uuid[])${scoped(ra)} order by o0.${o.id.quoted}, k.${quote(l.targetColumn)}""".stripMargin
+       |where o0.${o.id.quoted} = any($$1::uuid[])${scoped(ra)} order by o0.${o.id.quoted}, k.${quote(l.positionColumn.getOrElse(l.targetColumn))}""".stripMargin
   }.toMap
 
   override def loadLinks(l: LinkMapping): String =
@@ -127,21 +127,35 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
   private def linkInsert(j: Int, param: Int, insert: Boolean): String =
     val l      = links(j)
     val owners = ((if insert then None else Some(existingIds(l.owner))) ++ freshIds(l.owner, insert)).mkString(" union all ")
-    val into   = (Seq(quote(l.ownerColumn), quote(l.targetColumn)) ++ (if tenant then Seq(tenantCol) else Nil)).mkString(", ")
-    val sel    = (Seq("x.\"o\"", "x.\"t\"") ++ (if tenant then Seq(Tenant) else Nil)).mkString(", ")
+    val pos    = l.positionColumn.toSeq
+    val into   = (Seq(quote(l.ownerColumn), quote(l.targetColumn)) ++ pos.map(quote) ++ (if tenant then Seq(tenantCol) else Nil)).mkString(", ")
+    val sel    = (Seq("x.\"o\"", "x.\"t\"") ++ pos.map(_ => "x.\"p\"") ++ (if tenant then Seq(Tenant) else Nil)).mkString(", ")
     s""", li_$j as (
        |  insert into ${l.quotedTable} ($into)
-       |  select $sel from jsonb_to_recordset($$$param::jsonb) as x("o" uuid, "t" uuid)
+       |  select $sel from jsonb_to_recordset($$$param::jsonb) as x("o" uuid, "t" uuid, "p" int4)
        |  where x."o" in ($owners)
        |  returning 1
        |)""".stripMargin
 
-  /** The removed links of member `j` (WP11): only of rows that existed. */
+  /** The removed links of member `j` (WP11): only of rows that existed; a list's by position (WP11b). */
   private def linkDelete(j: Int, param: Int): String =
-    val l = links(j)
+    val l   = links(j)
+    val key = l.positionColumn.fold(s"k.${quote(l.targetColumn)} = d.\"t\"")(p => s"k.${quote(p)} = d.\"p\"")
     s""", ld_$j as (
-       |  delete from ${l.quotedTable} k using jsonb_to_recordset($$$param::jsonb) as d("o" uuid, "t" uuid)
-       |  where k.${quote(l.ownerColumn)} = d."o" and k.${quote(l.targetColumn)} = d."t" and d."o" in (${existingIds(l.owner)})
+       |  delete from ${l.quotedTable} k using jsonb_to_recordset($$$param::jsonb) as d("o" uuid, "t" uuid, "p" int4)
+       |  where k.${quote(l.ownerColumn)} = d."o" and $key and d."o" in (${existingIds(l.owner)})
+       |  returning 1
+       |)""".stripMargin
+
+  /** The positions of a list of references whose target changed (WP11b): a move or a replacement is an update of the
+    * target at a position, so the key `(owner, position)` is never taken twice within the statement.
+    */
+  private def linkUpdate(j: Int, param: Int): String =
+    val l = links(j)
+    val p = quote(l.positionColumn.get)
+    s""", lu_$j as (
+       |  update ${l.quotedTable} k set ${quote(l.targetColumn)} = x."t" from jsonb_to_recordset($$$param::jsonb) as x("o" uuid, "t" uuid, "p" int4)
+       |  where k.${quote(l.ownerColumn)} = x."o" and k.$p = x."p" and x."o" in (${existingIds(l.owner)})
        |  returning 1
        |)""".stripMargin
 
@@ -247,18 +261,22 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
          |)""".stripMargin)
 
       b.append(insertPart(c, pi, insert = false))
+    // per link: the deleted, the updated (a list's, WP11b; a set has none) and the inserted rows
     val lp = 2 + 3 * tree.size
     for j <- links.indices do
-      b.append(linkDelete(j, lp + 2 * j))
-      b.append(linkInsert(j, lp + 2 * j + 1, insert = false))
+      b.append(linkDelete(j, lp + 3 * j))
+      if links(j).ordered then b.append(linkUpdate(j, lp + 3 * j + 1))
+      b.append(linkInsert(j, lp + 3 * j + 2, insert = false))
     val checks = tree.indices.flatMap { i =>
       Seq(s"(select count(*) from d_$i) = jsonb_array_length($$${2 + 3 * i}::jsonb)",
           s"(select count(*) from u_$i) = jsonb_array_length($$${3 + 3 * i}::jsonb)",
           s"(select count(*) from i_$i) = jsonb_array_length($$${4 + 3 * i}::jsonb)")
     }
     val linkChecks = links.indices.flatMap { j =>
-      Seq(s"(select count(*) from ld_$j) = jsonb_array_length($$${lp + 2 * j}::jsonb)",
-          s"(select count(*) from li_$j) = jsonb_array_length($$${lp + 2 * j + 1}::jsonb)")
+      val upd = if links(j).ordered then s"(select count(*) from lu_$j)" else "0"
+      Seq(s"(select count(*) from ld_$j) = jsonb_array_length($$${lp + 3 * j}::jsonb)",
+          s"$upd = jsonb_array_length($$${lp + 3 * j + 1}::jsonb)",
+          s"(select count(*) from li_$j) = jsonb_array_length($$${lp + 3 * j + 2}::jsonb)")
     }
     b.append(s"\nselect case when not exists (select 1 from guard) then null\n")
     // Every root guarded (saveAll: all or nothing, 5.4), every child statement as many rows as its array.

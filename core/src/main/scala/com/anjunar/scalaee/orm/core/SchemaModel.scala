@@ -232,11 +232,12 @@ object Schema:
     val tenant = o.tenantScoped
     val src    = l.path
     val tenantCol = if tenant then Vector(ColumnDef(Statements.TenantColumn, "text", nullable = false, None, None, s"$src (8.1)")) else Vector.empty
-    val columns = tenantCol ++ Vector(
-      ColumnDef(l.ownerColumn, "uuid", nullable = false, None, None, src),
-      ColumnDef(l.targetColumn, "uuid", nullable = false, None, None, src))
+    val columns = tenantCol ++ Vector(ColumnDef(l.ownerColumn, "uuid", nullable = false, None, None, src)) ++
+      l.positionColumn.map(p => ColumnDef(p, "integer", nullable = false, None, None, src)) ++
+      Vector(ColumnDef(l.targetColumn, "uuid", nullable = false, None, None, src))
     def keyed(col: String, scoped: Boolean): Vector[String] = if tenant && scoped then Vector(Statements.TenantColumn, col) else Vector(col)
-    val pk   = ConstraintDef(name(t, "pkey"), ConstraintKind.PrimaryKey, Vector(l.ownerColumn, l.targetColumn), source = src)
+    val pk   = ConstraintDef(name(t, "pkey"), ConstraintKind.PrimaryKey,
+      Vector(l.ownerColumn, l.positionColumn.getOrElse(l.targetColumn)), source = src)
     val own  = ConstraintDef(name(t, l.ownerColumn, "fkey"), ConstraintKind.ForeignKey, keyed(l.ownerColumn, true), Some(o.table),
       cascade = true, source = src)
     val tgt  = ConstraintDef(name(t, l.targetColumn, "fkey"), ConstraintKind.ForeignKey, keyed(l.targetColumn, target.tenantScoped),

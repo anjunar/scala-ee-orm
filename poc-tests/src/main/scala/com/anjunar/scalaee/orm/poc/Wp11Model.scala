@@ -32,6 +32,20 @@ final class W11Doc extends Root:
   val title = Property("")
   val tags  = SetProperty[Ref[W11Tag]]()
 
-/** Refused: references in a list. */
+/** Refused: a set has no order (WP11b). */
 final class BadRefList extends Root:
-  val roles = ListProperty[Ref[W11Role]]()
+  @OrderColumn("pos") val roles = SetProperty[Ref[W11Role]]()
+
+/** WP11b: an ordered list of references to roots of its own type, as the stack's `Support#RequirementRelated`. */
+@Table("wp11b_draft")
+final class W11bDraft extends Root:
+  val title = Property("")
+  @BatchSize(4) @JoinTable("wp11b_related", ownerColumn = "draft_id", targetColumn = "related_id")
+  val related = ListProperty[Ref[W11bDraft]]()
+  val sections = ListProperty[W11bSection]()
+
+/** An owned entity's ordered list, with its own position column. */
+@Table("wp11b_section")
+final class W11bSection extends Entity:
+  val label = Property("")
+  @OrderColumn("idx") val roles = ListProperty[Ref[W11Role]]()

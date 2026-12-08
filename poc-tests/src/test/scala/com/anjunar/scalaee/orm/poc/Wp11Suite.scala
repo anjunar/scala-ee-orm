@@ -42,7 +42,7 @@ class Wp11Suite extends LabSuite:
     assertEquals(cols("wp11_doc_tags"), Vector("tenant", "w11_doc_id", "tags_id"))
     assertEquals(fks("wp11_doc_tags"), Vector((Vector("tenant", "w11_doc_id"), "wp11_doc", true), (Vector("tenant", "tags_id"), "wp11_tag", false)))
     val bad = intercept[MappingException](db.mappingOf(Reflection.of[BadRefList]))
-    assert(bad.getMessage.contains("a many-to-many member is a SetProperty[Ref[T]]"), bad.getMessage)
+    assert(bad.getMessage.contains("@OrderColumn is for a ListProperty[Ref[T]]"), bad.getMessage)
 
   private def lifecycle(on: Database, src: ConnectionSource): Unit =
     val q = raw(src)

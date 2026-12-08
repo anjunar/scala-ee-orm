@@ -396,9 +396,16 @@ final class CollectionMapping(val owner: EntityMapping, val property: LogicalPro
   * table of the owner's aggregate, one row `(owner, target)` per reference, with the tenant where the aggregate has
   * one. Written by the aggregate's save under its root's version, loaded on access in chunks like an owned collection
   * (`@BatchSize` on the member), deleted with the owner (cascade); a target that is still linked cannot be deleted.
+  *
+  * A `ListProperty[Ref[T]]` (1.1, WP11b) is the same with a position column: one row `(owner, position, target)` per
+  * entry, keyed by `(owner, position)`, duplicates allowed; a change updates the target at a position, inserts the
+  * positions added at the end and deletes those cut off.
   */
-final class LinkMapping(val owner: EntityMapping, val property: LogicalProperty.SetOf[Any], val targetSymbol: SymbolId,
-                        val table: String, val ownerColumn: String, val targetColumn: String, val batchSize: Option[Int]):
+final class LinkMapping(val owner: EntityMapping, val property: LogicalProperty[Any], val targetSymbol: SymbolId,
+                        val table: String, val ownerColumn: String, val targetColumn: String, val batchSize: Option[Int],
+                        val positionColumn: Option[String] = None):
+  /** An ordered list of references (WP11b). */
+  def ordered: Boolean = positionColumn.isDefined
   def name: String = property.name
   def path: String = s"${owner.descriptor.name}.$name"
   def target: EntityMapping = owner.mapping.of(targetSymbol)
@@ -407,21 +414,40 @@ final class LinkMapping(val owner: EntityMapping, val property: LogicalProperty.
   val targetColumnMapping: ColumnMapping =
     new ColumnMapping(property, targetColumn, new Codec.Reference(targetSymbol, owner.mapping), false)
 
-  def isLoaded(entity: Any): Boolean = property.writable(entity).get.isLoaded
+  def isLoaded(entity: Any): Boolean = property match
+    case s: LogicalProperty.SetOf[Any]  => s.writable(entity).get.isLoaded
+    case l: LogicalProperty.ListOf[Any] => l.writable(entity).get.isLoaded
+    case p                              => throw new IllegalStateException(s"${p.name} is not a link")
 
   /** Makes the holder not loaded, with `loader` (Property 7.9); a loaded one is emptied first, as a refresh does. */
-  def unload(entity: Any, loader: () => Unit): Unit =
-    val h = property.writable(entity).get
-    if h.isLoaded && !h.isEmpty then h.clear()
-    h.unload(loader)
+  def unload(entity: Any, loader: () => Unit): Unit = property match
+    case s: LogicalProperty.SetOf[Any] =>
+      val h = s.writable(entity).get
+      if h.isLoaded && !h.isEmpty then h.clear()
+      h.unload(loader)
+    case l: LogicalProperty.ListOf[Any] =>
+      val h = l.writable(entity).get
+      if h.isLoaded && !h.isEmpty then h.clear()
+      h.unload(loader)
+    case p => throw new IllegalStateException(s"${p.name} is not a link")
 
-  def fill(entity: Any, refs: Vector[Any]): Unit = property.writable(entity).get.fill(refs)
+  def fill(entity: Any, refs: Vector[Any]): Unit = property match
+    case s: LogicalProperty.SetOf[Any]  => s.writable(entity).get.fill(refs)
+    case l: LogicalProperty.ListOf[Any] => l.writable(entity).get.fill(refs)
+    case p                              => throw new IllegalStateException(s"${p.name} is not a link")
 
-  /** The ids the holder references now, sorted; reading them loads the holder. An empty reference is refused. */
+  /** The ids the holder references now: a set's sorted, a list's in its order (WP11b); reading them loads the holder.
+    * An empty reference is refused.
+    */
   def ids(entity: Any): Vector[UUID] =
-    property.instance(entity).snapshot.iterator.map { r =>
+    val refs = property match
+      case s: LogicalProperty.SetOf[Any]  => s.instance(entity).snapshot
+      case l: LogicalProperty.ListOf[Any] => l.instance(entity).snapshot
+      case p                              => throw new IllegalStateException(s"${p.name} is not a link")
+    val ids = refs.iterator.map { r =>
       r.asInstanceOf[Ref[?]].id.getOrElse(throw new IllegalArgumentException(s"$path holds an empty reference (3.2)"))
-    }.toVector.distinct.sorted
+    }.toVector
+    if ordered then ids else ids.distinct.sorted
 
 
 /** The mapping of one entity class: its table, its columns (`id` first, then `version` for a root, then the rest in
@@ -616,8 +642,10 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
     e.ownedBy(c)
     c
 
-  /** The link of a `SetProperty[Ref[T]]` member (WP11): a variant's is declared on its base. */
-  private def link(s: LogicalProperty.SetOf[Any], target: SymbolId): Unit =
+  /** The link of a `SetProperty[Ref[T]]` member (WP11) or a `ListProperty[Ref[T]]` (WP11b): a variant's is declared on
+    * its base.
+    */
+  private def link(s: LogicalProperty[Any], target: SymbolId, ordered: Boolean): Unit =
     if isVariant then
       if !base.links.exists(_.name == s.name) then
         throw new MappingException(s"${descriptor.name}.${s.name}: a many-to-many member in a hierarchy is declared on its base (3.5)")
@@ -629,9 +657,14 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
       val tbl  = named(_.name).getOrElse(table + "_" + Mapping.snake(s.name))
       val own  = named(_.ownerColumn).getOrElse(Mapping.snake(descriptor.name) + "_id")
       val tgt  = named(_.targetColumn).getOrElse(Mapping.snake(s.name) + "_id")
-      if own == tgt || own == Statements.TenantColumn || tgt == Statements.TenantColumn then
-        throw new MappingException(s"${descriptor.name}.${s.name}: the link table $tbl needs distinct columns for the owner ($own), the target ($tgt) and the tenant; name them with @JoinTable")
-      linkBuf += new LinkMapping(this, s, target, tbl, own, tgt, annotationOf[BatchSize](s).map(_.size))
+      val pos  = annotationOf[OrderColumn](s).map(_.name).filter(_.nonEmpty)
+      if pos.isDefined && !ordered then
+        throw new MappingException(s"${descriptor.name}.${s.name}: @OrderColumn is for a ListProperty[Ref[T]]; a set has no order (WP11b)")
+      val position = if ordered then Some(pos.getOrElse("position")) else None
+      val names    = Seq(own, tgt, Statements.TenantColumn) ++ position
+      if names.distinct.size != names.size then
+        throw new MappingException(s"${descriptor.name}.${s.name}: the link table $tbl needs distinct columns for the owner ($own), the target ($tgt)${position.fold("")(p => s", the position ($p)")} and the tenant; name them with @JoinTable${if ordered then " and @OrderColumn" else ""}")
+      linkBuf += new LinkMapping(this, s, target, tbl, own, tgt, annotationOf[BatchSize](s).map(_.size), position)
 
   /** A scalar's codec: its type's, through its `@Convert` converter, as a JSON document where `@JsonColumn` (WP12). */
   private def scalarCodec(s: LogicalProperty.Scalar[Any], where: String): Codec =
@@ -747,13 +780,14 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
               columns += column
         case l: LogicalProperty.ListOf[Any] if l.isWritable =>
           if refTarget(l.elementType).isDefined then
-            throw new MappingException(s"${where(l)}: references in a list are not mapped; a many-to-many member is a SetProperty[Ref[T]] (WP11)")
-          ownedType(l.name, l.elementType) match
+            if embedded then throw new MappingException(s"${where(l)}: an @Embedded class holds values, not lists of references (WP11b)")
+            link(l, refTarget(l.elementType).get, ordered = true)
+          else ownedType(l.name, l.elementType) match
             case Some(sym) => noOwned(l); collections += owned(l, Holding.List, sym)
             case None      => columns += valueColumn(l, l.elementType, sorted = false, prefix, via)
         case s: LogicalProperty.SetOf[Any] if s.isWritable && refTarget(s.elementType).isDefined =>
           if embedded then throw new MappingException(s"${where(s)}: an @Embedded class holds values, not many-to-many members (WP11)")
-          link(s, refTarget(s.elementType).get)
+          link(s, refTarget(s.elementType).get, ordered = false)
         case s: LogicalProperty.SetOf[Any] if s.isWritable =>
           ownedType(s.name, s.elementType) match
             case Some(sym) => noOwned(s); collections += owned(s, Holding.Set, sym)

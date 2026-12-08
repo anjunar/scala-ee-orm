@@ -212,7 +212,7 @@ private[orm] final class CollectionStates:
     if i < 0 then None else Some(linkStates(i))
 
 /** A many-to-many member's state (1.1, WP11): unloaded until first access, as an owned collection (4.2); once loaded,
-  * the target ids as last read or written, sorted.
+  * the target ids as last read or written, sorted (a list's in its order, WP11b).
   */
 private[orm] final class LinkState(val mapping: LinkMapping, val session: Session, val root: Root):
   var loaded: Boolean    = false
@@ -536,7 +536,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       else if !st.loaded then
         l.fill(o, ids.toVector.map(t => binder.bind(target, t)))
         st.loaded = true
-        st.ids = ids.toVector.sorted
+        st.ids = if l.ordered then ids.toVector else ids.toVector.sorted
     if !found then
       throw new StaleAggregate(rm.descriptor.name, state.root.id.get, version(state.root), s"the root or this owner of ${l.path} was deleted")
 
@@ -781,10 +781,14 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val after     = mutable.ArrayBuffer.empty[(Entity, EntitySnapshot | Null, EntitySnapshot)]
     /** What the save does, for its caller and the observers (4.3, 8.4). */
     val changes   = mutable.ArrayBuffer.empty[EntityChange]
-    /** Per many-to-many member of the aggregate (WP11) the removed and the added links, `{"o": owner, "t": target}`. */
+    /** Per many-to-many member of the aggregate (WP11) the removed, the changed (a list's positions, WP11b) and the
+      * added links, `{"o": owner, "t": target}` and a list's `"p": position`.
+      */
     val linkDel   = Array.fill(statements.links.size)(mutable.ArrayBuffer.empty[Json])
+    val linkUpd   = Array.fill(statements.links.size)(mutable.ArrayBuffer.empty[Json])
     val linkIns   = Array.fill(statements.links.size)(mutable.ArrayBuffer.empty[Json])
-    def rows: Int = del.map(_.size).sum + upd.map(_.size).sum + ins.map(_.size).sum + linkDel.map(_.size).sum + linkIns.map(_.size).sum
+    def rows: Int = del.map(_.size).sum + upd.map(_.size).sum + ins.map(_.size).sum + linkDel.map(_.size).sum +
+      linkUpd.map(_.size).sum + linkIns.map(_.size).sum
     def linkIndex(l: LinkMapping): Int = statements.links.indexWhere(_ eq l)
 
     /** Adds `props` to the update this diff records for `id`, or records one (WP11: a member's links beside its columns). */
@@ -877,6 +881,10 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   private def linkJson(owner: UUID, target: UUID): Json =
     obj(Seq("o" -> Json.Str(owner.toString), "t" -> Json.Str(target.toString)))
 
+  /** A list's link at `position` (WP11b). */
+  private def linkJson(owner: UUID, target: UUID, position: Int): Json =
+    obj(Seq("o" -> Json.Str(owner.toString), "t" -> Json.Str(target.toString), "p" -> Json.Num(position)))
+
   private def idsJson(ids: Vector[UUID]): Json = Json.Arr(ids.map(i => Json.Str(i.toString)))
 
   private def loadedLink(l: LinkMapping, root: Root, ids: Vector[UUID]): LinkState =
@@ -891,7 +899,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     for l <- m.links do
       val ids = l.ids(x)
       val j   = diff.linkIndex(l)
-      for t <- ids do diff.linkIns(j) += linkJson(id, t)
+      if l.ordered then for (t, p) <- ids.zipWithIndex do diff.linkIns(j) += linkJson(id, t, p)
+      else for t <- ids do diff.linkIns(j) += linkJson(id, t)
       states.setLink(l.name, loadedLink(l, root, ids))
 
   /** The links of an entity that exists, against its snapshot (WP11): a member not loaded is not written (a write
@@ -902,6 +911,17 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val id = m.idOf(x)
     m.links.flatMap { l =>
       snap.collections.link(l.name) match
+        case Some(st) if st.loaded && l.ordered =>
+          // a list (WP11b): per position the target now against the one before
+          val now = l.ids(x)
+          val was = st.ids
+          val j   = diff.linkIndex(l)
+          for p <- 0 until math.max(now.size, was.size) do
+            if p >= now.size then diff.linkDel(j) += linkJson(id, was(p), p)
+            else if p >= was.size then diff.linkIns(j) += linkJson(id, now(p), p)
+            else if now(p) != was(p) then diff.linkUpd(j) += linkJson(id, now(p), p)
+          states.setLink(l.name, loadedLink(l, root, now))
+          if now == was then None else Some(PropertyChange(l.name, idsJson(was), idsJson(now)))
         case Some(st) if st.loaded =>
           val now    = l.ids(x)
           val before = st.ids.toSet
@@ -1148,7 +1168,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         params += Json.Arr(diff.upd(k).toVector).render
         params += Json.Arr(diff.ins(k).toVector).render
     for j <- diff.statements.links.indices do
-      if !insert then params += Json.Arr(diff.linkDel(j).toVector).render
+      if !insert then
+        params += Json.Arr(diff.linkDel(j).toVector).render
+        params += Json.Arr(diff.linkUpd(j).toVector).render
       params += Json.Arr(diff.linkIns(j).toVector).render
     val steps = if insert then diff.statements.insertSteps else diff.statements.updateSteps
     val rows =
@@ -1186,7 +1208,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       t
     def body: Vector[Vector[Json]] =
       var roots = Vector.empty[Vector[Json]]
-      for step <- steps do
+      // a checked step reads its rows from one parameter: with none there it touches nothing and is not sent (WP11b)
+      for step <- steps if (step.check match { case WriteCheck.Count(k) => elements(k) > 0; case _ => true }) do
         val out = run(step.sql, params, f => mapWriteError(m, plans, f))
         step.check match
           case WriteCheck.Roots =>

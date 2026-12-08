@@ -22,7 +22,7 @@ wie möglich selbst"); the design decisions below are mine, none of them hard to
   column is indexed (the reverse lookups of queries and deletes).
 * Default names: `<owner table>_<member>`, `<owner class>_id`, `<member>_id` (snake case). `@JoinTable(name,
   ownerColumn, targetColumn)` gives the application's: the stack keeps its join tables' names.
-* Refused, with a `MappingException`: a `ListProperty[Ref[T]]` (an ordered link list is WP11b, see F-W11-2),
+* Refused, with a `MappingException`: (a `ListProperty[Ref[T]]` until WP11b, which maps it, see F-W11-2),
   a link in an `@Embedded` class, a target that is no root, a name that clashes with another table or the tenant column.
   A schema needs the targets among its roots, as for any reference.
 
@@ -84,7 +84,7 @@ confused with the collection's in-memory answers.
 * **F-W11-1 (for WP18):** the stack's join tables have no tenant column; the ORM's link tables of a tenant's aggregate
   have one, and their keys go through it (8.1). The move adds the column and fills it from the owner's row before the
   keys are created: a DDL hook per join table, in the revision that adopts them.
-* **F-W11-2 (planned as WP11b, after WP12, before WP18):** `Support#RequirementRelated (draft_id, related_id, position)`
+* **F-W11-2 (done in WP11b, `docs/wp11b/report.md`, draft 0.46):** `Support#RequirementRelated (draft_id, related_id, position)`
   is an ordered list of references, which the stack needs for the port. WP11 refuses `ListProperty[Ref[T]]`; WP11b maps
   it to a link table with a position column (`ORM-1.1-PLAN.md`).
 * **F-W11-3 (for WP18):** of the stack's other join tables, `Blog#Post_Blog#Comment`, `Blog#Comment_Blog#CommentReply`,

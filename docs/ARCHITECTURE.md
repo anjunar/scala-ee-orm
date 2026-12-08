@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.45 · 8 December 2026**
+**Draft 0.46 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -336,7 +336,7 @@ declared on the base; an owned collection of a variant type is refused.
 
 Table and column names are the snake-case class and member names, always quoted; a reference's column is
 `<member>_id`, an owner's key `<owner>_id`, a list position `position`. Annotations exist only to deviate or to add
-what a type cannot say: `@Table`, `@Column`, `@Required`, `@Unique`, `@Index`, `@Generated`, `@Embedded`, `@JsonColumn`, `@Convert`, `@Transient`, `@JoinTable`,
+what a type cannot say: `@Table`, `@Column`, `@Required`, `@Unique`, `@Index`, `@Generated`, `@Embedded`, `@JsonColumn`, `@Convert`, `@Transient`, `@JoinTable`, `@OrderColumn`,
 `@Localized`, `@OrderBy`, `@Discriminator`, `@SchemaId` (9). They are Scala annotations read through Reflection
 (Reflection 8); the mapper defines no Java annotation.
 
@@ -1492,9 +1492,11 @@ Validation's `PropertyPath` (Q-V21), WP9 the release.
 
 **[V]** WP2 steps 5 to 7 as built (draft 0.43, `docs/wp2/report.md`): `@Localized(indexed = true)` gives an expression index per database locale on `(column ->> 'locale')`, the text of `in("locale")`, kept in `IndexDef` as a key text (binary interface unchanged), created and read back by the DDL manager on both databases. `LocaleResolver` (core) is where a request's locale comes from: `SessionScopes.of`, `OrmRest.acceptLanguage(db)` for JAX-RS, an application's `LocaleResolver` bean under CDI. The move from `hibernate-i18n` (D-I5) is a recipe: `I18nMigration.fromHibernateI18n` (module `ddl`) is a hook folding `<table>_translation` into the localized columns in the revision that adds them, with `emptyObjects` backfills for required members, refusing where one stays without a value. `conformance` has a localized member on every runtime (G2). JAX-RS 1.1 answers the mapper's `stale` with 409 itself; `StaleProblemsMapper` is optional.
 
-**[V]** WP11 as built (draft 0.44, `docs/wp11/report.md`): a `SetProperty[Ref[T]]` on a root or an owned entity is a link table of the owning aggregate (3.2), `(tenant, owner, target)` keyed by the pair, the owner's key cascading, the target's restricting, both through the tenant (8.1); names by default or by `@JoinTable`. Its rows are written in the save's statement, the difference by sorted id sets; a change of links alone moves the root's version; the record is a `PropertyChange` of id arrays. Loaded on access with the member's `@BatchSize`, checked against the root's version (`StaleAggregate`). Query terms `includes`, `includesId`, `hasAny`, `hasNone` and paths through `each`. `ListProperty[Ref[T]]` stays refused (F-W11-2).
+**[V]** WP11 as built (draft 0.44, `docs/wp11/report.md`): a `SetProperty[Ref[T]]` on a root or an owned entity is a link table of the owning aggregate (3.2), `(tenant, owner, target)` keyed by the pair, the owner's key cascading, the target's restricting, both through the tenant (8.1); names by default or by `@JoinTable`. Its rows are written in the save's statement, the difference by sorted id sets; a change of links alone moves the root's version; the record is a `PropertyChange` of id arrays. Loaded on access with the member's `@BatchSize`, checked against the root's version (`StaleAggregate`). Query terms `includes`, `includesId`, `hasAny`, `hasNone` and paths through `each`. `ListProperty[Ref[T]]` was refused until WP11b (F-W11-2).
 
 **[V]** WP12 as built (draft 0.45, `docs/wp12/report.md`): codecs for `LocalDateTime` (`timestamp`), `LocalTime` (`time`), `java.math.BigDecimal`, `Array[Byte]` (`bytea`), `Json` and `@JsonColumn` strings (`jsonb`), on both databases. The open SPI is `ColumnConverter[T, C]`, named on a member with `@Convert(object)`; queries compare stored forms. `@Transient` members and parameterless `def`s are left alone. The annotation of 3.6 is `@JsonColumn`, not `@Json`, so that it never shadows the JSON type. Large objects (`Deferred`) are not built: the stack does not need them.
+
+**[V]** WP11b as built (draft 0.46, `docs/wp11b/report.md`): a `ListProperty[Ref[T]]` on a root or an owned entity is a link table with a position column, `(tenant, owner, position, target)` keyed by `(owner, position)` (duplicates allowed), the position column named by `@OrderColumn` (default `position`). The difference is by position: a changed target updates its slot, a longer list inserts, a shorter one deletes its tail; on PostgreSQL in the save's one statement, on SQLite as steps. The record is a `PropertyChange` of the ids in order. Loading and query terms are WP11's. A SQLite save skips each checked step whose parameter array is empty.
 
 
 
@@ -1660,6 +1662,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.46 | 2026-12-08 | WP11b: `ListProperty[Ref[T]]` as a link table with a position column, `@OrderColumn`; SQLite skips save steps with nothing to do; G2 lines for lists; header |
 | 0.45 | 2026-12-08 | WP12: codecs `LocalDateTime`, `LocalTime`, `java.math.BigDecimal`, `bytea`, `Json`; `ColumnConverter` and `@Convert`; `@JsonColumn`; `@Transient` and derived `def`s left alone; G2 lines for codecs; header |
 | 0.44 | 2026-12-08 | WP11: many-to-many as link tables, `@JoinTable`, query terms `includes`/`hasAny`/`hasNone`; G2 lines for links; the user pilot's roles as references; header |
 | 0.23 | 2026-12-08 | SQLite on Node.js, G2's SQLite row (14.4, E-O39); header |

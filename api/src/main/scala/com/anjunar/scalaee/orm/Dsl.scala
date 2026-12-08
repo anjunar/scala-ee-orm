@@ -2,7 +2,7 @@ package com.anjunar.scalaee.orm
 
 import scala.annotation.targetName
 
-import com.anjunar.scalaee.property.{Property, SetProperty}
+import com.anjunar.scalaee.property.{ListProperty, Property, SetProperty}
 import com.anjunar.scalaee.property.path.{Captured, PathCapture}
 
 // The query language's expressions (docs/ARCHITECTURE.md 7). A query's lambdas are entry points of Property's capture
@@ -143,6 +143,19 @@ extension [R <: Root](inline p: SetProperty[Ref[R]])
   inline def hasAny: Pred = Pred.Exists(Pred.IsNull(Expr.Path(PathCapture.path[Ref[R]](p.each)), negated = true))
   /** A many-to-many member holds none (WP11). */
   inline def hasNone: Pred = Pred.Not(Pred.Exists(Pred.IsNull(Expr.Path(PathCapture.path[Ref[R]](p.each)), negated = true)))
+
+extension [R <: Root](inline p: ListProperty[Ref[R]])
+  /** An ordered list of references holds `target` (1.1, WP11b), at any position. */
+  @targetName("listIncludes") inline def includes(target: R): Pred =
+    Pred.Exists(Pred.Cmp(Expr.Path(PathCapture.path[Ref[R]](p.each)), "=", Expr.Value(Ref.of(target))))
+  /** An ordered list of references holds the root with this id (WP11b). */
+  @targetName("listIncludesId") inline def includesId(id: java.util.UUID): Pred =
+    Pred.Exists(Pred.Cmp(Expr.Path(PathCapture.path[Ref[R]](p.each)), "=", Expr.Value(Ref[R](id))))
+  /** An ordered list of references is not empty (WP11b). */
+  @targetName("listHasAny") inline def hasAny: Pred = Pred.Exists(Pred.IsNull(Expr.Path(PathCapture.path[Ref[R]](p.each)), negated = true))
+  /** An ordered list of references is empty (WP11b). */
+  @targetName("listHasNone") inline def hasNone: Pred =
+    Pred.Not(Pred.Exists(Pred.IsNull(Expr.Path(PathCapture.path[Ref[R]](p.each)), negated = true)))
 
 // ---- functions, aggregates, tuples -------------------------------------------------------------------------------
 

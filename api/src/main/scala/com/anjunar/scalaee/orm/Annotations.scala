@@ -63,12 +63,17 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   */
 @reflect final class Owner() extends StaticAnnotation
 
-/** The link table of a many-to-many member (1.1, WP11, A-O1), a `SetProperty[Ref[T]]`: where the default names are not
+/** The link table of a many-to-many member (1.1, WP11, A-O1), a `SetProperty[Ref[T]]` or (WP11b) a `ListProperty[Ref[T]]`: where the default names are not
   * the application's. By default the table is `<owner's table>_<member>`, the owner's column `<owner class>_id` and the
   * target's `<member>_id`; an empty argument keeps its default.
   */
 @reflect final class JoinTable(val name: String = "", val ownerColumn: String = "", val targetColumn: String = "")
     extends StaticAnnotation
+
+/** The position column of an ordered list of references (1.1, WP11b), a `ListProperty[Ref[T]]`: where it is not
+  * `position`. JPA's `@OrderColumn`.
+  */
+@reflect final class OrderColumn(val name: String = "position") extends StaticAnnotation
 
 /** A member the ORM leaves alone (1.1, WP12, A-O2): no column, never read or written by a session. JPA's
   * `@Transient`. A parameterless `def` needs none: it is derived, and the ORM ignores it (F-UP17).
