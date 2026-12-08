@@ -5,6 +5,7 @@ import java.util.UUID
 import scala.collection.mutable
 
 import com.anjunar.scalaee.cdi.context.{ApplicationScoped, RequestScoped}
+import com.anjunar.scalaee.cdi.inject.{Produces, Singleton}
 import com.anjunar.scalaee.cdi.event.{Observes, TransactionPhase}
 import com.anjunar.scalaee.cdi.spi.BeanManager
 import com.anjunar.scalaee.orm.*
@@ -62,3 +63,7 @@ final case class Ping(n: Int)
     o.note.set(Some("read-only"))
     try { s.save(o); "saved" }
     catch case _: IllegalStateException => "refused"
+
+/** The application's `SessionScopes` (design 6.1), for Wp10CurrentSuite: every request in French. */
+@reflect @Singleton object OrmScopes:
+  @Produces @Singleton def scopes: SessionScopes = SessionScopes.fixed(SessionScope(locale = Some("fr")))

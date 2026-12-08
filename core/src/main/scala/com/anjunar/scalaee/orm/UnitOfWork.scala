@@ -56,9 +56,12 @@ final class UnitOfWork(val db: Database, val scope: SessionScope, val mode: Work
       case WorkMode.Read                  => ()
       case WorkMode.ConsistentRead(level) => session.openTransaction(TransactionOptions(readOnly = true, isolation = Some(level)))
       case WorkMode.Write(options)        => session.openTransaction(options.copy(propagation = Propagation.Required))
+    db.unitOpened(this)
   catch
     case t: Throwable =>
-      session.close()
+      try if session.inTransaction then session.endTransaction(commit = false, null)
+      catch case u: Throwable => t.addSuppressed(u)
+      finally session.close()
       throw t
 
   /** The method returned (or failed, or answered an error status): a `Write` commits, or rolls back when `failed`.

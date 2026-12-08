@@ -60,7 +60,28 @@ An application that declares a `TransactionServices` bean of its own beside the 
 `BeforeCompletion` and `AfterSuccess` observer break no commit; an unknown outcome reaches `AfterCompletion` only; a
 `@RequiresNew` call's own session, kept when the caller rolls back, and `@ReadOnly` refusing a save.
 
-**Still open in WP10:** `CurrentSession` taking `SessionScopes` and the request's unit of work (6.1). `scala-ee-orm-rs` is built: `docs/orm-rs/report.md` (draft 0.35).
+**Still open in WP10:** nothing. `scala-ee-orm-rs` is built (`docs/orm-rs/report.md`, draft 0.35), and CDI 6.1 below (draft 0.36).
+
+## CDI 6.1: `CurrentSession` and the request's unit (draft 0.36)
+
+| Item | API |
+|---|---|
+| The unit's session | `CurrentSession.get` answers the session of the request's `UnitOfWork`, read-only when the unit reads, whether the servlet filter or the REST provider opened it. `CurrentSession.unit` names it |
+| How it is found | `Database.onUnitOfWork(listener)` (new, core) hears every unit as it opens, on the request's own execution. `OrmExtension` registers one at `AfterDeploymentValidation`: it attaches the unit to the `CurrentSession` of the request context active then. It needs neither the servlet request's attributes nor the REST request's properties, so F-ORS-1 does not touch it |
+| Without a unit | the request's own session as in 1.0, now in the scope of the application's `SessionScopes` bean where one exists (`RequestSession(database, scope)`; 1.0's constructor kept) |
+| Errors | `get` after the unit ended: `IllegalStateException` ("the request's unit of work has ended"); outside a request context: CDI's `ContextNotActiveException`; a second unit in one request while the first runs (both integrations mapped): `IllegalStateException` naming the cause, and the second unit is rolled back and closed; a unit outside a request context (a job) is left alone |
+
+**Decided on the way** (by recommendation): a request without a unit keeps 1.0's own session rather than failing, since
+an error there would break every 1.0 application that uses `CurrentSession` without a unit filter. The `Database` bean
+is made at `AfterDeploymentValidation` to register the listener, so it must be `@Singleton` or `@ApplicationScoped`, as
+8.3 already says; an application without a `Database` bean is left as it is. `UnitOfWork`'s constructor now rolls back
+and closes its session when a listener fails (before, a failure after `openTransaction` left the connection pinned).
+
+`Wp10CurrentSuite` (4 cases): the servlet filter's unit (GET read-only and the same session; POST through
+`CurrentSession` commits; `get` after the unit's end is refused); the REST provider's unit (GET and POST, the same
+session, committed); no unit (own session, `SessionScopes`' locale, closed with the request context; outside a request
+`ContextNotActiveException`; a job's unit left alone); two units in one request refused.
+
 
 ## Decided on the way
 

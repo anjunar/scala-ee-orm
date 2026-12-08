@@ -230,6 +230,11 @@ filter: map one of them.
 
 * It opens the session with `SessionScopes.current`, read-only when the request's unit is.
 * If a `scala-ee-orm-rs` or servlet unit of work runs, it answers that unit's session instead of opening its own.
+**As built** (`docs/wp10/report.md`, draft 0.36): the unit is found through `Database.onUnitOfWork`, a listener the
+CDI extension registers on the application's `Database` bean; it attaches each unit to the request context active when
+the unit opens, so neither the servlet attributes nor the REST properties are needed. Without a unit, `get` keeps 1.0's
+own session, now in `SessionScopes.current`; a second unit in one request is refused.
+
 
 ### 6.2 `@Transactional` with options
 

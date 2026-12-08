@@ -59,8 +59,8 @@ The provider of `docs/uow/design.md` section 5, on the stages Scala EE JAX-RS bu
 
 ## Still open
 
-* CDI 6.1: `CurrentSession` answering the request's unit's session (from `OrmRest.UnitProperty` or the servlet
-  attribute) and taking `SessionScopes`.
+* CDI 6.1 is done (draft 0.36, `docs/wp10/report.md`): `CurrentSession` answers the unit's session through
+  `Database.onUnitOfWork`, independent of F-ORS-1.
 * The `EntityLoader` for path parameters (XR-RS6, first row), outside this design's gate.
 * A REST program on Node.js (design 10's row): the provider is synchronous and compiles for Scala.js; the run on Node.js
   follows with the conformance program.

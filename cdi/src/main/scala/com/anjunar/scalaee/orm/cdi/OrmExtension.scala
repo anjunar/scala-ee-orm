@@ -3,23 +3,32 @@ package com.anjunar.scalaee.orm.cdi
 import scala.annotation.StaticAnnotation
 
 import com.anjunar.scalaee.annotation.Priority
-import com.anjunar.scalaee.cdi.context.RequestScoped
+import com.anjunar.scalaee.cdi.context.{ContextNotActiveException, RequestScoped}
 import com.anjunar.scalaee.cdi.event.{Observes, TransactionPhase}
 import com.anjunar.scalaee.cdi.inject.Singleton
 import com.anjunar.scalaee.cdi.interceptor.{AroundInvoke, Interceptor, InterceptorBinding, InvocationContext}
-import com.anjunar.scalaee.cdi.spi.{AfterBeanDiscovery, BeanManager, BeforeBeanDiscovery, Extension, TransactionServices}
-import com.anjunar.scalaee.orm.{Database, EntityChange, Isolation, Propagation, SaveObserver, Session, TransactionOptions}
+import com.anjunar.scalaee.cdi.spi.{AfterBeanDiscovery, AfterDeploymentValidation, BeanManager, BeforeBeanDiscovery, Extension, TransactionServices}
+import com.anjunar.scalaee.orm.{Database, EntityChange, Isolation, Propagation, SaveObserver, Session, SessionScope, SessionScopes, TransactionOptions, UnitOfWork}
 import com.anjunar.scalaee.reflection.Reflection
 import com.anjunar.scalaee.reflection.annotation.reflect
 
 /** The session of the active request context (8.3): opened on the first `get`, closed when the request context ends.
   * Inject this, never a `Session`: an application-scoped bean that kept a `Session` would keep one request's.
+  *
+  * 1.1 (WP10, docs/uow/design.md 6.1): where a unit of work runs for the request, opened by the servlet filter
+  * (`scala-ee-orm-servlet`) or the REST provider (`scala-ee-orm-rs`), `get` answers that unit's session, read-only
+  * when the unit reads; the extension attaches every unit of the application's `Database` bean to the request context
+  * that is active when the unit opens. Without a unit, `get` opens the request's own session as in 1.0, in the scope
+  * of the application's `SessionScopes` bean where there is one. After the unit has ended, `get` throws an
+  * `IllegalStateException`; outside an active request context CDI throws `ContextNotActiveException`.
   */
 @reflect trait CurrentSession:
-  /** The request's session, opened now if it is not open yet. Needs the application's `Database` bean. */
+  /** The request's session: its unit of work's, else its own, opened now if it is not open yet. Needs the application's
+    * `Database` bean.
+    */
   def get: Session
 
-  /** Whether this request has opened its session. */
+  /** Whether this request has a session: its unit's or its own. */
   def isOpen: Boolean
 
   /** Makes `session` the answer of [[get]] until the next call, `None` the request's own again; answers the one it
@@ -28,30 +37,56 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   def swap(session: Option[Session]): Option[Session] =
     throw new UnsupportedOperationException("this CurrentSession cannot swap its session")
 
-/** The request-scoped instance behind [[CurrentSession]]'s client proxy. */
-final class RequestSession(database: () => Database) extends CurrentSession:
-  private var opened: Option[Session]   = None
-  private var replaced: Option[Session] = None
+  /** Makes `unit`'s session the request's (1.1, design 6.1). A second unit in one request, while the first runs, is an
+    * `IllegalStateException`: the servlet filter and the REST provider were both mapped. For the ORM's extension.
+    */
+  def attach(unit: UnitOfWork): Unit =
+    throw new UnsupportedOperationException("this CurrentSession cannot attach a unit of work")
+
+  /** The request's unit of work, where one was attached (1.1). */
+  def unit: Option[UnitOfWork] = None
+
+/** The request-scoped instance behind [[CurrentSession]]'s client proxy; its own session opens in `scope()` (1.1). */
+final class RequestSession(database: () => Database, scope: () => SessionScope) extends CurrentSession:
+  private var opened: Option[Session]       = None
+  private var replaced: Option[Session]     = None
+  private var attached: Option[UnitOfWork]  = None
+
+  /** The instance of 1.0: its own session without a scope. */
+  def this(database: () => Database) = this(database, () => SessionScope())
 
   def get: Session = replaced match
     case Some(s) => s
     case None =>
-      opened match
-        case Some(s) => s
+      attached match
+        case Some(u) =>
+          if u.ended then throw new IllegalStateException("the request's unit of work has ended: its session is closed (docs/uow/design.md 6.1)")
+          u.session
         case None =>
-          val s = database().openSession()
-          opened = Some(s)
-          s
+          opened match
+            case Some(s) => s
+            case None =>
+              val s = database().openSession(scope = scope())
+              opened = Some(s)
+              s
 
-  def isOpen: Boolean = replaced.isDefined || opened.isDefined
+  def isOpen: Boolean = replaced.isDefined || attached.isDefined || opened.isDefined
 
   override def swap(session: Option[Session]): Option[Session] =
     val before = replaced
     replaced = session
     before
 
+  override def attach(unit: UnitOfWork): Unit = attached match
+    case Some(u) if !(u eq unit) && !u.ended =>
+      throw new IllegalStateException("a second unit of work in one request: map the servlet filter or the REST provider, not both (docs/orm-rs/report.md, F-ORS-1)")
+    case _ => attached = Some(unit)
 
-  /** Ends the session with the request context; closing writes nothing (4.1). */
+  override def unit: Option[UnitOfWork] = attached
+
+  /** Ends the request's own session with the request context; closing writes nothing (4.1). A unit's session is its
+    * unit's to end.
+    */
   def close(): Unit =
     opened.foreach(_.close())
     opened = None
@@ -158,7 +193,10 @@ final class OrmTransactionServices(current: CurrentSession) extends TransactionS
       .addBean[CurrentSession]()
       .types(Reflection.typeOf[CurrentSession], Reflection.typeOf[Any])
       .scope[RequestScoped]
-      .produceWith[CurrentSession](lookup => new RequestSession(() => lookup.select[Database].get))
+      .produceWith[CurrentSession] { lookup =>
+        val scopes = lookup.select[SessionScopes]
+        new RequestSession(() => lookup.select[Database].get, () => if scopes.isResolvable then scopes.get.current else SessionScope())
+      }
       .destroyWith((s, _) =>
         s match
           case r: RequestSession => r.close()
@@ -170,6 +208,20 @@ final class OrmTransactionServices(current: CurrentSession) extends TransactionS
       .types(Reflection.typeOf[TransactionServices], Reflection.typeOf[Any])
       .scope[Singleton]
       .produceWith[TransactionServices](lookup => new OrmTransactionServices(lookup.select[CurrentSession].get))
+
+  /** 1.1 (WP10, design 6.1): every unit of work of the application's `Database` bean is attached to the request
+    * context active when it opens, whichever integration opened it; a unit outside a request context (a job) is left
+    * alone. The `Database` bean is made here, once, so it must be `@Singleton` or `@ApplicationScoped`, as 8.3 says.
+    */
+  def units(@Observes event: AfterDeploymentValidation, beanManager: BeanManager): Unit =
+    val databases = beanManager.createInstance().select[Database]
+    if databases.isResolvable then
+      val current = beanManager.createInstance().select[CurrentSession].get
+      databases.get.onUnitOfWork { unit =>
+        try current.attach(unit)
+        catch case _: ContextNotActiveException => ()
+      }
+
 
 object OrmExtension:
   def apply(): OrmExtension = new OrmExtension

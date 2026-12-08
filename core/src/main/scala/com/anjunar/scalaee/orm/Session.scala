@@ -19,6 +19,16 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
                      val observers: Seq[SaveObserver] = Nil, val locales: Seq[String] = Nil,
                      val dialect: Dialect = Dialect.postgresql):
   val mapping: Mapping = new Mapping(new PropertyResolver)
+  @volatile private var unitListeners: Vector[UnitOfWork => Unit] = Vector.empty
+
+  /** Hears every [[UnitOfWork]] of this database as it opens, on the request's own execution (1.1, WP10,
+    * docs/uow/design.md 6.1): the CDI module attaches it to the request's `CurrentSession`, whichever integration (the
+    * servlet filter, the REST provider) opened it. A listener's exception ends the unit before it is used.
+    */
+  def onUnitOfWork(listener: UnitOfWork => Unit): Unit = synchronized { unitListeners = unitListeners :+ listener }
+
+  private[orm] def unitOpened(unit: UnitOfWork): Unit = unitListeners.foreach(_(unit))
+
   private val texts    = mutable.HashMap.empty[String, AggregateStatements]
 
   /** The statements of a root's aggregate; a variant of a hierarchy uses its base's (3.5). */

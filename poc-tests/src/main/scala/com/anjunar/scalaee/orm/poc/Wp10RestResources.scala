@@ -25,6 +25,9 @@ object RestProbe:
   /** What `onWrite` answered, with whether the session was in a transaction at that moment. */
   @volatile var atWrite: String = ""
 
+  /** What CDI's `CurrentSession` answers, where the suite runs the request in a CDI request context (Wp10CurrentSuite). */
+  @volatile var current: () => Session = () => throw new IllegalStateException("no CDI here")
+
 @reflect @Path("wp10/notes")
 class NotesResource:
   private def order(s: Session, id: String): Order = s.get[Order](UUID.fromString(id))
@@ -41,6 +44,15 @@ class NotesResource:
     o
 
   @GET @Path("{id}") def read(session: Session, @PathParam id: String): String = describe(session, id)
+
+  /** CDI's `CurrentSession` against the unit's session (design 6.1). */
+  @GET @Path("{id}/current") def current(session: Session, @PathParam id: String): String =
+    s"same ${RestProbe.current() eq session}; ${describe(session, id)}"
+
+  @POST @Path("{id}/current") def changeCurrent(session: Session, @PathParam id: String): String =
+    val s = RestProbe.current()
+    change(s, id, "current")
+    s"same ${s eq session}; ${describe(session, id)}"
 
   @GET @Path("{id}/consistent") @ConsistentRead def consistent(session: Session, @PathParam id: String): String = describe(session, id)
 
