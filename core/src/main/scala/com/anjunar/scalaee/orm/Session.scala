@@ -287,6 +287,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   private def defaultError(f: SqlFailure): Throwable = db.dialect.failure(f) match
     case FailureKind.Unique => new UniqueViolation(f.constraint.getOrElse("?"), f)
+    case FailureKind.LockNotAvailable => new LockNotAvailable("?", f)
     case _                  => new DatabaseError(f.sqlState, f.getMessage, f)
 
   /** On a delete, a violated foreign key is a row that still refers to it (4.4). */
@@ -380,13 +381,81 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       case Some(r) => Some(r).filter(m.accepts).map(_.asInstanceOf[T])
       case None    => loadRoots(m, Seq(id)).headOption.map(_.asInstanceOf[T])
 
-  /** The root, or `NotFound`. `lock`: a locking load, inside a transaction (4.5): the lock, then the load. */
+  /** The root, or `NotFound`. `lock`: a locking load, inside a transaction (4.5): the lock, then the load; as
+    * `get(id, LockWait.Wait)`.
+    */
   def get[T <: Root](id: UUID, lock: Boolean = false)(using t: TypeToken[T]): T =
-    if lock then
-      if pinned == null then throw new IllegalStateException("a locking load needs a transaction (4.5)")
-      val m = db.mappingOf(Reflection.of[T])
-      if run(db.statements(m).lock, Seq(id.toString)).isEmpty then throw new NotFound(m.descriptor.name, id)
-    find[T](id).getOrElse(throw new NotFound(Reflection.of[T].name, id))
+    if lock then get[T](id, LockWait.Wait)
+    else find[T](id).getOrElse(throw new NotFound(Reflection.of[T].name, id))
+
+  /** A locking load (1.1, WP15; 4.5): the root row locked as `lock` says, then the root loaded; `NotFound` if there is
+    * none. `SkipLocked` is `find`'s. A root this session holds is answered if it is at the locked row's version, else
+    * `StaleAggregate`: the session's copy is older than the row it locked.
+    */
+  def get[T <: Root](id: UUID, lock: LockWait)(using t: TypeToken[T]): T =
+    if lock == LockWait.SkipLocked then throw new IllegalArgumentException("get skips no row: find(id, LockWait.SkipLocked)")
+    find[T](id, lock).getOrElse(throw new NotFound(Reflection.of[T].name, id))
+
+  /** A locking load that may find nothing (1.1, WP15): `None` where there is no such root, or, with `SkipLocked`, where
+    * another transaction holds its row.
+    */
+  def find[T <: Root](id: UUID, lock: LockWait)(using t: TypeToken[T]): Option[T] =
+    val m = db.mappingOf(Reflection.of[T])
+    checkLockable(s"a locking load of ${m.descriptor.name}")
+    val version = withLockTimeout(lock, m)(
+      run(db.statements(m).lock + db.dialect.lockWait(lock), Seq(id.toString), lockError(m)).headOption)
+    version.flatMap { v =>
+      checkHeld(m, id, v.nn.toLong)
+      find[T](id)
+    }
+
+  /** Locking loads and queries need a transaction that may write (1.1, WP15). */
+  private def checkLockable(what: => String): Unit =
+    checkOpen(what)
+    if pinned == null then throw new IllegalStateException(s"$what needs a transaction (4.5)")
+    if readOnly then throw new IllegalStateException(s"$what in a read-only session (4.2)")
+    if txOptions.nn.readOnly then throw new IllegalStateException(s"$what in a read-only transaction (design 2.3)")
+
+  /** A root this session holds must be at the version of the row just locked. */
+  private def checkHeld(m: EntityMapping, id: UUID, version: Long): Unit =
+    identity.get((m.table, id)).foreach { r =>
+      if r.version.get != version then
+        throw new StaleAggregate(m.descriptor.name, id, r.version.get, s"the locked row is at version $version; the session holds an older copy")
+    }
+
+  private def lockError(m: EntityMapping)(f: SqlFailure): Throwable =
+    if db.dialect.failure(f) == FailureKind.LockNotAvailable then
+      rollbackOnly = true
+      new LockNotAvailable(m.descriptor.name, f)
+    else defaultError(f)
+
+  /** Runs `body` with the lock time-out of `wait` set for it, then the previous one restored (PostgreSQL's
+    * `lock_timeout`, transaction-local).
+    */
+  private def withLockTimeout[A](wait: LockWait, m: EntityMapping)(body: => A): A = (wait, db.dialect.lockTimeout) match
+    case (LockWait.Timeout(limit), Some((read, set))) =>
+      val before = run(read, Nil).head
+      run(set, Seq(s"${math.max(1L, limit.toMillis)}ms"))
+      val a = body
+      run(set, Seq(String.valueOf(before)))
+      a
+    case _ => body
+
+  /** The roots a locking query locked (1.1, WP15): the locks first, then the roots loaded in a statement of their own,
+    * so that what was waited for is what is read (4.5, E-O3); in the locking statement's order.
+    */
+  private[orm] def lockedRoots(m: EntityMapping, c: Compiled, wait: LockWait): Vector[Root] =
+    checkLockable(s"a locking query of ${m.descriptor.name}")
+    checkMayWait(s"a locking query of ${m.descriptor.name}")
+    val keys = withLockTimeout(wait, m)(run(c.sql, c.params.asInstanceOf[Seq[String]], lockError(m))).map { k =>
+      val s = k.nn
+      val i = s.indexOf(':')
+      (UUID.fromString(s.substring(0, i)), s.substring(i + 1).toLong)
+    }
+    for (id, v) <- keys do checkHeld(m, id, v)
+    val missing = keys.map(_._1).filterNot(id => identity.contains((m.table, id)))
+    if missing.nonEmpty then loadRoots(m, missing)
+    keys.flatMap((id, _) => identity.get((m.table, id))).filter(m.accepts)
 
   /** The roots of the root class `root` with these ids that exist, by id: those this session holds, the others in one
     * statement (4.2). For callers that know the class only by its descriptor, such as the JSON mapper's resolver.

@@ -15,7 +15,8 @@ private[orm] final case class QueryBase(
     sorts: Vector[Sort],
     lim: Option[Int],
     off: Option[Int],
-    distinct: Vector[Expr[?]] = Vector.empty
+    distinct: Vector[Expr[?]] = Vector.empty,
+    lock: Option[LockWait] = None
 ):
   def compiler = session.compilerOf(mapping)
 
@@ -65,13 +66,32 @@ final class Query[T <: Root] private[orm] (private[orm] val base: QueryBase):
   def limit(n: Int): Query[T]     = new Query(base.copy(lim = Some(n)))
   def offset(n: Int): Query[T]    = new Query(base.copy(off = Some(n)))
 
-  /** The statement `list` sends, for logs and tests. */
+  /** A locking query (1.1, WP15; 4.5): the matching root rows are locked as `wait` says, in a transaction that may
+    * write, with any `where`, `orderBy`, `limit` and `offset`; then the roots are loaded. The lock is on the root rows
+    * only ([[LockWait]]). `list`, `one`, `option` and `exists` lock; `count`, `page` and `distinctOn` refuse it.
+    */
+  def lock(wait: LockWait): Query[T] = new Query(base.copy(lock = Some(wait)))
+  /** `lock(LockWait.Wait)`: `for no key update`, waiting for other holders. */
+  def forUpdate: Query[T]  = lock(LockWait.Wait)
+  /** `lock(LockWait.SkipLocked)`: rows other transactions hold are left out, as a queue's workers take work. */
+  def skipLocked: Query[T] = lock(LockWait.SkipLocked)
+  /** `lock(LockWait.NoWait)`: `LockNotAvailable` at once where another transaction holds a row. */
+  def noWait: Query[T]     = lock(LockWait.NoWait)
+  /** `lock(LockWait.Timeout(limit))`: waits at most `limit`, then `LockNotAvailable`. */
+  def lockTimeout(limit: scala.concurrent.duration.FiniteDuration): Query[T] = lock(LockWait.Timeout(limit))
+
+  /** The statement `list` sends, for logs and tests; for a locking query the locking one. */
   def compiled: Compiled =
-    if base.distinct.nonEmpty then
+    if base.lock.isDefined then
+      if base.distinct.nonEmpty then throw new UnsupportedOperationException("a locking distinctOn query: PostgreSQL locks no rows of a distinct selection")
+      base.compiler.lockedIds(base.preds, base.sorts, base.lim, base.off, base.lock.get)
+    else if base.distinct.nonEmpty then
       base.compiler.distinctRoots(base.session.rootRow(base.mapping, "r"), base.distinct, base.preds, base.sorts, base.lim, base.off)
     else base.compiler.roots(base.session.rootRow(base.mapping, "r"), base.preds, base.sorts, base.lim, base.off)
 
-  def list: Vector[T] = base.session.queryRoots(base.mapping, compiled).asInstanceOf[Vector[T]]
+  def list: Vector[T] = base.lock match
+    case Some(w) => base.session.lockedRoots(base.mapping, compiled, w).asInstanceOf[Vector[T]]
+    case None    => base.session.queryRoots(base.mapping, compiled).asInstanceOf[Vector[T]]
 
   /** Exactly one root, or `NotFound`; more than one is an `IllegalStateException`. */
   def one: T = option.getOrElse(throw new NotFound(base.mapping.descriptor.name, null))
@@ -82,6 +102,7 @@ final class Query[T <: Root] private[orm] (private[orm] val base: QueryBase):
     found.headOption
 
   def count: Long =
+    if base.lock.isDefined then throw new UnsupportedOperationException("count of a locking query: it locks no rows; list them")
     base.session.queryCount(if base.distinct.nonEmpty then base.compiler.distinctCount(base.distinct, base.preds) else base.compiler.count(base.preds))
   def exists: Boolean = limit(1).list.nonEmpty
 
@@ -89,6 +110,7 @@ final class Query[T <: Root] private[orm] (private[orm] val base: QueryBase):
     * page's cursor is `None` on the last page. A cursor is opaque text, valid for the same order.
     */
   def page(size: Int, after: Option[String] = None): Page[T] =
+    if base.lock.isDefined then throw new UnsupportedOperationException("page of a locking query: use limit and orderBy")
     if base.distinct.nonEmpty then throw new UnsupportedOperationException("page of a distinctOn query: its order starts with the distinct expressions, which keyset paging does not take")
     val keys  = after.map(c => Json.parse(c).asInstanceOf[Json.Arr].elements)
     val c     = base.compiler.page(base.session.rootRow(base.mapping, "r"), base.preds, base.sorts, size + 1, keys)

@@ -86,12 +86,26 @@ trait QueryCompiler:
     throw new UnsupportedOperationException(s"${getClass.getName} has no distinctOn (1.1)")
   /** The row of a joined query (`Query2`): the two sources' rows as one JSON array, in the dialect's function (1.1). */
   def pairRow(a: String, b: String): String = s"json_build_array($a, $b)"
+  /** The roots a locking query locks (1.1, WP15): `<id>:<version>` per row in the query's order, the root rows locked by
+    * the statement as `wait` says. The roots are loaded by a second statement, after the locks (4.5, E-O3).
+    */
+  def lockedIds(preds: Seq[Pred], sorts: Seq[Sort], limit: Option[Int], offset: Option[Int],
+                wait: com.anjunar.scalaee.orm.LockWait): Compiled =
+    throw new UnsupportedOperationException(s"${getClass.getName} has no locking queries (1.1)")
 
 /** PostgreSQL 19, the ORM's dialect since draft 0.2 (11): one statement per save with its assertion inside (5.4),
   * parameters as text cast in the statement (`$1::jsonb`), SQLSTATEs for failures.
   */
 private[orm] object PostgresDialect extends Dialect:
   def name: String = "postgresql"
+
+  override def lockWait(wait: com.anjunar.scalaee.orm.LockWait): String = wait match
+    case com.anjunar.scalaee.orm.LockWait.NoWait     => " nowait"
+    case com.anjunar.scalaee.orm.LockWait.SkipLocked => " skip locked"
+    case _                                           => ""
+
+  override def lockTimeout: Option[(String, String)] =
+    Some(("select current_setting('lock_timeout')", "select set_config('lock_timeout', $1, true)"))
 
   // 1.1, WP10 (docs/uow/design.md 2.3): the isolation level first, then read-only, then PostgreSQL's own time-out
   override def begin(options: com.anjunar.scalaee.orm.TransactionOptions): Vector[String] =
@@ -128,6 +142,7 @@ private[orm] object PostgresDialect extends Dialect:
     case "22004" => FailureKind.AssertionFailed // error_on_null (5.4)
     case "23503" => FailureKind.ForeignKey
     case "23505" => FailureKind.Unique
+    case "55P03" => FailureKind.LockNotAvailable // lock_not_available: NOWAIT, lock_timeout
     case _       => FailureKind.Other
 
   def create(schema: SchemaDef): Vector[String] = schema.create

@@ -44,6 +44,17 @@ trait Dialect:
     */
   def requiresNewInside(outerReadOnly: Boolean): Boolean = true
 
+  /** What follows a locking select's lock clause for `wait` (1.1, WP15): PostgreSQL's `nowait`, `skip locked`; nothing
+    * where the database has no row locks.
+    */
+  def lockWait(wait: com.anjunar.scalaee.orm.LockWait): String = ""
+
+  /** Two statements for a lock time-out (1.1, WP15), where locks wait: the first answers the current time-out, the
+    * second sets it for the transaction from its one parameter (milliseconds as `<n>ms`, or the value read). `None`
+    * where locks never wait on a row.
+    */
+  def lockTimeout: Option[(String, String)] = None
+
 object Dialect:
   /** PostgreSQL 19 (11), the default. */
   val postgresql: Dialect = PostgresDialect
@@ -58,3 +69,5 @@ enum FailureKind:
   case Unique
   /** Anything else: `DatabaseError` with the database's code. */
   case Other
+  /** A row lock was not available without waiting, or not within the lock time-out (1.1, WP15): `LockNotAvailable`. */
+  case LockNotAvailable

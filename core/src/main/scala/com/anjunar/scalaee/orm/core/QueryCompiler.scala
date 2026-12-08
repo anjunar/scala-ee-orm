@@ -312,6 +312,22 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
     val outer = if order.isEmpty then "" else order.zipWithIndex.map { case ((_, a, _), k) => s"r.__k$k ${if a then "asc" else "desc"}" }.mkString(" order by ", ", ", "")
     (inner, outer)
 
+  /** The lock clause of a locking query (1.1, WP15): the root row only, `FOR NO KEY UPDATE` as a save's own lock, so
+    * that inserts referring to the root do not wait; "" where the database has no row locks.
+    */
+  protected def lockClause(wait: com.anjunar.scalaee.orm.LockWait): String =
+    " for no key update of r" + PostgresDialect.lockWait(wait)
+
+  override def lockedIds(preds: Seq[Pred], sorts: Seq[Sort], limit: Option[Int], offset: Option[Int],
+                         wait: com.anjunar.scalaee.orm.LockWait): Compiled =
+    val ctx  = new Ctx(Vector.empty)
+    val main = new Scope(None)
+    val order = orderBy(sorts, ctx, main)
+    val (from, where) = fromWhere(preds, ctx, main)
+    val ob = if order.isEmpty then "" else order.map((e, a, _) => s"$e ${if a then "asc" else "desc"}").mkString(" order by ", ", ", "")
+    val key = s"${asText(s"r.${root.id.quoted}")} || ':' || ${asText(s"r.${root.version.get.quoted}")}"
+    Compiled(s"select $key from $from$where$ob${suffix(limit, offset)}${lockClause(wait)}", ctx.params.toVector)
+
   /** Whole roots (7.3): the rows of `Statements.loadRoots`'s shape. */
   def roots(row: String, preds: Seq[Pred], sorts: Seq[Sort], limit: Option[Int], offset: Option[Int],
             extra: Vector[EntityMapping]): Compiled =

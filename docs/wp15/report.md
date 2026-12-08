@@ -1,0 +1,90 @@
+# WP15: row locks on queries and loads (1.1, A-O8 in part)
+
+Draft 0.48, 8 December 2026. Asked by the coordinator at 21:40Z: the locks of WP15 before the rest of WP13 (parked
+green on the local branch `wp13-keys`), because the stack needs them from mail onward: 17 modules use
+`PESSIMISTIC_WRITE` on queries with conditions, order and limit (mail's worker takes "the next ready message … order
+by … limit 1 for update"; gates, rate limits, open messages by origin). The query language's other gaps of WP15 (D-S5:
+bulk statements on owned tables, native DML, `Fragment ++`, `case`, `cast`, `coalesce`, …) are not part of this step.
+
+## What is built
+
+| Piece | Where |
+|---|---|
+| `LockWait`: `Wait`, `NoWait`, `SkipLocked`, `Timeout(limit)` | `api/…/Locks.scala` |
+| `LockNotAvailable(entity, cause)` | `api/…/Exceptions.scala` |
+| `Query.lock(wait)`, `forUpdate`, `skipLocked`, `noWait`, `lockTimeout(d)` | `core/…/Queries.scala` |
+| `Session.get(id, wait)`, `Session.find(id, wait)`; `get(id, lock = true)` is `get(id, LockWait.Wait)` | `core/…/Session.scala` |
+| `QueryCompiler.lockedIds` (concrete in the trait, new in 1.1), `Dialect.lockWait`, `Dialect.lockTimeout`, `FailureKind.LockNotAvailable` (PG `55P03`) | `core/…/Dialects.scala`, `spi/Dialect.scala` |
+| `AggregateStatements.lock` answers the root's version (was its id) | `Statements.scala`, `SqliteStatements.scala` |
+| Tests: `Wp15Suite` (8 tests, PG and SQLite); G2 line `locks:` on every runtime | `poc-tests`, `conformance` |
+
+## Decisions (mine, recorded)
+
+1. **Two statements, as the locking load.** A locking query sends `select id || ':' || version from … where … order
+   by … limit n for no key update of r [nowait | skip locked]`, then loads the roots it answered with `loadRoots`. One
+   statement would read the owned to-one rows and the children from the snapshot before the wait, the fault E-O3
+   showed for the locking load; the second statement starts after the locks. The answer keeps the locking statement's
+   order.
+2. **`FOR NO KEY UPDATE OF r`**, the save's own lock: a row inserted elsewhere with a foreign key to the root does not
+   wait (Hibernate 7 on PostgreSQL renders `PESSIMISTIC_WRITE` the same way). `OF r`: joins of a query's paths are
+   not locked.
+3. **The root row only.** The aggregate's other tables are not locked: every save updates the root row, so the root's
+   lock orders all writers of the aggregate, and the version guard covers the rest. A bulk `deleteWhere` or `update` on
+   owned rows does not take the root's lock; locking the root first is the application's step there.
+4. **Where a lock is allowed.** In a transaction that may write. Outside one, in a read-only transaction
+   (`TransactionOptions(readOnly = true)`, the `Read` unit of work) and in a read-only session the call is refused with
+   `IllegalStateException` before any statement. `count`, `page` and `distinctOn` refuse a lock
+   (`UnsupportedOperationException`): they would lock nothing useful, or PostgreSQL refuses `FOR UPDATE` with
+   `DISTINCT`.
+5. **`NoWait` and `Timeout`.** PostgreSQL's `nowait`; a time-out sets `lock_timeout` for the one statement
+   (`set_config(…, true)`) and restores the value it read. Both fail with SQLSTATE `55P03`, which the session reports as
+   `LockNotAvailable` and which leaves the transaction rollback-only (PostgreSQL aborted it): retry in a new one.
+6. **`SkipLocked` on a single root** is `find(id, LockWait.SkipLocked)`: `None` when another transaction holds the
+   row. `get` refuses it (`IllegalArgumentException`), because `NotFound` would be wrong for a row that exists.
+7. **A held root.** The locking statement answers the version. If the session already holds that root at another
+   version, the call is `StaleAggregate`: its copy (with possible local edits) is older than the row it just locked,
+   and answering it would lose the other writer's change at the next save anyway. Lock before loading, or use a fresh
+   session.
+8. **SQLite.** No row locks: a transaction that may write holds the database's write lock from `BEGIN IMMEDIATE`, so
+   no other writer holds any row. The lock clause is left out; every `LockWait` answers the matching rows,
+   `SkipLocked` skips nothing, `NoWait` never fails, and the waiting happens at the transaction's start (the source's
+   busy time-out). Three workers on threads never take a job twice (tested).
+
+## Behaviour after a wait (PostgreSQL, READ COMMITTED)
+
+A waiter re-checks the locked row's condition after the holder commits; a row that no longer matches is left out and
+the scan goes on to the next one, so `limit 1` takes the next ready job. The order is the one computed before the wait.
+`Wp15Suite` shows: four workers with `skipLocked` take 40 jobs, none twice, all of them, shared between the workers;
+three workers with `forUpdate` serialise, take none twice and all 12 (no worker stops early on an empty `limit 1`, three runs); a waiter with `forUpdate` returns after the holder's
+commit (≥ 250 ms in the test) with the holder's name, both steps and version 1, root and children after the wait.
+
+## Tests
+
+`Wp15Suite` (8): refusals (no transaction, read-only transaction, read-only session, `count`, `get` with
+`SkipLocked`); the statement's text; four `skipLocked` workers; three `forUpdate` workers; a waiter reading the
+holder's committed aggregate; `noWait`, `get(…, NoWait)` and a 200 ms time-out as `LockNotAvailable`, `find` and a
+query skipping the held row, the time-out restored; a held older copy as `StaleAggregate`; SQLite's modes and three
+workers. G2: `locks: outside a transaction refused yes; took 1 in 2; again in 1, the same instance true; noWait finds
+true` on all seven runtimes (JVM, Wasm, native image, on PostgreSQL and SQLite, Node.js, the browser module's Node row).
+
+## The stack's migration path (from `platform/orm/Locks.scala`)
+
+The stack's stand-in locks ids one by one with `get(id, lock = true)` and runs the query again over the locked ids.
+
+| Stand-in | With WP15 |
+|---|---|
+| `Locks.first(query)` | `query.forUpdate.limit(1).list.headOption`; for a queue's worker `query.skipLocked.limit(1).list.headOption`, which neither waits nor needs the stand-in's rounds |
+| `Locks.all(query)` | `query.orderBy(_.id.asc).forUpdate.list` where two transactions may lock overlapping sets (the stand-in's id order against deadlocks); otherwise `query.forUpdate.list` in the query's order |
+| `Locks.byId[T](id)` | `s.find[T](id, LockWait.Wait)` |
+| JPA `PESSIMISTIC_WRITE` with `jakarta.persistence.lock.timeout = 0` | `.noWait`; with a positive time-out `.lockTimeout(d)` |
+| JPA `-2` (`SKIP_LOCKED`) | `.skipLocked` |
+
+The stand-in's note "a root this session already holds keeps its local state" becomes `StaleAggregate` when the held
+copy is older than the row. The stand-in can go once the stack's ORM dependency is 1.1.0-SNAPSHOT with this commit.
+
+## Not in this step
+
+* Locks on projections (`select`) and joined queries (`Query2`): the stack's uses lock whole roots. A projection that
+  must lock can lock its roots first.
+* `forceIncrement` (D-S5): a save bumps the version anyway; an explicit bump without a change is a later item of WP15.
+* The rest of WP15 (D-S5's query-language gaps) and of WP13 (on `wp13-keys`).

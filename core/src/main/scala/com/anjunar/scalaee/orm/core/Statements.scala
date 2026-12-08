@@ -290,9 +290,11 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
   val delete: String =
     s"delete from ${root.quotedTable} r where r.${root.id.quoted} = $$1::uuid and r.${root.version.get.quoted} = $$2::int8${scoped("r")} returning r.${root.id.quoted}::text"
 
-  /** The lock of a locking load (4.5): on the root row, before the load. */
+  /** The lock of a locking load (4.5): on the root row, before the load; answers the row's version (1.1, WP15), which a
+    * root the session holds must have. A wait clause may follow (`Dialect.lockWait`).
+    */
   val lock: String =
-    s"select r.${root.id.quoted}::text from ${root.quotedTable} r where r.${root.id.quoted} = $$1::uuid${scoped("r")} for no key update"
+    s"select r.${root.version.get.quoted}::text from ${root.quotedTable} r where r.${root.id.quoted} = $$1::uuid${scoped("r")} for no key update"
 
 object Statements:
   /** A deferred column in a loaded row (WP12b): the row's id in its place, NULL where the column is; never its value.

@@ -264,10 +264,10 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
     s"delete from ${root.quotedTable} where ${root.id.quoted} = ?1 and ${root.version.get.quoted} = ?2${if tenant then s" and $tenantCol = $Tenant" else ""} returning ${root.id.quoted}"
 
   /** A locking load (4.5): SQLite has no row locks; the transaction holds the database's write lock from its start
-    * (`BEGIN IMMEDIATE`, the sources'), so this only finds the root.
+    * (`BEGIN IMMEDIATE`, the sources'), so this only finds the root and answers its version (1.1, WP15).
     */
   val lock: String =
-    s"select r.${root.id.quoted} from ${root.quotedTable} r where r.${root.id.quoted} = ?1${scoped("r")}"
+    s"select r.${root.version.get.quoted} from ${root.quotedTable} r where r.${root.id.quoted} = ?1${scoped("r")}"
 
 private[orm] object SqliteStatements:
   /** A JSON path's label for a key: `"name"`, quoted for `'…'`. */

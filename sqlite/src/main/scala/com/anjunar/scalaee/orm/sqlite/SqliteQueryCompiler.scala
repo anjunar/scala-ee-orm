@@ -28,6 +28,8 @@ private[orm] final class SqliteQueryCompiler(root: EntityMapping, locales: Seq[S
   override protected def jsonArray(items: Seq[String]): String = items.mkString("json_array(", ", ", ")")
 
   override protected def asText(e: String): String = e
+  /** No row locks: the write transaction holds the database's lock (1.1, WP15). */
+  override protected def lockClause(wait: com.anjunar.scalaee.orm.LockWait): String = ""
 
   override protected def localized(column: String, c: ColumnMapping): String = Sqlite.localizedRead(column, Statements.languages(c, locales))
 

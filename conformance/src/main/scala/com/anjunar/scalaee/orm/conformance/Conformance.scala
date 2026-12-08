@@ -322,6 +322,21 @@ object Conformance:
         out(s"deferred: rename changes $renamed; set changes $set")
       db.session(out(s"deferred: read back ${Session.current.get[CBlob](id).data.get.get.mkString(",")}"))
 
+    // 1.1, WP15: a locking query and a locking load; the locks, then the load
+    step("locks"):
+      db.session:
+        val s = Session.current
+        val refused = try { s.query[COrder].forUpdate.list; "no" } catch case _: IllegalStateException => "yes"
+        s.transaction:
+          val n0    = s.statementCount
+          val taken = s.query[COrder].where(o => o.id === orderId).limit(1).skipLocked.list
+          val n1    = s.statementCount
+          val again = s.query[COrder].where(o => o.id === orderId).forUpdate.list
+          val n2    = s.statementCount
+          val found = s.find[COrder](orderId, LockWait.NoWait)
+          out(s"locks: outside a transaction refused $refused; took ${taken.size} in ${n1 - n0}; again in ${n2 - n1}, " +
+            s"the same instance ${again.head eq taken.head}; noWait finds ${found.exists(_ eq taken.head)}")
+
     // 1.1, WP12: round trips of the new codecs, the converter's stored form, a query on each kind
     step("codecs"):
       val at = java.time.LocalDateTime.of(2026, 12, 8, 9, 30, 15, 123456000)

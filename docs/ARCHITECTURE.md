@@ -1,10 +1,10 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.47 · 8 December 2026**
+**Draft 0.48 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
-save takes none. A locking load takes two statements (4.5). A web request can perform several operations (4.3).
+save takes none. A locking load or a locking query takes two statements (4.5). A web request can perform several operations (4.3).
 Transactions cover locks, consistent reads across statements and changes that must commit together.
 
 This revision keeps the aggregate, snapshot and SQL design of draft 0.2. It adopts Property's canonical paths
@@ -503,8 +503,8 @@ with the referencing property, from the constraint's name.
 
 ```scala
 s.transaction:                                        // pins one connection; READ COMMITTED unless told otherwise
-  val from = s.get[Account](a, lock = Lock.Update)    // FOR NO KEY UPDATE on the root row, then the load
-  val to   = s.get[Account](b, lock = Lock.Update)
+  val from = s.get[Account](a, LockWait.Wait)         // FOR NO KEY UPDATE on the root row, then the load
+  val to   = s.get[Account](b, lock = true)           // the same (1.0's form)
   from.balance.modify(_ - amount); to.balance.modify(_ + amount)
   s.save(from); s.save(to)
 ```
@@ -517,6 +517,22 @@ s.transaction:                                        // pins one connection; RE
   READ COMMITTED: after waiting for a writer that bumped the version and deleted a line, PostgreSQL returned the root
   as it was after the wait and the children as they were before it, version 1 with the eight lines of version 0. With
   the lock taken first, the next statement read version 1 with seven lines (E-O3).
+* **[V]** Locking queries (1.1, WP15): `query.forUpdate`, `.skipLocked`, `.noWait`, `.lockTimeout(d)` (or
+  `.lock(wait)`) with any `where`, `orderBy`, `limit`, `offset`, as a worker's `next ready … order by … limit 1 for
+  update skip locked`. Two statements as a locking load: the first locks the root rows (`FOR NO KEY UPDATE OF r`) and
+  answers `id:version` in the query's order, the second loads the roots, so that the children read are those after
+  the wait. `get(id, wait)` and `find(id, wait)` take the same `LockWait`; `find` with `SkipLocked` answers `None` for a
+  held row. Only in a transaction that may write: outside one, in a read-only transaction or session, refused before any
+  statement. `NoWait` and a passed `Timeout` are `LockNotAvailable` (SQLSTATE 55P03), and the transaction is
+  rollback-only. A root the session holds at an older version than the locked row is `StaleAggregate`.
+  `count`, `page` and `distinctOn` refuse a lock. Tested by `Wp15Suite` with four workers: never a job twice
+  (`docs/wp15/report.md`).
+* **[P]** Only the root row is locked; the aggregate's other tables are not. Every save updates the root row, so the
+  root's lock orders the aggregate's writers, and the version check covers the rest. A bulk statement on owned rows
+  (`deleteWhere`, `update` of 7.3) does not take the root's lock.
+* SQLite has no row locks: a transaction that may write holds the database's write lock from `BEGIN IMMEDIATE`, so no
+  other writer holds a row. Every `LockWait` answers the matching rows, `SkipLocked` skips nothing, and the waiting
+  happens at the transaction's start (the busy time-out).
 * A failed statement marks the transaction rollback-only, so catching the exception cannot commit half of it.
   A lost connection during `COMMIT` is reported as an unknown outcome, distinct from a rollback (as draft 0.1).
 * **[V]** Without any lock: of two writers that read version 0, the second waited for the first to commit and
@@ -1665,6 +1681,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.48 | 2026-12-08 | WP15 (locks, ahead of WP13's rest at the coordinator's reorder): locking queries `forUpdate`, `skipLocked`, `noWait`, `lockTimeout`; `LockWait` for `get` and `find`; `LockNotAvailable`; the root row only; SQLite's semantics; G2 line for locks; header |
 | 0.47 | 2026-12-08 | WP12b: `Deferred[T]` (3.4), columns no load selects, read on access; E-O44 (an update keeps sending every column); G2 lines for deferred values; header |
 | 0.46 | 2026-12-08 | WP11b: `ListProperty[Ref[T]]` as a link table with a position column, `@OrderColumn`; SQLite skips save steps with nothing to do; G2 lines for lists; header |
 | 0.45 | 2026-12-08 | WP12: codecs `LocalDateTime`, `LocalTime`, `java.math.BigDecimal`, `bytea`, `Json`; `ColumnConverter` and `@Convert`; `@JsonColumn`; `@Transient` and derived `def`s left alone; G2 lines for codecs; header |

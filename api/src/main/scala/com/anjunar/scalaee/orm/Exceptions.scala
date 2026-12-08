@@ -34,6 +34,12 @@ final class StillReferenced(val constraint: String, cause: Throwable)
 /** A unique constraint refused the write (4.6). */
 final class UniqueViolation(val constraint: String, cause: Throwable) extends OrmException(s"unique constraint $constraint", cause)
 
+/** A locking load or query met a row another transaction holds, with `LockWait.NoWait` or past `LockWait.Timeout` (1.1,
+  * WP15). The statement failed, so the transaction is rollback-only: retry in a new one.
+  */
+final class LockNotAvailable(val entity: String, cause: Throwable)
+    extends OrmException(s"$entity: a row is locked by another transaction; the transaction cannot go on", cause)
+
 /** The connection broke while `COMMIT` was in flight: the outcome is unknown (4.5). */
 final class CommitUnknown(cause: Throwable) extends OrmException("the commit's outcome is unknown", cause)
 
