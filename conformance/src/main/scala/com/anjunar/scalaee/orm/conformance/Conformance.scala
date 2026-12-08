@@ -3,7 +3,7 @@ package com.anjunar.scalaee.orm.conformance
 import java.time.Instant
 
 import com.anjunar.scalaee.orm.*
-import com.anjunar.scalaee.orm.spi.ConnectionSource
+import com.anjunar.scalaee.orm.spi.{ConnectionSource, Dialect}
 import com.anjunar.scalaee.property.{ListProperty, Property, SetProperty}
 import com.anjunar.scalaee.reflection.Reflection
 import com.anjunar.scalaee.reflection.annotation.reflect
@@ -64,9 +64,11 @@ object Conformance:
 
   def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder])
 
-  /** Runs the slice against `source`, in a freshly created schema, and reports each observation through `out`. */
-  def run(source: ConnectionSource, out: String => Unit): Unit =
-    val db = new Database(source)
+  /** Runs the slice against `source` in `dialect` (14.4), in a freshly created schema, and reports each observation
+    * through `out`. Each dialect has its golden file: the statement counts differ (a SQLite save is several steps).
+    */
+  def run(source: ConnectionSource, out: String => Unit, dialect: Dialect = Dialect.postgresql): Unit =
+    val db = new Database(source, dialect = dialect)
     db.recreateSchema(roots*)
     def step(name: String)(body: => Unit): Unit =
       try body

@@ -49,3 +49,17 @@ Central into the Coursier cache). Node.js (`node:sqlite`), G2's SQLite row, the 
   `isIn`, a path through a reference, order, keyset pages, a projection, a bulk update, `Session.rows`, `deleteWhere`).
 * PostgreSQL unchanged: 73 tests in `pocTests`, the pilot's 3, `conformanceCheck` PASS on the JVM, WebAssembly and the
   native image; `sqliteJS` compiles.
+
+## Node.js and G2 (draft 0.23)
+
+* `scala-ee-orm-sqlite-node`: `NodeSqliteSource` over `node:sqlite` (built into Node.js; this machine has 26.4 with
+  SQLite 3.53.2). Its API is synchronous, so a program linked to plain JavaScript runs the direct-style `Session`; no
+  JSPI. Connections to one file as on the JVM (foreign keys, WAL, busy timeout, `case_sensitive_like`, `BEGIN
+  IMMEDIATE`), statements prepared once per connection; `node:sqlite` refuses more parameters than a text names, so
+  the source binds up to the text's highest `?n`. Failures by SQLite's extended code (`errcode`), named as on the JVM.
+* G2's SQLite row: `conformanceCheck` runs the conformance program in SQLite on the JVM (`jvm-sqlite`), in the native
+  image (`native-image-sqlite`; sqlite-jdbc's JNI library loads there) and on Node.js linked to JavaScript
+  (`node-sqlite`, the project `conformanceJs`), each against `conformance/golden-sqlite.txt`. That file differs from
+  PostgreSQL's only in the statement counts of the two saves: 4 and 10 steps where PostgreSQL sends 1.
+* Result: PASS for all six runs (PostgreSQL on the JVM, WebAssembly and the native image; SQLite on the JVM, the native
+  image and Node.js).

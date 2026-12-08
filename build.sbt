@@ -125,6 +125,14 @@ lazy val sqliteJdbc = projectMatrix
   )
   .jvmPlatform(scalaVersions = Seq(scalaV))
 
+// The connection source over node:sqlite (Node.js 22.5 or later, built in; synchronous, so plain JavaScript runs it).
+lazy val sqliteNode = projectMatrix
+  .in(file("sqlite-node"))
+  .withId("sqliteNode")
+  .dependsOn(sqlite)
+  .settings(name := "scala-ee-orm-sqlite-node")
+  .jsPlatform(scalaVersions = Seq(scalaV))
+
 // The schema module (9): comparison with the database, `validate`, `apply-safe`, `plan`. The derivation itself is in the
 // core (`core.Schema`), which the laboratory and the tests use.
 lazy val schema = projectMatrix
@@ -250,7 +258,7 @@ lazy val conformance = projectMatrix
 
 lazy val conformanceJvm = project
   .in(file("conformance-jvm"))
-  .dependsOn(conformance.jvm(scalaV), jdbc.jvm(scalaV))
+  .dependsOn(conformance.jvm(scalaV), jdbc.jvm(scalaV), sqliteJdbc.jvm(scalaV))
   .enablePlugins(ScalaEeReflectionPlugin)
   .settings(
     name           := "scala-ee-orm-conformance-jvm",
@@ -276,6 +284,20 @@ lazy val conformanceWasm = project
       .withESFeatures(_.withESVersion(ESVersion.ES2022))
       .withOutputPatterns(OutputPatterns.fromJSFile("%s.mjs"))
       .withWasmFeatures(_.withUseJSPI(true)))
+  )
+
+/** Scala.js linked to plain JavaScript (CommonJS) on Node.js: G2's SQLite row through node:sqlite (14.4). */
+lazy val conformanceJs = project
+  .in(file("conformance-js"))
+  .dependsOn(conformance.js(scalaV), sqliteNode.js(scalaV))
+  .enablePlugins(ScalaJSPlugin, ScalaEeReflectionPlugin)
+  .settings(
+    name           := "scala-ee-orm-conformance-js",
+    scalaVersion   := scalaV,
+    publish / skip := true,
+    scalaJSUseMainModuleInitializer := true,
+    Compile / mainClass := Some("com.anjunar.scalaee.orm.conformance.JsMain"),
+    scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.CommonJSModule))
   )
 
 // AP0 (15): the Order slice against PostgreSQL 19, the laboratory cluster on 127.0.0.1:54329 (docs/ap0/report.md).
@@ -368,7 +390,7 @@ lazy val sbtScalaEeOrm = project
 
 lazy val root = project
   .in(file("."))
-  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ sqlite.projectRefs ++ sqliteJdbc.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ jsonMapper.projectRefs ++ servlet.projectRefs ++ policy.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
+  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ sqlite.projectRefs ++ sqliteJdbc.projectRefs ++ sqliteNode.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ jsonMapper.projectRefs ++ servlet.projectRefs ++ policy.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
   .settings(name := "scala-ee-orm-root", publish / skip := true, conformanceCheck := Def.uncached(conformanceCheckImpl.value))
 
 // G2 (15, docs/phase4/report.md): the conformance program on HotSpot, in a native image and on Node.js linked to
@@ -387,10 +409,16 @@ lazy val conformanceCheckImpl = Def.task {
   val cp     = (conformanceJvm / Runtime / fullClasspath).value.map(a => conv.toPath(a.data).toFile.getAbsolutePath).mkString(java.io.File.pathSeparator)
   val _      = (conformanceWasm / Compile / fastLinkJS).value
   val wasm   = (conformanceWasm / Compile / fastLinkJS / scalaJSLinkerOutputDirectory).value / "main.mjs"
+  val _js    = (conformanceJs / Compile / fastLinkJS).value
+  val plainJs = (conformanceJs / Compile / fastLinkJS / scalaJSLinkerOutputDirectory).value / "main.js"
   val root   = (ThisBuild / baseDirectory).value
   val out    = root / "target" / "conformance"
   IO.createDirectory(out)
   val golden = IO.readLines(root / "conformance" / "golden.txt").filter(_.nonEmpty)
+  // SQLite's row (14.4): its own golden file, the statement counts of a save in steps differ from PostgreSQL's
+  val goldenSqliteFile = root / "conformance" / "golden-sqlite.txt"
+  val goldenSqlite = if (goldenSqliteFile.exists) IO.readLines(goldenSqliteFile).filter(_.nonEmpty) else Nil
+  def goldenOf(label: String) = if (label.endsWith("sqlite")) goldenSqlite else golden
   val server = sys.env.getOrElse("SCALA_EE_ORM_HOST", "127.0.0.1:54329")
   def q(a: String) = "\"" + a.replace("\\", "\\\\") + "\""
   def exec(label: String, cmd: Seq[String]): Seq[String] = {
@@ -408,6 +436,11 @@ lazy val conformanceCheckImpl = Def.task {
   val runs = scala.collection.mutable.ArrayBuffer.empty[(String, Seq[String])]
   runs += "jvm" -> exec("jvm", Seq(javaExe.getAbsolutePath, "@" + argFile.getAbsolutePath))
   runs += "wasm" -> exec("wasm", Seq("node", wasm.getAbsolutePath, s"postgres://postgres@$server/orm_conf"))
+  val sqliteJvmArgs = out / "java-sqlite.args"
+  IO.write(sqliteJvmArgs, Seq("-Dstdout.encoding=UTF-8", "-cp", cp, "com.anjunar.scalaee.orm.conformance.JvmMain",
+    "jdbc:sqlite:" + (out / "orm_conf_jvm.db").getAbsolutePath).map(q).mkString("\n"))
+  runs += "jvm-sqlite" -> exec("jvm-sqlite", Seq(javaExe.getAbsolutePath, "@" + sqliteJvmArgs.getAbsolutePath))
+  runs += "node-sqlite" -> exec("node-sqlite", Seq("node", plainJs.getAbsolutePath, (out / "orm_conf_node.db").getAbsolutePath))
   if (conformanceNativeImage.value) {
     val ni     = file(sys.props("java.home")) / "bin" / (if (scala.util.Properties.isWin) "native-image.cmd" else "native-image")
     val exe    = out / "orm-conformance"
@@ -419,10 +452,13 @@ lazy val conformanceCheckImpl = Def.task {
     val binary = if (scala.util.Properties.isWin) file(exe.getAbsolutePath + ".exe") else exe
     if (!binary.exists) sys.error(s"conformance: native-image failed; see ${out / "native-image-build.txt"}")
     runs += "native-image" -> exec("native-image", Seq(binary.getAbsolutePath, s"jdbc:postgresql://$server/orm_conf?user=postgres"))
+    runs += "native-image-sqlite" -> exec("native-image-sqlite", Seq(binary.getAbsolutePath, "jdbc:sqlite:" + (out / "orm_conf_native.db").getAbsolutePath))
   }
   var failures = 0
   val summary  = scala.collection.mutable.ArrayBuffer.empty[String]
+  if (goldenSqlite.isEmpty) { failures += 1; summary += s"sqlite: no conformance/golden-sqlite.txt; the JVM's output is in ${out / "jvm-sqlite.txt"}" }
   for ((label, lines) <- runs) {
+    val golden = goldenOf(label)
     val shared = lines.filterNot(_.startsWith("wasm:")).filter(l => golden.exists(g => l.takeWhile(_ != ':') == g.takeWhile(_ != ':')) || l.contains("FAILED") || l.startsWith("exit code"))
     val diff   = (shared.diff(golden) ++ golden.diff(shared)).distinct
     if (diff.isEmpty) summary += s"$label: ${shared.size} lines equal to golden.txt"
