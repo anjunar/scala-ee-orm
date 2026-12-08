@@ -48,6 +48,25 @@ object Mapping:
 
   def quote(identifier: String): String = "\"" + identifier.replace("\"", "\"\"") + "\""
 
+  /** The class and the described classes it extends. */
+  def ancestry(d: ClassDescriptor[?]): Seq[ClassDescriptor[?]] =
+    d +: d.baseTypes.flatMap {
+      case Type.Class(s)                  => Reflection.registry.bySymbol(s)
+      case Type.Applied(Type.Class(s), _) => Reflection.registry.bySymbol(s)
+      case _                              => None
+    }.filter(_.id.value != d.id.value)
+
+  /** Whether the class or a class it extends carries `A`. */
+  def annotatedUp[A](d: ClassDescriptor[?])(using com.anjunar.scalaee.reflection.TypeToken[A]): Boolean =
+    ancestry(d).exists(_.annotation[A].isDefined)
+
+  /** The base of the single-table hierarchy of `d` (3.5): the nearest abstract class in its ancestry, itself included,
+    * that carries `@Discriminator`.
+    */
+  def hierarchyOf(d: ClassDescriptor[?]): Option[ClassDescriptor[Any]] =
+    ancestry(d).find(c => (c.modifiers.isAbstract || c.kind == ClassKind.Trait) && c.annotation[Discriminator].isDefined)
+      .map(_.asInstanceOf[ClassDescriptor[Any]])
+
 /** How a column's value travels: its SQL type (for `jsonb_to_recordset` and casts), its JSON form both ways. */
 sealed trait Codec:
   def sqlType: String
@@ -202,7 +221,7 @@ object Codec:
   * through `@Embedded` members to the object that holds the property (3.4).
   */
 final class ColumnMapping(val property: LogicalProperty[Any], val column: String, val codec: Codec, val generated: Boolean,
-                          val via: Vector[LogicalProperty.Plain[Any]] = Vector.empty):
+                          val via: Vector[LogicalProperty.Plain[Any]] = Vector.empty, val localized: Boolean = false):
   def name: String        = (via.map(_.name) :+ property.name).mkString(".")
   def quoted: String      = Mapping.quote(column)
   private def holderOf(entity: Any): Any = via.foldLeft(entity)((x, p) => p.get(x))
@@ -293,8 +312,28 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
   val isRoot: Boolean = mapping.isRoot(descriptor)
   val model: PropertyModel[Any] = mapping.resolver.resolve(descriptor)
 
-  val table: String = descriptor.annotation[Table].map(_.name).getOrElse(Mapping.snake(descriptor.name))
+  /** The base of the single-table hierarchy this class belongs to (3.5): the class itself for a base, the base for a
+    * concrete subclass (a variant); `None` outside a hierarchy.
+    */
+  private val hierarchy: Option[ClassDescriptor[Any]] = Mapping.hierarchyOf(descriptor)
+  /** The base of a single-table hierarchy: its table holds every variant, its columns are theirs together. */
+  val isHierarchyBase: Boolean = hierarchy.exists(_.id.value == descriptor.id.value)
+  /** A concrete class of a single-table hierarchy: its own columns, its base's table and collections. */
+  val isVariant: Boolean = hierarchy.isDefined && !isHierarchyBase
+  /** The mapping whose table, statements and row shape this class uses: the hierarchy's base, else this one. */
+  def base: EntityMapping = if isVariant then mapping.of(hierarchy.get) else this
+
+  val table: String =
+    val d = hierarchy.getOrElse(descriptor)
+    d.annotation[Table].map(_.name).getOrElse(Mapping.snake(d.name))
   def quotedTable: String = Mapping.quote(table)
+
+  /** The discriminator column of a hierarchy (3.5), for its base and its variants. */
+  val discriminatorColumn: Option[String] = hierarchy.map(_.annotation[Discriminator].get.column)
+  /** A variant's value in the discriminator column. */
+  val discriminatorValue: Option[String] =
+    if isVariant then Some(descriptor.annotation[Discriminator].map(_.value).filter(_.nonEmpty).getOrElse(descriptor.name))
+    else None
 
   /** The class's `@BatchSize`, for references to it (Q-O14). */
   val batchSize: Option[Int] = descriptor.annotation[BatchSize].map(_.size)
@@ -302,19 +341,64 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
   private var cols: Vector[ColumnMapping]        = Vector.empty
   private var colls: Vector[CollectionMapping]   = Vector.empty
   private var owning: Option[CollectionMapping]  = None
+  private var own: Set[String]                   = Set.empty
+  private var merged                             = false
+  private var variantList: Vector[EntityMapping] = Vector.empty
 
-  def columns: Vector[ColumnMapping]         = cols
+  /** The concrete classes of a hierarchy's base, as Reflection's registry describes them (a closed world, 3.5). */
+  def variants: Vector[EntityMapping] =
+    if isHierarchyBase && !merged then merge()
+    variantList
+
+  /** A base's columns are its own, then those only its variants have, which are nullable in the table (3.5). */
+  private def merge(): Unit =
+    merged = true
+    variantList = Reflection.registry.classes
+      .filter(c => c.isSubclassOf(descriptor) && c.id.value != descriptor.id.value && c.kind == ClassKind.Class && !c.modifiers.isAbstract)
+      .sortBy(_.name).map(mapping.of).toVector
+    if variantList.isEmpty then throw new MappingException(s"${descriptor.name}: a @Discriminator base without concrete subclasses (3.5)")
+    val values = variantList.flatMap(_.discriminatorValue)
+    if values.distinct.size != values.size then throw new MappingException(s"${descriptor.name}: two subclasses have the same discriminator value (3.5)")
+    val extra = variantList.flatMap(_.cols).filterNot(c => cols.exists(_.column == c.column)).distinctBy(_.column)
+    for v <- variantList; c <- v.cols; e <- extra.find(_.column == c.column) if !(e.codec.sqlType == c.codec.sqlType) do
+      throw new MappingException(s"${descriptor.name}: two subclasses map the column ${c.column} with different types (3.5)")
+    for v <- variantList; c <- v.cols if c.generated && !cols.exists(_.column == c.column) do
+      throw new MappingException(s"${v.descriptor.name}.${c.name}: @Generated in a hierarchy is declared on its base (3.5)")
+    cols = cols ++ extra
+
+  /** The variant for a row's discriminator value. */
+  def variantFor(value: String): EntityMapping =
+    variants.find(_.discriminatorValue.contains(value)).getOrElse(
+      throw new IllegalStateException(s"${descriptor.name}: no subclass has the discriminator value $value"))
+
+  private var positions: Vector[Int] | Null = null
+
+  /** Where this class's columns are in a row of its table (3.5): a variant's are some of its base's. */
+  def rowPositions: Vector[Int] =
+    if positions == null then
+      val row = base.columns.map(_.column)
+      positions = columns.map(c => row.indexOf(c.column))
+    positions.nn
+
+  /** Whether a column belongs to this class itself, not only to some variants of its hierarchy (3.5). */
+  def ownsColumn(column: String): Boolean = { columns; own.contains(column) }
+
+  def columns: Vector[ColumnMapping]         = { if isHierarchyBase && !merged then merge(); cols }
   def collections: Vector[CollectionMapping] = colls
   /** The collection that holds this owned entity; `None` for a root. */
-  def parent: Option[CollectionMapping]      = owning
+  def parent: Option[CollectionMapping]      = if isVariant then base.parent else owning
   /** The aggregate's root type: this one, or the root its owners lead to. */
-  def rootMapping: EntityMapping             = owning.fold(this)(_.owner.rootMapping)
+  def rootMapping: EntityMapping             = if isVariant then base.rootMapping else owning.fold(this)(_.owner.rootMapping)
+  /** Whether the aggregate belongs to a tenant (8.1): `@TenantScoped` on its root class or a class that extends. */
+  def tenantScoped: Boolean                  = Mapping.annotatedUp[TenantScoped](rootMapping.descriptor)
   def id: ColumnMapping                      = cols(0)
   def version: Option[ColumnMapping]         = if isRoot then Some(cols(1)) else None
   /** The columns other than id and version. */
-  def data: Vector[ColumnMapping]            = cols.drop(if isRoot then 2 else 1)
+  def data: Vector[ColumnMapping]            = columns.drop(if isRoot then 2 else 1)
   def written: Vector[ColumnMapping]         = data.filterNot(_.generated)
   def generated: Vector[ColumnMapping]       = data.filter(_.generated)
+  /** Whether a row of the base's table, of this class or a variant, is this class: a variant accepts its own only. */
+  def accepts(entity: Any): Boolean          = !isVariant || descriptor.runtimeClass.isInstance(entity)
   /** The eagerly read collections (owned to-one entities), in order: their values follow the columns in a row. */
   def eager: Vector[CollectionMapping]       = colls.filter(_.eager)
 
@@ -353,8 +437,14 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
     case _ => None
 
   private def owned(p: LogicalProperty[Any], holding: Holding, sym: SymbolId): CollectionMapping =
+    if isVariant then
+      // a variant holds its base's collections; one of its own would need rows only some of the table's owners have
+      return base.collections.find(_.name == p.name).getOrElse(
+        throw new MappingException(s"${descriptor.name}.${p.name}: an owned collection in a hierarchy is declared on its base in 1.0 (3.5)"))
     val c = new CollectionMapping(this, p, holding, sym, annotationOf[BatchSize](p).map(_.size))
     val e = mapping.of(sym)
+    if e.isVariant then
+      throw new MappingException(s"${descriptor.name}.${p.name}: owns ${e.descriptor.name}, a subclass in a hierarchy; own its base (3.5)")
     e.ownedBy(c)
     c
 
@@ -367,6 +457,9 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
     val idCol = built.find(_.name == "id").getOrElse(throw new MappingException(s"${descriptor.name} has no id"))
     val verCol = if isRoot then built.find(_.name == "version").toVector else Vector.empty
     cols = (idCol +: verCol) ++ built.filterNot(c => c.name == "id" || c.name == "version")
+    own = cols.map(_.column).toSet
+    for d <- discriminatorColumn if own.contains(d) do
+      throw new MappingException(s"${descriptor.name}: a member maps to the discriminator column $d (3.5)")
     colls = collections.result()
 
   /** The columns and owned collections of a model: the entity's own, or an `@Embedded` member's (`prefix`, `via`). */
@@ -397,7 +490,12 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
               val generated = annotationOf[Generated](s).isDefined
               if generated && !isRoot then
                 throw new MappingException(s"${where(s)}: @Generated is read back for roots only in 1.0")
-              columns += new ColumnMapping(s, columnName(s, base), codec, generated, via)
+              val localized = annotationOf[Localized](s).isDefined
+              if localized then codec match
+                case Codec.Text                                   => ()
+                case o: Codec.Optional if o.inner eq Codec.Text => ()
+                case _ => throw new MappingException(s"${where(s)}: @Localized is for String or Option[String] members (8.2)")
+              columns += new ColumnMapping(s, columnName(s, base), codec, generated, via, localized)
         case l: LogicalProperty.ListOf[Any] if l.isWritable =>
           ownedType(l.name, l.elementType) match
             case Some(sym) => noOwned(l); collections += owned(l, Holding.List, sym)

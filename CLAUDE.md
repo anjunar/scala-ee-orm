@@ -6,7 +6,7 @@ The ORM of the Scala EE family: aggregates of property-based Scala 3 classes (Sc
 PostgreSQL 19, one atomic SQL statement and one round trip per ordinary operation, on the JVM, in a native image and on
 Node.js (WebAssembly with JSPI).
 
-State (2026-12-08): architecture draft 0.13 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,
+State (2026-12-08): architecture draft 0.14 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,
 Q-O3 to Q-O6 and Q-O8 to Q-O11 as recommended, Q-O5 as WebAssembly with JSPI (one direct-style `Session`, no
 `AsyncSession`; XR-O1 to the JSON mapper, approved); Q-O7 and Q-O12: collections and references load on access, in
 chunks set by `@BatchSize` like Hibernate's, fetch plans withdrawn (Q-O2; XR-O2 to Property, XR-O3 to the mapper,
@@ -17,12 +17,15 @@ entities), value arrays, `jsonb`, `@Embedded`, `saveAll`, `refresh`, `retrying`,
 `force_generic_plan` on the ORM's connections (E-O19). Phase 2 on the JVM is done (`docs/phase2/report.md`, draft 0.9): the query language
 (`Query`, `Query2` joins, projections, keyset `page`, `sql"…"`, `Session.rows`, bulk `update` and `deleteWhere`), G4 met
 for queries; the owner's twelve decisions of 2026-12-08 are in section 14.2 (pilot as a copy under `pilot/`, npm `pg`
-local only, no local 1.0.0, G3 against Hibernate 7.4 from the Coursier cache). 59 tests in `pocTests`
+local only, no local 1.0.0, G3 against Hibernate 7.4 from the Coursier cache). 65 tests in `pocTests`
 (`sbt --server "pocTests/testFull"`; sbt 2 replays passed tests otherwise). Phase 3 on the JVM is done (`docs/phase3/report.md`, draft 0.11): the schema module (`schema`), `ormValidate`/`ormVerify`
 (`validator`) and the sbt plugin `sbt-scala-ee-orm` (compiled into the metabuild too; `pocTests/ormValidate`). G3 is met on the JVM over loopback
 (`docs/g3/report.md`; network hop and a quiet repeat open). Phase 4 is done (`docs/phase4/report.md`, draft 0.13): `node`
 (node-postgres, WebAssembly with JSPI), G2 for the runtimes (`sbt conformanceCheck`; `SCALA_EE_ORM_NATIVE=0` skips the
-native image), `saveChanges`, save observers, and the modules `validation`, `cdi`, `json-mapper`, `servlet`. Next: phase 5.
+native image), `saveChanges`, save observers, and the modules `validation`, `cdi`, `json-mapper`, `servlet`. Phase 5 is done (`docs/phase5/report.md`, draft 0.14): tenants (`@TenantScoped`, `db.sessionIn(SessionScope(…))`),
+`@Localized` text (jsonb by locale), single-table inheritance (`@Discriminator`), and the pilot `pilot/gallery` (a copy of
+the application's gallery, `sbt --server "pilotGallery/testFull"`, database `orm_pilot`; the application stays untouched).
+The phases of 1.0 are done.
 
 The laboratory: a throwaway cluster from PostgreSQL 19's binaries in `target/pg19lab` on 127.0.0.1:54329 (trust; the
 service `postgresql-x64-19` on 5432 and PostgreSQL 18 stay untouched). Start it with

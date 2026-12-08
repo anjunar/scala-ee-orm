@@ -17,9 +17,19 @@ final case class Compiled(sql: String, params: Vector[String | Null])
   * left join on its owner's key; an owned list or set (`each`) is allowed only inside `exists`, where it becomes the
   * subquery's source. A join is reused for the same route in the same scope. Parameters are bound as text and cast to
   * the column's type.
+  *
+  * Every source, join and `exists` source of a tenant-scoped aggregate carries the tenant condition (8.1); a variant of
+  * a hierarchy its discriminator (3.5); a localized column is read in the session's locale (8.2).
   */
-final class QueryCompiler(val root: EntityMapping):
+final class QueryCompiler(val root: EntityMapping, locales: Seq[String] = Nil):
   require(root.isRoot)
+
+  /** The conditions every row of `m` at `alias` meets: its tenant's (8.1), its variant's (3.5). */
+  private def conds(m: EntityMapping, alias: String): Seq[String] =
+    (if m.tenantScoped then Seq(s"$alias.${quote(Statements.TenantColumn)} = ${Statements.Tenant}") else Nil) ++
+      (if m.isVariant then Seq(s"$alias.${quote(m.discriminatorColumn.get)} = '${m.discriminatorValue.get.replace("'", "''")}'") else Nil)
+
+  private def on(m: EntityMapping, alias: String): String = conds(m, alias).map(" and " + _).mkString
 
   /** One `FROM` scope: the main query or an `exists` subquery. */
   private final class Scope(val parent: Option[Scope]):
@@ -41,7 +51,8 @@ final class QueryCompiler(val root: EntityMapping):
 
   /** What a path ends at: the column and the alias of its table. */
   private final case class Column(alias: String, column: ColumnMapping):
-    def sql: String = s"$alias.${column.quoted}"
+    def sql: String =
+      if column.localized then Statements.localizedRead(s"$alias.${column.quoted}", locales) else s"$alias.${column.quoted}"
 
   private def checkScope(c: Captured[?], ctx: Ctx): Unit =
     if c.slot > ctx.extra.size then throw new MappingException(s"${c.path.render}: a path at parameter ${c.slot}; this query has ${ctx.extra.size + 1} sources (7.1)")
@@ -69,7 +80,7 @@ final class QueryCompiler(val root: EntityMapping):
                   // the ORM's own step: `get` of a `Ref` column is a dereference (7.2), a left join on the target's key
                   val target = m.mapping.of(ref.target)
                   route = s"$route/$name"
-                  val a = join(scope, ctx, route, s"left join ${target.quotedTable} %s on %s.${target.id.quoted} = $alias.${col.quoted}")
+                  val a = join(scope, ctx, route, s"left join ${target.quotedTable} %s on %s.${target.id.quoted} = $alias.${col.quoted}${on(target, "%s")}")
                   m = target; alias = a; via = Vector.empty
                   i += 2
                 case _ =>
@@ -81,7 +92,7 @@ final class QueryCompiler(val root: EntityMapping):
                 case Some(coll) if coll.eager =>
                   route = s"$route/$n"
                   val e = coll.element
-                  val a = join(scope, ctx, route, s"left join ${e.quotedTable} %s on %s.${quote(coll.ownerColumn)} = $alias.${m.id.quoted}")
+                  val a = join(scope, ctx, route, s"left join ${e.quotedTable} %s on %s.${quote(coll.ownerColumn)} = $alias.${m.id.quoted}${on(e, "%s")}")
                   m = e; alias = a
                   i += 1
                 case Some(coll) =>
@@ -94,7 +105,7 @@ final class QueryCompiler(val root: EntityMapping):
                   val a = scope.owns(route).getOrElse {
                     val x = ctx.alias()
                     scope.from += s"${e.quotedTable} $x"
-                    scope.links += s"$x.${quote(coll.ownerColumn)} = $alias.${m.id.quoted}"
+                    scope.links += s"$x.${quote(coll.ownerColumn)} = $alias.${m.id.quoted}${on(e, x)}"
                     scope.joins(route) = (x, "")
                     x
                   }
@@ -196,7 +207,9 @@ final class QueryCompiler(val root: EntityMapping):
     val where = preds.map(p => { ctx.scope = null; pred(p, ctx, main) })
     val sources = ctx.extra.zipWithIndex.map((m, k) => s" cross join ${m.quotedTable} s${k + 1}").mkString
     val from  = s"${root.quotedTable} r$sources" + main.joins.values.map(" " + _._2).mkString
-    (from, if where.isEmpty then "" else where.mkString(" where ", " and ", ""))
+    val scoped = conds(root, "r") ++ ctx.extra.zipWithIndex.flatMap((m, k) => conds(m, s"s${k + 1}"))
+    val all   = scoped ++ where
+    (from, if all.isEmpty then "" else all.mkString(" where ", " and ", ""))
 
   private def orderBy(sorts: Seq[Sort], ctx: Ctx, main: Scope): Vector[(String, Boolean, Option[Codec])] =
     sorts.map { s => ctx.scope = null; val (e, c) = expr(s.e, ctx, main, None); (e, s.ascending, c) }.toVector
@@ -294,7 +307,12 @@ final class QueryCompiler(val root: EntityMapping):
       val col = column(a.target.captured, ctx, main)
       if col.alias != "r" then throw new MappingException(s"${a.target.captured.path.render}: a bulk update sets columns of the root's own table")
       if col.column eq root.id then throw new MappingException("a bulk update cannot set the id")
-      s"${col.column.quoted} = ${ctx.param(text(col.column.codec.encode(a.value)), col.column.codec.sqlType)}"
+      val value = ctx.param(text(col.column.codec.encode(a.value)), col.column.codec.sqlType)
+      val q     = col.column.quoted
+      // a localized column changes in the session's locale only (8.2)
+      if col.column.localized then
+        s"$q = case when $value is null then coalesce(t.$q, '{}'::jsonb) - ${Statements.Locale} else coalesce(t.$q, '{}'::jsonb) || jsonb_build_object(${Statements.Locale}, $value) end"
+      else s"$q = $value"
     }
     if main.joins.nonEmpty then throw new MappingException("a bulk update sets columns of the root's own table")
     val (from, where) = fromWhere(preds, ctx, main)

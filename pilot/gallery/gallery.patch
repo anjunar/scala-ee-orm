@@ -1,0 +1,607 @@
+--- a/features/gallery/domain/src/main/scala/com/anjunar/stack/gallery/GalleryImage.scala
++++ b/pilot/gallery/src/main/scala/com/anjunar/scalaee/orm/pilot/gallery/GalleryImage.scala
+@@ -1,183 +1,57 @@
+-package com.anjunar.stack.gallery
+-
+-import jakarta.persistence.Index
+-import jakarta.persistence.NamedEntityGraph
+-import jakarta.persistence.NamedAttributeNode
+-import jakarta.persistence.NamedSubgraph
+-import jakarta.persistence.OneToMany
+-import jakarta.persistence.CascadeType
+-import jakarta.persistence.OrderBy
+-import jakarta.persistence.ManyToOne
+-import jakarta.persistence.FetchType
+-import jakarta.persistence.JoinColumn
+-import jakarta.persistence.EntityManager
+-import java.lang.{Long as JavaLong}
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.hibernatei18n.annotation.{Localized, Translation}
+-import com.anjunar.json.mapper.schema.SchemaProvider
+-import com.anjunar.stack.media.Media
+-import com.anjunar.stack.platform.RuntimeContext
+-import com.anjunar.stack.platform.entity.{AbstractEntity, AbstractEntitySchema}
+-import com.anjunar.stack.platform.hibernate.RepositoryContext
+-import com.anjunar.stack.user.AdministratorRule
+-import jakarta.persistence.*
+-import jakarta.validation.constraints.{Min, NotBlank, NotNull, Pattern, Size}
+-import scala.jdk.CollectionConverters.*
+-import java.time.LocalDateTime
+-import java.util
+-import jakarta.json.bind.annotation.JsonbProperty
+-import jakarta.validation.Valid
+-
+-/** An independently publishable picture, placed in a collection chosen by the site. */
+-@Entity
+-@ValidGalleryImage
+-@Localized(defaultLocale = "de", fallbackLocale = "en")
+-@SchemaId("a21b7c09")
+-@Table(
+-  name = "Gallery#Image",
+-  indexes = Array(new Index(name = "ix_gallery_collection", columnList = "tenant,collection,position"))
+-)
+-@NamedEntityGraph(
+-  name = "GalleryImage.view",
+-  attributeNodes = Array(
+-    new NamedAttributeNode("id"),
+-    new NamedAttributeNode("version"),
+-    new NamedAttributeNode("collection"),
+-    new NamedAttributeNode("title"),
+-    new NamedAttributeNode("fields"),
+-    new NamedAttributeNode("alt"),
+-    new NamedAttributeNode("position"),
+-    new NamedAttributeNode("published"),
+-    new NamedAttributeNode(value = "image", subgraph = "image")
+-  ),
+-  subgraphs = Array(
+-    new NamedSubgraph(
+-      name = "image",
+-      `type` = classOf[Media],
+-      attributeNodes = Array(
+-        new NamedAttributeNode("id"),
+-        new NamedAttributeNode("name"),
+-        new NamedAttributeNode("contentType")
+-      )
+-    )
+-  )
+-)
+-class GalleryImage extends AbstractEntity {
+-  @JsonbProperty
+-  @NotBlank
+-  @Size(max = 80)
+-  @Pattern(regexp = "^[a-z0-9]+(-[a-z0-9]+)*$")
+-  @Column(nullable = false, length = 80)
+-  @SchemaId("9ab357c8")
+-  var collection: String = ""
+-
+-  @JsonbProperty
+-  @Translation
+-  @SchemaId("e4c9317b")
+-  @NotBlank
+-  @Size(max = 160)
+-  var title: String = null
+-
+-  @JsonbProperty
+-  @Size(max = 50)
+-  @Valid
+-  @OneToMany(mappedBy = "owner", cascade = Array(CascadeType.ALL), orphanRemoval = true)
+-  @OrderBy("position")
+-  @SchemaId("ad39e06b")
+-  val fields: util.List[GalleryField] = new util.ArrayList[GalleryField]()
+-
+-  @JsonbProperty
+-  @Translation
+-  @SchemaId("50d6a4e1")
+-  @NotBlank
+-  @Size(max = 500)
+-  var alt: String = null
+-
+-  @JsonbProperty
+-  @Min(0)
+-  @Column(nullable = false)
+-  @SchemaId("341fad8c")
+-  var position: Int = 0
+-
+-  @JsonbProperty
+-  @Column(nullable = false)
+-  @SchemaId("ad7b6ce2")
+-  var published: Boolean = false
+-
+-  // Media are immutable and uploaded separately. Replacing a picture never mutates a shared medium.
+-  @JsonbProperty
+-  @NotNull
+-  @ManyToOne(fetch = FetchType.LAZY, optional = false)
+-  @JoinColumn(name = "image_id", nullable = false)
+-  @SchemaId("edcf0927")
+-  var image: Media = null
+-}
+-
+-object GalleryImage extends RepositoryContext[GalleryImage] with SchemaProvider[GalleryImage.Schema] {
+-
+-  def countPublished(published: Boolean)(using entityManager: EntityManager): Long = entityManager
+-    .createQuery("select count(value) from GalleryImage value where value.published = :published", classOf[JavaLong])
+-    .setParameter("published", published)
+-    .getSingleResult
+-    .longValue()
+-
+-  def forMedia(id: util.UUID)(using em: EntityManager): Seq[GalleryImage] =
+-    em.createQuery(
+-        "select item from GalleryImage item join item.image image left join image.thumbnail thumbnail " +
+-          "where image.id = :id or thumbnail.id = :id",
+-        classOf[GalleryImage]
+-      )
+-      .setParameter("id", id)
+-      .getResultList
+-      .asScala
+-      .toSeq
+-
+-  def referencesMedia(media: Media)(using em: EntityManager): Boolean =
+-    em.createQuery("select count(value) from GalleryImage value where value.image = :media", classOf[JavaLong])
+-      .setParameter("media", media)
+-      .getSingleResult
+-      .longValue() > 0
+-
+-  /** Every published picture with when it last changed, for the sitemap's picture pages. */
+-  def publishedPages()(using em: EntityManager): Seq[(util.UUID, LocalDateTime)] = em
+-    .createQuery(
+-      "select image.id, image.modified from GalleryImage image where image.published = true order by image.id",
+-      classOf[Array[Object]]
+-    )
+-    .getResultList
+-    .asScala
+-    .toSeq
+-    .map(row => (row(0).asInstanceOf[util.UUID], row(1).asInstanceOf[LocalDateTime]))
+-
+-  def list(entityManager: EntityManager, collection: String, drafts: Boolean): Seq[GalleryImage] = {
+-    val builder = entityManager.getCriteriaBuilder
+-    val query = builder.createQuery(classOf[GalleryImage])
+-    val root = query.from(classOf[GalleryImage])
+-    val conditions =
+-      Seq(
+-        Option(collection)
+-          .map(_.trim)
+-          .filter(_.nonEmpty)
+-          .map(value => builder.equal(root.get(GalleryImage.schema.collection), value)),
+-        Option.when(!drafts)(builder.equal(root.get(GalleryImage.schema.published), true))
+-      ).flatten
+-    query
+-      .select(root)
+-      .where(conditions*)
+-      .orderBy(
+-        builder.asc(root.get(GalleryImage.schema.position)),
+-        builder.asc(root.get[util.UUID](GalleryImage.schema.id.name))
+-      )
+-    entityManager.createQuery(query).getResultList.asScala.toSeq
+-  }
+-
+-  class Schema extends AbstractEntitySchema[GalleryImage](RuntimeContext.entityManager()) {
+-    val collection = reference(_.collection, classOf[AdministratorRule[GalleryImage]])
+-    val title = property(_.title, classOf[AdministratorRule[GalleryImage]])
+-    val fields = this.list(_.fields, classOf[AdministratorRule[GalleryImage]])
+-    val alt = property(_.alt, classOf[AdministratorRule[GalleryImage]])
+-    val position = reference(_.position, classOf[AdministratorRule[GalleryImage]])
+-    val published = reference(_.published, classOf[AdministratorRule[GalleryImage]])
+-    val image = reference(_.image, classOf[AdministratorRule[GalleryImage]])
+-  }
+-}
++package com.anjunar.scalaee.orm.pilot.gallery
++
++import java.time.Instant
++import java.util.UUID
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.property.{ListProperty, Property}
++
++// The pilot of phase 5 (pilot/README.md): the gallery of anjunar-stack on Scala EE ORM. A copy, the application stays
++// as it is; original/ holds the files it comes from, gallery.patch the difference.
++
++/** The stand-in of the application's `AbstractEntity` (a mapped superclass): the tenant (`@TenantId` there) is the
++  * ORM's own column of a `@TenantScoped` aggregate (8.1); `created` and `modified` as Hibernate's timestamps.
++  */
++@TenantScoped
++abstract class AbstractEntity extends Root:
++  @Generated val created = Property(Instant.EPOCH)
++  val modified           = Property(Instant.EPOCH)
++
++/** The stand-in of the media feature's `Media`: what the gallery reads of it (another bounded context, 1.2). */
++final class Media extends AbstractEntity:
++  val name        = Property("")
++  val contentType = Property("")
++  val thumbnail   = Property(Ref.empty[Media])
++
++/** An independently publishable picture, placed in a collection chosen by the site. */
++@Table("Gallery#Image") @SchemaId("a21b7c09")
++final class GalleryImage extends AbstractEntity:
++  @SchemaId("9ab357c8") @Index val collection = Property("")
++  @SchemaId("e4c9317b") @Localized val title  = Property("")
++  @SchemaId("ad39e06b") val fields             = ListProperty[GalleryField]()
++  @SchemaId("50d6a4e1") @Localized val alt    = Property("")
++  @SchemaId("341fad8c") val position           = Property(0)
++  @SchemaId("ad7b6ce2") val published          = Property(false)
++  // Media are immutable and uploaded separately. Replacing a picture never mutates a shared medium.
++  @SchemaId("edcf0927") @Column("image_id") val image = Property(Ref.empty[Media])
++
++/** The JPQL and criteria queries of the application's `GalleryImage` object, as queries of 7. */
++object GalleryImage:
++  def countPublished(published: Boolean)(using s: Session): Long =
++    s.query[GalleryImage].where(_.published === published).count
++
++  def forMedia(id: UUID)(using s: Session): Seq[GalleryImage] =
++    s.query[GalleryImage].where(i => i.image.get.get.id === id || i.image.get.get.thumbnail.get.get.id === id).list
++
++  def referencesMedia(media: Media)(using s: Session): Boolean =
++    s.query[GalleryImage].where(_.image.is(media)).exists
++
++  /** Every published picture with when it last changed, for the sitemap's picture pages. */
++  def publishedPages()(using s: Session): Seq[(UUID, Instant)] =
++    s.query[GalleryImage].where(_.published === true).select(i => tuple(i.id.col, i.modified.col)).orderBy(_.id.asc).list
++
++  def list(collection: String, drafts: Boolean)(using s: Session): Seq[GalleryImage] =
++    var q = s.query[GalleryImage]
++    Option(collection).map(_.trim).filter(_.nonEmpty).foreach(c => q = q.where(_.collection === c))
++    if !drafts then q = q.where(_.published === true)
++    q.orderBy(_.position.asc).orderBy(_.id.asc).list
+--- a/features/gallery/domain/src/main/scala/com/anjunar/stack/gallery/GalleryField.scala
++++ b/pilot/gallery/src/main/scala/com/anjunar/scalaee/orm/pilot/gallery/GalleryField.scala
+@@ -1,53 +1,16 @@
+-package com.anjunar.stack.gallery
+-
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.hibernatei18n.annotation.{Localized, Translation}
+-import com.anjunar.json.mapper.schema.SchemaProvider
+-import com.anjunar.json.mapper.annotations.UseConverter
+-import com.anjunar.json.mapper.converter.JacksonJsonConverter
+-import com.anjunar.scala.universe.ResolvedClass
+-import com.anjunar.stack.platform.RuntimeContext
+-import com.anjunar.stack.platform.entity.{AbstractEntity, AbstractEntitySchema}
+-import com.anjunar.stack.user.AdministratorRule
+-import jakarta.json.bind.annotation.{JsonbProperty, JsonbSubtype}
+-import jakarta.persistence.*
+-import jakarta.validation.constraints.{Digits, NotBlank, Pattern, Size}
+-
+-/** Typed project-specific metadata. Labels and values travel with the picture, independently of its tenant UI. */
+-@Entity
+-@SchemaId("c9582fa1")
+-@Table(name = "Gallery#Field")
+-@Inheritance(strategy = InheritanceType.SINGLE_TABLE)
+-@DiscriminatorColumn(name = "field_type", length = 24)
+-abstract class GalleryField extends AbstractEntity {
+-  @ManyToOne(fetch = FetchType.LAZY, optional = false)
+-  @JoinColumn(name = "gallery_image_id", nullable = false)
+-  @SchemaId("87be9ca4")
+-  var owner: GalleryImage = null
+-
+-  @JsonbProperty
+-  @NotBlank
+-  @Size(max = 80)
+-  @Pattern(regexp = "^[a-z0-9]+(-[a-z0-9]+)*$")
+-  @Column(name = "field_key", nullable = false, length = 80)
+-  @SchemaId("769fed40")
+-  var key: String = ""
+-
+-  // Each concrete localized owner declares its translated label. The I18n runtime
+-  // cannot share an inherited translated member between multiple localized owners.
+-  def label: String
+-  def label_=(value: String): Unit
+-
+-  @JsonbProperty
+-  @Column(nullable = false)
+-  @SchemaId("872ac9d1")
+-  var position: Int = 0
+-}
+-
+-object GalleryField extends SchemaProvider[GalleryField.Schema] {
+-  class Schema extends AbstractEntitySchema[GalleryField](RuntimeContext.entityManager()) {
+-    val key = reference(_.key, classOf[AdministratorRule[GalleryField]])
+-    val label = property(_.label, classOf[AdministratorRule[GalleryField]])
+-    val position = reference(_.position, classOf[AdministratorRule[GalleryField]])
+-  }
+-}
++package com.anjunar.scalaee.orm.pilot.gallery
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.property.Property
++
++/** Typed project-specific metadata. Labels and values travel with the picture, independently of its tenant UI.
++  *
++  * One table for every kind of field, told apart by `field_type` (3.5). Owned by the picture: its rows go with it,
++  * `gallery_image_id` and `position` are the ORM's (the list's order), so the application's `owner` and `position`
++  * members are gone. The label is one localized member of the base: the I18n runtime's limit that made each subclass
++  * declare its own does not exist here.
++  */
++@Table("Gallery#Field") @SchemaId("c9582fa1") @Discriminator(column = "field_type")
++abstract class GalleryField extends Entity:
++  @SchemaId("769fed40") @Column("field_key") val key = Property("")
++  @SchemaId("6ba51ec7") @Localized val label        = Property("")
+--- a/features/gallery/domain/src/main/scala/com/anjunar/stack/gallery/GalleryTextField.scala
++++ b/pilot/gallery/src/main/scala/com/anjunar/scalaee/orm/pilot/gallery/GalleryTextField.scala
+@@ -1,45 +1,8 @@
+-package com.anjunar.stack.gallery
+-
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.hibernatei18n.annotation.{Localized, Translation}
+-import com.anjunar.json.mapper.schema.SchemaProvider
+-import com.anjunar.json.mapper.annotations.UseConverter
+-import com.anjunar.json.mapper.converter.JacksonJsonConverter
+-import com.anjunar.scala.universe.ResolvedClass
+-import com.anjunar.stack.platform.RuntimeContext
+-import com.anjunar.stack.platform.entity.{AbstractEntity, AbstractEntitySchema}
+-import com.anjunar.stack.user.AdministratorRule
+-import jakarta.json.bind.annotation.{JsonbProperty, JsonbSubtype}
+-import jakarta.persistence.*
+-import jakarta.validation.constraints.{Digits, NotBlank, Pattern, Size}
+-
+-@Entity
+-@SchemaId("51c7b4e0")
+-@DiscriminatorValue("text")
+-@Localized(defaultLocale = "de", fallbackLocale = "en")
+-@JsonbSubtype(alias = "GalleryTextField", `type` = classOf[GalleryTextField])
+-class GalleryTextField extends GalleryField {
+-  // Distinct Hibernate member names avoid formula collisions between single-table subclasses.
+-  // The shared REST contract and translation column remain "label".
+-  @JsonbProperty("label")
+-  @Translation(column = "label")
+-  @SchemaId("6ba51ec7")
+-  @NotBlank
+-  @Size(max = 120)
+-  var textLabel: String = null
+-  override def label: String = textLabel
+-  override def label_=(value: String): Unit = textLabel = value
+-  @JsonbProperty
+-  @Translation
+-  @SchemaId("c6b1e723")
+-  @Size(max = 4000)
+-  var value: String = null
+-}
+-object GalleryTextField extends SchemaProvider[GalleryTextField.Schema] {
+-  class Schema extends AbstractEntitySchema[GalleryTextField](RuntimeContext.entityManager()) {
+-    val key = reference(_.key, classOf[AdministratorRule[GalleryTextField]])
+-    val textLabel = property(_.textLabel, classOf[AdministratorRule[GalleryTextField]])
+-    val position = reference(_.position, classOf[AdministratorRule[GalleryTextField]])
+-    val value = property(_.value, classOf[AdministratorRule[GalleryTextField]])
+-  }
+-}
++package com.anjunar.scalaee.orm.pilot.gallery
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.property.Property
++
++@SchemaId("51c7b4e0") @Discriminator("text")
++final class GalleryTextField extends GalleryField:
++  @SchemaId("c6b1e723") @Localized val value = Property(Option.empty[String])
+--- a/features/gallery/domain/src/main/scala/com/anjunar/stack/gallery/GalleryBooleanField.scala
++++ b/pilot/gallery/src/main/scala/com/anjunar/scalaee/orm/pilot/gallery/GalleryBooleanField.scala
+@@ -1,43 +1,8 @@
+-package com.anjunar.stack.gallery
+-
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.hibernatei18n.annotation.{Localized, Translation}
+-import com.anjunar.json.mapper.schema.SchemaProvider
+-import com.anjunar.json.mapper.annotations.UseConverter
+-import com.anjunar.json.mapper.converter.JacksonJsonConverter
+-import com.anjunar.scala.universe.ResolvedClass
+-import com.anjunar.stack.platform.RuntimeContext
+-import com.anjunar.stack.platform.entity.{AbstractEntity, AbstractEntitySchema}
+-import com.anjunar.stack.user.AdministratorRule
+-import jakarta.json.bind.annotation.{JsonbProperty, JsonbSubtype}
+-import jakarta.persistence.*
+-import jakarta.validation.constraints.{Digits, NotBlank, Pattern, Size}
+-
+-@Entity
+-@SchemaId("d3705a8b")
+-@DiscriminatorValue("boolean")
+-@Localized(defaultLocale = "de", fallbackLocale = "en")
+-@JsonbSubtype(alias = "GalleryBooleanField", `type` = classOf[GalleryBooleanField])
+-class GalleryBooleanField extends GalleryField {
+-  @JsonbProperty("label")
+-  @Translation(column = "label")
+-  @SchemaId("849cd1f0")
+-  @NotBlank
+-  @Size(max = 120)
+-  var booleanLabel: String = null
+-  override def label: String = booleanLabel
+-  override def label_=(value: String): Unit = booleanLabel = value
+-  @JsonbProperty
+-  @Column(name = "boolean_value")
+-  @SchemaId("931be7dc")
+-  var value: Boolean = false
+-
+-}
+-object GalleryBooleanField extends SchemaProvider[GalleryBooleanField.Schema] {
+-  class Schema extends AbstractEntitySchema[GalleryBooleanField](RuntimeContext.entityManager()) {
+-    val key = reference(_.key, classOf[AdministratorRule[GalleryBooleanField]])
+-    val booleanLabel = property(_.booleanLabel, classOf[AdministratorRule[GalleryBooleanField]])
+-    val position = reference(_.position, classOf[AdministratorRule[GalleryBooleanField]])
+-    val value = reference(_.value, classOf[AdministratorRule[GalleryBooleanField]])
+-  }
+-}
++package com.anjunar.scalaee.orm.pilot.gallery
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.property.Property
++
++@SchemaId("d3705a8b") @Discriminator("boolean")
++final class GalleryBooleanField extends GalleryField:
++  @SchemaId("931be7dc") @Column("boolean_value") val value = Property(false)
+--- a/features/gallery/domain/src/main/scala/com/anjunar/stack/gallery/GalleryNumberField.scala
++++ b/pilot/gallery/src/main/scala/com/anjunar/scalaee/orm/pilot/gallery/GalleryNumberField.scala
+@@ -1,51 +1,9 @@
+-package com.anjunar.stack.gallery
+-
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.hibernatei18n.annotation.{Localized, Translation}
+-import com.anjunar.json.mapper.schema.SchemaProvider
+-import com.anjunar.json.mapper.annotations.UseConverter
+-import com.anjunar.json.mapper.converter.JacksonJsonConverter
+-import com.anjunar.scala.universe.ResolvedClass
+-import com.anjunar.stack.platform.RuntimeContext
+-import com.anjunar.stack.platform.entity.{AbstractEntity, AbstractEntitySchema}
+-import com.anjunar.stack.user.AdministratorRule
+-import jakarta.json.bind.annotation.{JsonbProperty, JsonbSubtype}
+-import jakarta.persistence.*
+-import jakarta.validation.constraints.{Digits, NotBlank, Pattern, Size}
+-import java.math.{BigDecimal as JavaBigDecimal}
+-
+-@Entity
+-@SchemaId("eb35c96a")
+-@DiscriminatorValue("number")
+-@Localized(defaultLocale = "de", fallbackLocale = "en")
+-@JsonbSubtype(alias = "GalleryNumberField", `type` = classOf[GalleryNumberField])
+-class GalleryNumberField extends GalleryField {
+-  @JsonbProperty("label")
+-  @Translation(column = "label")
+-  @SchemaId("3c291d48")
+-  @NotBlank
+-  @Size(max = 120)
+-  var numberLabel: String = null
+-  override def label: String = numberLabel
+-  override def label_=(value: String): Unit = numberLabel = value
+-  @JsonbProperty
+-  @Digits(integer = 12, fraction = 6)
+-  @UseConverter(classOf[GalleryDecimalConverter])
+-  @Column(name = "number_value", precision = 18, scale = 6)
+-  @SchemaId("3ea7b40d")
+-  var value: JavaBigDecimal = null
+-  @JsonbProperty
+-  @Translation
+-  @SchemaId("f47e0b92")
+-  @Size(max = 24)
+-  var unit: String = null
+-}
+-object GalleryNumberField extends SchemaProvider[GalleryNumberField.Schema] {
+-  class Schema extends AbstractEntitySchema[GalleryNumberField](RuntimeContext.entityManager()) {
+-    val key = reference(_.key, classOf[AdministratorRule[GalleryNumberField]])
+-    val numberLabel = property(_.numberLabel, classOf[AdministratorRule[GalleryNumberField]])
+-    val position = reference(_.position, classOf[AdministratorRule[GalleryNumberField]])
+-    val value = reference(_.value, classOf[AdministratorRule[GalleryNumberField]])
+-    val unit = property(_.unit, classOf[AdministratorRule[GalleryNumberField]])
+-  }
+-}
++package com.anjunar.scalaee.orm.pilot.gallery
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.property.Property
++
++@SchemaId("eb35c96a") @Discriminator("number")
++final class GalleryNumberField extends GalleryField:
++  @SchemaId("3ea7b40d") @Column("number_value") val value = Property(Option.empty[BigDecimal])
++  @SchemaId("f47e0b92") @Localized val unit                = Property(Option.empty[String])
+--- a/features/gallery/domain/src/main/scala/com/anjunar/stack/gallery/GallerySearch.scala
++++ b/pilot/gallery/src/main/scala/com/anjunar/scalaee/orm/pilot/gallery/GallerySearch.scala
+@@ -1,68 +1,22 @@
+-package com.anjunar.stack.gallery
+-
+-import com.anjunar.stack.platform.hibernate.search.AbstractSearch
+-import jakarta.ws.rs.QueryParam
+-import com.anjunar.stack.platform.hibernate.search.annotations.RestSort
+-import java.util
+-import com.anjunar.stack.platform.hibernate.search.annotations.RestPredicate
+-import com.anjunar.stack.platform.hibernate.search.SortProvider
+-import com.anjunar.stack.platform.hibernate.search.Context
+-import jakarta.persistence.criteria.Order
+-import com.anjunar.stack.platform.hibernate.search.DefaultSortProvider
+-import com.anjunar.stack.platform.hibernate.search.PredicateProvider
+-import jakarta.enterprise.context.ApplicationScoped
+-import jakarta.json.bind.annotation.JsonbProperty
+-import java.lang.{Boolean as JavaBoolean}
+-
+-class GallerySearch extends AbstractSearch {
+-  @QueryParam("sort")
+-  @JsonbProperty
+-  @RestSort(classOf[GallerySearch.DefaultSort])
+-  override val sort: util.List[String] = new util.ArrayList[String]()
+-
+-  // Assigned by the endpoint; clients cannot opt into unpublished entities.
+-  @JsonbProperty
+-  @RestPredicate(classOf[GallerySearch.PublishedPredicate])
+-  var published: JavaBoolean = null
+-
+-  @QueryParam("collection")
+-  @JsonbProperty
+-  @RestPredicate(classOf[GallerySearch.FilterPredicate])
+-  var collection: String = null
+-}
+-
+-object GallerySearch {
+-  @ApplicationScoped
+-  class DefaultSort extends SortProvider[AbstractSearch, GalleryImage] {
+-    override def sort(context: Context[AbstractSearch, GalleryImage]): util.List[Order] = {
+-      val requested = context.value.sort
+-      val values =
+-        if (requested.isEmpty)
+-          util.List.of("position", "id")
+-        else
+-          requested
+-      new DefaultSortProvider[GalleryImage]().sort(context.copy(value = values))
+-    }
+-  }
+-
+-  @ApplicationScoped
+-  class PublishedPredicate extends PredicateProvider[JavaBoolean, GalleryImage] {
+-    override def build(context: Context[JavaBoolean, GalleryImage]): Unit = {
+-      val parameter = context.builder.parameter(classOf[JavaBoolean], context.name)
+-      context.parameters.put(context.name, context.value)
+-      context.predicates.add(context.builder.equal(context.root.get(GalleryImage.schema.published), parameter))
+-    }
+-  }
+-
+-  @ApplicationScoped
+-  class FilterPredicate extends PredicateProvider[String, GalleryImage] {
+-    override def build(context: Context[String, GalleryImage]): Unit = Option(context.value)
+-      .map(_.trim)
+-      .filter(_.nonEmpty)
+-      .foreach { value =>
+-        val parameter = context.builder.parameter(classOf[String], context.name)
+-        context.parameters.put(context.name, value)
+-        context.predicates.add(context.builder.equal(context.root.get(GalleryImage.schema.collection), parameter))
+-      }
+-  }
+-}
++package com.anjunar.scalaee.orm.pilot.gallery
++
++import com.anjunar.scalaee.orm.*
++
++/** The list's search (the application's `GallerySearch` with its sort and predicate providers): the default order is
++  * position, then id; `published` is set by the endpoint, never by the client; `collection` filters when given.
++  */
++final case class GallerySearch(collection: Option[String] = None, published: Option[Boolean] = None,
++                               sort: Seq[String] = Nil):
++  def query(using s: Session): Query[GalleryImage] =
++    var q = s.query[GalleryImage]
++    collection.map(_.trim).filter(_.nonEmpty).foreach(c => q = q.where(_.collection === c))
++    published.foreach(p => q = q.where(_.published === p))
++    val keys = if sort.isEmpty then Seq("position", "id") else sort
++    keys.foldLeft(q) { (q, k) =>
++      k match
++        case "position"   => q.orderBy(_.position.asc)
++        case "id"         => q.orderBy(_.id.asc)
++        case "collection" => q.orderBy(_.collection.asc)
++        case "title"      => q.orderBy(_.title.asc)
++        case other        => throw new IllegalArgumentException(s"no sort $other")
++    }
+--- a/features/gallery/domain/src/main/scala/com/anjunar/stack/gallery/GalleryMediaReferences.scala
++++ b/pilot/gallery/src/main/scala/com/anjunar/scalaee/orm/pilot/gallery/GalleryMediaReferences.scala
+@@ -1,16 +1,7 @@
+-package com.anjunar.stack.gallery
+-
+-import com.anjunar.stack.media.{Media, MediaAccess, MediaAccessPolicy, MediaReferences}
+-import com.anjunar.stack.platform.tenant.CurrentTenant
+-import com.anjunar.stack.user.security.CurrentIdentity
+-import jakarta.enterprise.context.{ApplicationScoped, RequestScoped}
+-import java.util
+-import java.lang.{Long as JavaLong}
+-import jakarta.persistence.EntityManager
+-import scala.jdk.CollectionConverters.*
+-
+-@ApplicationScoped
+-class GalleryMediaReferences extends MediaReferences {
+-  override def references(media: Media, entityManager: EntityManager): Boolean =
+-    GalleryImage.referencesMedia(media)(using entityManager)
+-}
++package com.anjunar.scalaee.orm.pilot.gallery
++
++import com.anjunar.scalaee.orm.Session
++
++/** The media feature asks every feature whether a medium is still used before its orphan cleanup deletes it. */
++final class GalleryMediaReferences:
++  def references(media: Media)(using Session): Boolean = GalleryImage.referencesMedia(media)

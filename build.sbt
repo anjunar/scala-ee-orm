@@ -270,6 +270,23 @@ lazy val pocTests = projectMatrix
   )
   .jvmPlatform(scalaVersions = Seq(scalaV))
 
+// The pilot of phase 5 (pilot/README.md): the gallery of anjunar-stack on the ORM, a copy; the application is untouched
+// (the owner's decision 1, 14.2). Its suite runs against the laboratory (database orm_pilot). Not aggregated, not published.
+lazy val pilotGallery = projectMatrix
+  .in(file("pilot/gallery"))
+  .withId("pilotGallery")
+  .dependsOn(jdbc, schema)
+  .enablePlugins(ScalaEeReflectionPlugin)
+  .settings(
+    name                     := "scala-ee-orm-pilot-gallery",
+    publish / skip           := true,
+    reflectionScope          := ReflectionScope.Annotated,
+    libraryDependencies      += "org.scalameta" %% "munit" % munitV % Test,
+    Test / fork              := true,
+    Test / parallelExecution := false
+  )
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+
 // G3 (15): the ORM against Hibernate 7.4 and hand-written JDBC on the same tables (docs/phase2/report.md, G3). Not part of
 // the aggregate, not published; Hibernate comes from the local Coursier cache (the owner's decision 7, 14.2).
 lazy val g3Bench = projectMatrix

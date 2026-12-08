@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.13 · 8 December 2026**
+**Draft 0.14 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -21,7 +21,7 @@ of any fixed depth with owned lists, sets and to-one entities, value arrays, `js
 `retrying`, read-only sessions, validation before SQL, and `plan_cache_mode = force_generic_plan` for the ORM's
 connections (5.5 point 3). Draft 0.9 records phase 2 on the JVM (`docs/phase2/report.md`, E-O21, E-O22): the query language of 7 with
 joins, projections, keyset paging, `sql"…"` and bulk statements, G4 met for queries, and the owner's twelve decisions
-of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. Draft 0.12 records G3 on loopback (`docs/g3/report.md`, E-O23, E-O27). Draft 0.13 records phase 4 (`docs/phase4/report.md`, E-O28, E-O29): the same `Session` on Node.js linked to WebAssembly and in a native image (G2 for the runtimes), the changes `save` returns, save observers, and the validation, CDI, JSON mapper and servlet modules. The database experiments belong to draft 0.2. The new evidence comes from
+of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. Draft 0.12 records G3 on loopback (`docs/g3/report.md`, E-O23, E-O27). Draft 0.13 records phase 4 (`docs/phase4/report.md`, E-O28, E-O29): the same `Session` on Node.js linked to WebAssembly and in a native image (G2 for the runtimes), the changes `save` returns, save observers, and the validation, CDI, JSON mapper and servlet modules. Draft 0.14 records phase 5 (`docs/phase5/report.md`, E-O30): tenants (8.1), localized text (8.2), single-table inheritance (3.5) and the pilot, the application's gallery ported under `pilot/`. The database experiments belong to draft 0.2. The new evidence comes from
 the sibling projects (E-O11 to E-O13), and the integrated ORM still needs the tests in section 15.
 [Draft 0.1](Scala-EE-ORM-Architecture.md) is preserved for comparison in Appendix A.
 
@@ -319,6 +319,15 @@ explicit, like `Ref` **[P]**.
 subclass's table. These are the two forms the existing application uses (6 hierarchies, 28 entities under mapped
 superclasses, E-O8). The discriminator values come from Scala 3 `sealed` hierarchies where the hierarchy is sealed,
 so the build-time check knows it is complete. Joined and table-per-class inheritance are not planned.
+
+**[V]** (E-O30, `docs/phase5/report.md` 3) Built as `@Discriminator`: on an abstract class it makes the base of a
+hierarchy (`column`, by default `type`), on a concrete subclass it gives the value (by default the simple name); an
+abstract class without it stays a mapped superclass. The variants come from Reflection's registry, which is complete at
+run time and in `ormValidate`, so a `sealed` hierarchy is not required. The base's table holds every variant's columns,
+nullable where only some variants have them; the discriminator column is `text not null` with a check over the values.
+A row is hydrated as the class it names, one instance per row whichever type asked; a variant's query, `find` and `Ref`
+see its own rows only. A hierarchy can be a root or owned. In 1.0 owned collections and `@Generated` members are
+declared on the base; an owned collection of a variant type is refused.
 
 ### 3.6 Names and annotations
 
@@ -828,6 +837,14 @@ A typed SQL escape must declare its sources to receive those predicates. The sch
 foreign key between tenant-scoped tables composite, `(tenant, id)`, so a reference across tenants cannot be stored
 even by hand-written SQL. Row-level security on top is possible and not in 1.0 (Q-O10).
 
+**[V]** (E-O30, `docs/phase5/report.md` 1) Built as `@TenantScoped` on a root class or a class it extends; the session's
+tenant is `SessionScope(tenant = …)` (`db.sessionIn(scope)`). Every table of the aggregate has `tenant text not null` and
+a unique key `(tenant, id)`; ownership and references between tenant tables are composite foreign keys. The statement
+texts stay fixed: the tenant is a token the session binds as one more parameter, on every insert, load, guard, delete,
+lock, query source, join and `exists` source. A tenant-scoped statement in a session without a tenant fails before SQL;
+a root saved under another tenant is stale. Open (P5-F3): `Session.rows(sql"…")` cannot declare its sources yet and gets
+no tenant condition; its caller writes it.
+
 ### 8.2 Locale and translations
 
 **[P]** `@Localized val title = Property("")` is a `jsonb` column with one key per locale. A load reads the session's
@@ -836,6 +853,12 @@ locale with a fallback (`coalesce(title ->> $l, title ->> $default)`); a save wr
 expression index per locale serves search. An administrative view of all translations is `MapProperty[Locale,
 String]` over the same column. The existing table per entity stays possible as a mapping, at the price of one more
 part in each statement (Q-O8).
+
+**[V]** (E-O30, `docs/phase5/report.md` 2) Built as described for `String` and `Option[String]` members; the database
+names its locales in order (`Database(locales = Seq("de", "en"))`), the session its own (`SessionScope(locale = …)`, by
+default the first). A read falls back through the database's locales in order; `None` removes the session's key; a bulk
+`update` merges the same way. Open (P5-F4), after 1.0: the expression index per locale and the `MapProperty[Locale,
+String]` view.
 
 ### 8.3 Validation
 
@@ -1187,7 +1210,9 @@ JVM is done (`docs/phase1/report.md`, E-O19, E-O20); phase 2 too (`docs/phase2/r
 G4 is met for queries on the JVM except the application's own query shapes, which come with the pilot (P2-F8). XR-O2
 is used since draft 0.10 (E-O24). Phase 3 is done on the JVM (`docs/phase3/report.md`, E-O25, E-O26). G3 is met on the JVM over
 loopback (`docs/g3/report.md`). Phase 4 is done (`docs/phase4/report.md`, E-O28, E-O29): G2 met for the runtimes, the
-integrations built and tested on the JVM. Next: phase 5.
+integrations built and tested on the JVM. Phase 5 is done (`docs/phase5/report.md`, E-O30): tenants, localized text,
+single-table inheritance, and the pilot (`pilot/gallery`, the application's gallery with its queries, tenants, locales and
+field hierarchy), which also gives G4 the application's own query shapes of one context (P2-F8). The phases of 1.0 are done.
 
 ### Implementation phases
 
@@ -1238,6 +1263,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O27 | exp | G3 after G3-F1 (flat load steps) and G3-F2 (no UUID draw in hydration), three runs, pinned under LOADRUN.lock on a machine that was not quiet | `g3/evidence/E-O27-g3-final-pg19.txt` |
 | E-O28 | exp | G2: the conformance program on HotSpot, in a native image and on Node.js linked to WebAssembly with JSPI over node-postgres, against its golden file; two interleaved programs | `phase4/evidence/E-O28-g2-conformance.txt`, `conformance/` |
 | E-O29 | code, test | Phase 4: changes of a save, save observers, the validation, CDI, JSON mapper and servlet modules; 11 tests against 19.0 (59 in all) | `phase4/report.md`, `phase4/evidence/E-O29-phase4-tests.txt` |
+| E-O30 | code, test | Phase 5: tenants, localized text, single-table inheritance (6 tests, 65 in all) and the pilot (3 tests) against 19.0; the conformance program equal to its golden file on HotSpot and WebAssembly | `phase5/report.md`, `phase5/evidence/E-O30-phase5-tests.txt`, `../pilot/` |
 | E-O15 | decision | The owner's answers of 2026-12-08: Q-O7 ("Eine Collection sollte immer 0 sein, bis man drauf zugreift …"), Q-O12 "B", Q-O13 and Q-O14 "ja passt" (as recommended), passed on by the coordinator | This document, 4.2 and 14 |
 | E-O13 | doc, report | Servlet Q-S1, contracts A–C, request setup, XR-S3 and XR-S7. S0 experiment 1 exercised the shared core on four targets. It included no ORM driver | [Decisions](../../scala-ee-servlet/docs/evidence/E-S3-owner-decisions.md), [Servlet 7.3 and 12.5–12.6](../../scala-ee-servlet/docs/ARCHITECTURE.md), [S0 results](../../scala-ee-servlet/docs/s0/evidence/exp1/summary.txt) |
 
@@ -1266,6 +1292,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 
 | Draft | Date | What changed |
 |---|---|---|
+| 0.14 | 2026-12-08 | Phase 5 (E-O30, `docs/phase5/report.md`): header; 3.5, 8.1, 8.2 verified with what is built; the state in 15; E-O30 |
 | 0.13 | 2026-12-08 | Phase 4 (E-O28, E-O29, `docs/phase4/report.md`): header; 4.3 and 4.3.1 verified with what is built; 8.3 and 8.4 verified; 10.1.3; 10.2; G2 and the state in 15 |
 | 0.12 | 2026-12-08 | G3 on loopback (E-O23, E-O27, `docs/g3/report.md`): header; A-O7 verified for the client; G3 and the state in 15 |
 | 0.11 | 2026-12-08 | Phase 3 on the JVM (E-O25, E-O26, `docs/phase3/report.md`): header; 9 and 10.4 verified; the state in 15 |

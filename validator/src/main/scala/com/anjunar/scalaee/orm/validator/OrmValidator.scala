@@ -42,7 +42,7 @@ object OrmValidator:
       try
         val m = mapping.of(d)
         checkTree(mapping, m, out)
-        try new Statements(m).loadRoots
+        try new Statements(m.base).loadRoots
         catch case NonFatal(e) => out += Diagnostic("ORM006", d.name, e.getMessage)
         good += d
       catch

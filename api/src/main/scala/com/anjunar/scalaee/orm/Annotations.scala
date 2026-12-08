@@ -33,3 +33,20 @@ import com.anjunar.scalaee.reflection.annotation.reflect
 
 /** An index on the member's column (9), beside those the schema module derives for foreign keys. */
 @reflect final class Index() extends StaticAnnotation
+
+/** A root whose aggregate belongs to a tenant (8.1): on the root class or a class it extends. Every table of the
+  * aggregate gets a `tenant` column; the session's tenant is written on insert and constrains every load, save, delete
+  * and query; references and ownership between tenant-scoped tables are composite foreign keys `(tenant, id)`.
+  */
+@reflect final class TenantScoped() extends StaticAnnotation
+
+/** A text member whose column holds one value per locale (8.2): `jsonb`, `{"de": …, "en": …}`. A load reads the
+  * session's locale, falling back through the database's locales; a save writes the session's locale's key only.
+  */
+@reflect final class Localized() extends StaticAnnotation
+
+/** Single-table inheritance (3.5). On an abstract class: the base of a hierarchy whose concrete subclasses share its
+  * table, told apart by the column `column`. On a concrete subclass: its value in that column, `value` (by default the
+  * class's simple name). An abstract class without it is a mapped superclass: its members land in each subclass's table.
+  */
+@reflect final class Discriminator(val value: String = "", val column: String = "type") extends StaticAnnotation

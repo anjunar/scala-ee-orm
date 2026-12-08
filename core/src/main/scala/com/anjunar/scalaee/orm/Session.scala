@@ -15,22 +15,38 @@ import com.anjunar.scalaee.reflection.{ClassDescriptor, Reflection, TypeToken}
   * validation that runs before every save (8.3) and the observers that hear of every save (8.4).
   */
 final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1, val validator: Validator = Validator.none,
-                     val observers: Seq[SaveObserver] = Nil):
+                     val observers: Seq[SaveObserver] = Nil, val locales: Seq[String] = Nil):
   val mapping: Mapping = new Mapping(new PropertyResolver)
   private val texts    = mutable.HashMap.empty[String, Statements]
 
+  /** The statements of a root's aggregate; a variant of a hierarchy uses its base's (3.5). */
   def statements(root: EntityMapping): Statements = synchronized:
-    texts.getOrElseUpdate(root.descriptor.id.value, new Statements(root))
+    val b = root.base
+    texts.getOrElseUpdate(b.descriptor.id.value, new Statements(b, locales))
 
   private val compilers = mutable.HashMap.empty[String, QueryCompiler]
 
   def compiler(root: EntityMapping): QueryCompiler = synchronized:
-    compilers.getOrElseUpdate(root.descriptor.id.value, new QueryCompiler(root))
+    compilers.getOrElseUpdate(root.descriptor.id.value, new QueryCompiler(root, locales))
+
+  private val bound = mutable.HashMap.empty[(String, Int), (String, Boolean, Boolean)]
+
+  /** A statement's text with the tenant and locale tokens as parameters after `params` (8.1, 8.2), once per text. */
+  private[orm] def bind(sql: String, params: Int): (String, Boolean, Boolean) = synchronized:
+    bound.getOrElseUpdate((sql, params), Statements.bind(sql, params))
 
   def mappingOf(d: ClassDescriptor[?]): EntityMapping = synchronized(mapping.of(d))
 
-  /** A session (4.1). `readOnly`: what it loads carries no snapshot to diff against, and `save` refuses it (4.2). */
-  def openSession(readOnly: Boolean = false): Session = new Session(this, readOnly)
+  /** A session (4.1). `readOnly`: what it loads carries no snapshot to diff against, and `save` refuses it (4.2).
+    * `scope`: the tenant (8.1) and the locale (8.2) the session works in.
+    */
+  def openSession(readOnly: Boolean = false, scope: SessionScope = SessionScope()): Session = new Session(this, readOnly, scope)
+
+  /** A session of a tenant and a locale for `body`, closed after it (4.1, 8.1, 8.2). */
+  def sessionIn[A](scope: SessionScope)(body: Session ?=> A): A =
+    val s = openSession(scope = scope)
+    try body(using s)
+    finally s.close()
 
   /** A session for `body`, closed after it (4.1). Closing writes nothing. */
   def session[A](body: Session ?=> A): A =
@@ -58,9 +74,15 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
         catch case f: SqlFailure => throw new DatabaseError(f.sqlState, s"${f.getMessage} in: $d", f)
     finally c.release(false)
 
+/** The tenant and the locale of a session (8.1, 8.2). A tenant-scoped aggregate needs the tenant; a localized column
+  * is read and written in the locale, without one in the database's first locale.
+  */
+final case class SessionScope(tenant: Option[String] = None, locale: Option[String] = None)
+
 /** The ORM's snapshot of an entity, root or owned (3.3): its columns as last read or written, and the state of each
   * owned collection. `readOnly`: loaded by a read-only session; no columns kept, and `save` refuses the aggregate.
   */
+
 private[orm] final class EntitySnapshot(
     val columns: Map[String, Json],
     val collections: mutable.LinkedHashMap[String, CollectionState],
@@ -78,12 +100,13 @@ private[orm] final class CollectionState(val mapping: CollectionMapping, val ses
   var loaded: Boolean                   = false
   var elements: Vector[ElementSnapshot] = Vector.empty
 
-private[orm] final class ElementSnapshot(val id: UUID, val position: Int, val columns: Map[String, Json])
+/** `mapping`: the element's class, a variant where its collection holds a hierarchy (3.5). */
+private[orm] final class ElementSnapshot(val id: UUID, val position: Int, val columns: Map[String, Json], val mapping: EntityMapping)
 
 /** A request's or a job step's unit of work (4.1): an identity map, at most one transaction, no connection between
   * operations. One direct-style API on every platform (Q-O5).
   */
-final class Session private[orm] (val db: Database, val readOnly: Boolean = false):
+final class Session private[orm] (val db: Database, val readOnly: Boolean = false, val scope: SessionScope = SessionScope()):
   /** How many owners or references one load step serves where no `@BatchSize` says (Q-O14). */
   var defaultBatchSize: Int = db.defaultBatchSize
 
@@ -106,14 +129,30 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   // ---- running statements ------------------------------------------------------------------------------------------
 
+  /** The text and the parameters to send: the tenant and the locale bound where the text uses them (8.1, 8.2). */
+  private def prepared(sql: String, params: Seq[String | Null]): (String, Seq[String | Null]) =
+    val (text, t, l) = db.bind(sql, params.size)
+    if !t && !l then (sql, params)
+    else
+      val tenant =
+        if t then Seq(scope.tenant.getOrElse(throw new IllegalStateException(
+          "a statement of a tenant-scoped aggregate needs a session with a tenant (8.1): db.session(SessionScope(tenant = …))")))
+        else Nil
+      val locale =
+        if l then Seq(scope.locale.orElse(db.locales.headOption).getOrElse(throw new IllegalStateException(
+          "a localized column needs the session's locale or the database's locales (8.2)")))
+        else Nil
+      (text, params ++ tenant ++ locale)
+
   private def run(sql: String, params: Seq[String], onError: SqlFailure => Throwable = defaultError): Vector[String | Null] =
     statementCount += 1
     log += sql.linesIterator.next()
+    val (text, ps) = prepared(sql, params)
     val t0      = System.nanoTime()
     val c       = pinned
     val leased  = if c == null then db.source.lease() else c
     var broken  = false
-    try leased.query(sql, params)
+    try leased.query(text, ps.asInstanceOf[Seq[String]])
     catch
       case f: SqlFailure =>
         if c != null then rollbackOnly = true
@@ -138,6 +177,20 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     db.mappingOf(Reflection.ofInstance(entity.asInstanceOf[AnyRef]).getOrElse(
       throw new MappingException(s"${entity.getClass.getName} is not described by Reflection")))
 
+  /** The class of `x` where `m` is a hierarchy's base (3.5), else `m`. */
+  private def actual(m: EntityMapping, x: Any): EntityMapping = if m.isHierarchyBase then mappingOf(x) else m
+
+  /** A variant's discriminator, for the JSON of a written row (3.5). */
+  private def discriminated(m: EntityMapping): Seq[(String, Json)] =
+    m.discriminatorColumn.map(d => d -> Json.Str(m.discriminatorValue.get)).toSeq
+
+  /** The class a row of `rowM`'s table holds: by the discriminator after the columns in a hierarchy (3.5). */
+  private def classOf(rowM: EntityMapping, values: Vector[Json]): EntityMapping =
+    if !rowM.isHierarchyBase then rowM
+    else values(rowM.columns.size) match
+      case Json.Str(v) => rowM.variantFor(v)
+      case other       => throw new IllegalStateException(s"${rowM.descriptor.name}: a row without a discriminator ($other)")
+
   private def snapshotOf(e: Entity): EntitySnapshot | Null = e.ormSnapshot.asInstanceOf[EntitySnapshot | Null]
 
   private def checkOpen(what: => String): Unit =
@@ -156,7 +209,10 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     if readOnly then Map.empty else m.columns.map(c => c.column -> c.read(e)).toMap
 
   private def elementSnapshots(e: EntityMapping, xs: Vector[Any]): Vector[ElementSnapshot] =
-    xs.zipWithIndex.map((x, i) => new ElementSnapshot(e.idOf(x), i, if readOnly then Map.empty else e.written.map(col => col.column -> col.read(x)).toMap))
+    xs.zipWithIndex.map { (x, i) =>
+      val a = actual(e, x)
+      new ElementSnapshot(e.idOf(x), i, if readOnly then Map.empty else a.written.map(col => col.column -> col.read(x)).toMap, a)
+    }
 
   private def version(root: Root): Long =
     val snap = snapshotOf(root)
@@ -172,7 +228,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     checkOpen(s"find ${t.tpe.show}")
     val m = db.mappingOf(Reflection.of[T])
     identity.get((m.table, id)) match
-      case Some(r) => Some(r.asInstanceOf[T])
+      case Some(r) => Some(r).filter(m.accepts).map(_.asInstanceOf[T])
       case None    => loadRoots(m, Seq(id)).headOption.map(_.asInstanceOf[T])
 
   /** The root, or `NotFound`. `lock`: a locking load, inside a transaction (4.5): the lock, then the load. */
@@ -192,19 +248,22 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     if !m.isRoot then throw new IllegalArgumentException(s"${root.name} is not a root class (3.1)")
     val (held, other) = ids.distinct.partition(id => identity.contains((m.table, id)))
     val loaded        = if other.isEmpty then Vector.empty else loadRoots(m, other)
-    (held.map(id => id -> identity((m.table, id)).asInstanceOf[Root]) ++ loaded.map(r => r.id.get -> r)).toMap
+    (held.map(id => id -> identity((m.table, id))).filter(x => m.accepts(x._2)) ++ loaded.map(r => r.id.get -> r)).toMap
 
   private def loadRoots(m: EntityMapping, ids: Seq[UUID]): Vector[Root] =
     val rows = run(db.statements(m).loadRoots, Seq(uuidArray(ids)))
-    rows.map(r => hydrateRoot(m, Json.parse(r.nn).asInstanceOf[Json.Arr].elements))
+    rows.map(r => hydrateRoot(m, Json.parse(r.nn).asInstanceOf[Json.Arr].elements)).filter(m.accepts)
 
+  /** A root from a row of `m`'s table; in a hierarchy the class the row names (3.5), whatever `m` is. */
   private def hydrateRoot(m: EntityMapping, values: Vector[Json]): Root =
-    val id = m.id.codec.decode(values(0), binder).asInstanceOf[UUID]
+    val rowM = m.base
+    val id   = rowM.id.codec.decode(values(0), binder).asInstanceOf[UUID]
     identity.get((m.table, id)) match
       case Some(r) => r // identity (4.1 rule 1): the instance this session holds, with its local edits
       case None =>
-        val e = m.newInstance().asInstanceOf[Root]
-        fill(m, e, values, e)
+        val am = classOf(rowM, values)
+        val e  = am.newInstance().asInstanceOf[Root]
+        fill(rowM, am, e, values, e)
         identity((m.table, id)) = e
         pending.get(m.table).foreach(_ -= id)
         e
@@ -212,11 +271,12 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   /** Writes a row into `e`: its columns, its owned to-one entities (read with it); its other collections not loaded,
     * each with the session's loader (Property 7.9). On a refresh a loaded collection is cleared first.
     */
-  private def fill(m: EntityMapping, e: Entity, values: Vector[Json], root: Root): Unit =
-    for (c, i) <- m.columns.zipWithIndex do c.write(e, c.codec.decode(values(i), binder))
+  private def fill(rowM: EntityMapping, am: EntityMapping, e: Entity, values: Vector[Json], root: Root): Unit =
+    val at = am.rowPositions // a variant's columns are some of its base's row (3.5)
+    for (c, i) <- am.columns.zipWithIndex do c.write(e, c.codec.decode(values(at(i)), binder))
     val states = mutable.LinkedHashMap.empty[String, CollectionState]
-    var k      = m.columns.size
-    for c <- m.collections do
+    var k      = rowM.columns.size + rowM.discriminatorColumn.size
+    for c <- rowM.collections do
       val st = new CollectionState(c, this, root)
       if c.eager then
         val xs = values(k) match
@@ -228,12 +288,13 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         st.elements = elementSnapshots(c.element, xs)
       else c.unload(e, () => loadCollection(e, st))
       states(c.name) = st
-    e.ormSnapshot = new EntitySnapshot(columnsOf(m, e), states, readOnly)
-    byMapping.getOrElseUpdate(m.table, mutable.ArrayBuffer.empty) += e
+    e.ormSnapshot = new EntitySnapshot(columnsOf(am, e), states, readOnly)
+    byMapping.getOrElseUpdate(rowM.table, mutable.ArrayBuffer.empty) += e
 
   private def hydrateElement(m: EntityMapping, values: Vector[Json], root: Root): Entity =
-    val x = m.newInstance().asInstanceOf[Entity]
-    fill(m, x, values, root)
+    val am = classOf(m, values)
+    val x  = am.newInstance().asInstanceOf[Entity]
+    fill(m, am, x, values, root)
     x
 
   /** The loader of an owned collection (Property 7.9): loads `owner`'s collection and the same collection of up to
@@ -296,7 +357,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         val n     = math.max(1, target.batchSize.getOrElse(defaultBatchSize))
         val more  = pending.getOrElse(target.table, mutable.LinkedHashSet.empty).iterator.filter(_ != id).take(n - 1).toVector
         loadRoots(target, id +: more)
-        identity.getOrElse((target.table, id), throw new NotFound(target.descriptor.name, id))
+        identity.get((target.table, id)).filter(target.accepts).getOrElse(throw new NotFound(target.descriptor.name, id))
 
   /** Reads `root` again and overwrites its columns, its owned to-one entities and its snapshot; its collections become
     * unloaded (4.1 rule 1: only `refresh` overwrites state). `NotFound` if it was deleted. One statement.
@@ -309,7 +370,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     if rows.isEmpty then throw new NotFound(m.descriptor.name, root.id.get)
     // one batch: a listener of a cleared collection hears of it after the collection was unloaded again (the caveat
     // of Q-O13: a listener that reads it then is in a delivery, and that load is refused with LoadInBatch)
-    Property.batch(fill(m, root, Json.parse(rows.head.nn).asInstanceOf[Json.Arr].elements, root))
+    Property.batch(fill(m.base, m, root, Json.parse(rows.head.nn).asInstanceOf[Json.Arr].elements, root))
     if !identity.contains((m.table, root.id.get)) then identity((m.table, root.id.get)) = root
     root
 
@@ -443,11 +504,11 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
             "an owned entity has one owner, a move is a delete and an insert with a new id (3.1 rule 2)")
 
   private def elementJson(c: CollectionMapping, owner: UUID, x: Any, position: Int, mask: Option[Iterable[String]]): Json =
-    val e = c.element
+    val e = actual(c.element, x)
     obj(Seq(e.id.column -> e.id.read(x), "__owner" -> Json.Str(owner.toString)) ++
       (if c.ordered then Seq("position" -> Json.Num(position)) else Nil) ++
       mask.map(m => "m" -> obj(m.map(_ -> Json.True))).toSeq ++
-      e.written.map(col => col.column -> col.read(x)))
+      discriminated(e) ++ e.written.map(col => col.column -> col.read(x)))
 
   private def loadedState(c: CollectionMapping, root: Root, xs: Vector[Any]): CollectionState =
     val st = new CollectionState(c, this, root)
@@ -470,7 +531,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       val k  = diff.index(c)
       val xs = c.elements(x)
       for (y, i) <- xs.zipWithIndex do
-        val e   = c.element
+        val e   = actual(c.element, y)
         val yid = e.idOf(y)
         if !diff.insIds(k).add(yid) then
           throw new IllegalArgumentException(s"${c.path}: $yid is held twice; an owned entity has one owner (3.1 rule 2)")
@@ -502,34 +563,35 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         for old <- st.elements if !nowIds.contains(old.id) do
           diff.del(k) += obj(Seq(e.id.column -> Json.Str(old.id.toString), "__owner" -> Json.Str(id.toString)))
           diff.delIds(k) += old.id
-          diff.record(ChangeKind.Deleted, e, old.id, c.path, root, None,
-            e.written.map(col => PropertyChange(col.name, old.columns.getOrElse(col.column, Json.Null), Json.Null)))
+          diff.record(ChangeKind.Deleted, old.mapping, old.id, c.path, root, None,
+            old.mapping.written.filter(col => old.columns.contains(col.column)).map(col => PropertyChange(col.name, old.columns(col.column), Json.Null)))
         for (y, i) <- current.zipWithIndex do
           val ye  = y.asInstanceOf[Entity]
           val yid = e.idOf(y)
+          val ea  = actual(e, y)
           before.get(yid) match
             case None =>
               if !diff.insIds(k).add(yid) then
                 throw new IllegalArgumentException(s"${c.path}: $yid is held twice; an owned entity has one owner (3.1 rule 2)")
               checkNew(c, ye, yid)
               diff.ins(k) += elementJson(c, id, y, i, None)
-              diff.record(ChangeKind.Inserted, e, yid, c.path, root, Some(ye), inserted(e, y))
-              val sub = insertBelow(e, ye, root, diff)
-              diff.after += ((ye, snapshotOf(ye), new EntitySnapshot(columnsOf(e, ye), sub)))
+              diff.record(ChangeKind.Inserted, ea, yid, c.path, root, Some(ye), inserted(ea, y))
+              val sub = insertBelow(ea, ye, root, diff)
+              diff.after += ((ye, snapshotOf(ye), new EntitySnapshot(columnsOf(ea, ye), sub)))
             case Some(old) =>
-              val changedCols = e.written.filter(col => col.read(y) != old.columns(col.column))
+              val changedCols = ea.written.filter(col => !old.columns.get(col.column).contains(col.read(y)))
               val cols = changedCols.map(_.column)
               val moved = c.ordered && old.position != i
               val mask = if moved then cols :+ "position" else cols
               if mask.nonEmpty then
                 diff.upd(k) += elementJson(c, id, y, i, Some(mask))
-                diff.record(ChangeKind.Updated, e, yid, c.path, root, Some(ye),
-                  changedCols.map(col => PropertyChange(col.name, old.columns(col.column), col.read(y))) ++
+                diff.record(ChangeKind.Updated, ea, yid, c.path, root, Some(ye),
+                  changedCols.map(col => PropertyChange(col.name, old.columns.getOrElse(col.column, Json.Null), col.read(y))) ++
                     (if moved then Vector(PropertyChange("position", Json.Num(old.position), Json.Num(i))) else Vector.empty))
               val ys = snapshotOf(ye)
               if ys == null then throw new IllegalStateException(s"${c.path}: $yid was loaded but has no snapshot")
-              val sub = diffBelow(e, ye, ys, root, diff)
-              diff.after += ((ye, ys, new EntitySnapshot(columnsOf(e, ye), sub)))
+              val sub = diffBelow(ea, ye, ys, root, diff)
+              diff.after += ((ye, ys, new EntitySnapshot(columnsOf(ea, ye), sub)))
         states(c.name) = loadedState(c, root, current)
     states
 
@@ -540,19 +602,21 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   private def inserted(m: EntityMapping, x: Any): Vector[PropertyChange] =
     m.written.map(c => PropertyChange(c.name, Json.Null, c.read(x)))
 
-  private def planInsert(m: EntityMapping, root: Root, diff: Diff): Planned =
+  private def planInsert(base: EntityMapping, root: Root, diff: Diff): Planned =
+    val m = actual(base, root)
     if root.version.get != -1L then
       throw new IllegalStateException(s"${m.descriptor.name} ${root.id.get} has a version but no snapshot; 1.0 does not save it (Q-O3)")
     diff.record(ChangeKind.Inserted, m, root.id.get, m.descriptor.name, root, Some(root), inserted(m, root))
     val states = insertBelow(m, root, root, diff)
-    new Planned(root, null, obj(Seq(m.id.column -> m.id.read(root)) ++ m.written.map(c => c.column -> c.read(root))), states)
+    new Planned(root, null, obj(Seq(m.id.column -> m.id.read(root)) ++ discriminated(m) ++ m.written.map(c => c.column -> c.read(root))), states)
 
   /** `None` when nothing changed (4.3 step 3). */
-  private def planUpdate(m: EntityMapping, root: Root, snap: EntitySnapshot, diff: Diff): Option[Planned] =
+  private def planUpdate(base: EntityMapping, root: Root, snap: EntitySnapshot, diff: Diff): Option[Planned] =
+    val m = actual(base, root)
     if snap.readOnly then
       throw new IllegalStateException(s"${m.descriptor.name} ${root.id.get} was loaded read-only (4.2); save refuses it")
     val (rows, after) = (diff.rows, diff.after.size)
-    val changed  = m.written.filter(c => c.read(root) != snap.columns(c.column))
+    val changed  = m.written.filter(c => !snap.columns.get(c.column).contains(c.read(root)))
     val expected = root.version.get
     val first    = diff.changes.size
     val states   = diffBelow(m, root, snap, root, diff)
@@ -562,7 +626,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     else
       if changed.nonEmpty then // the root first, then what it owns
         diff.changes.insert(first, EntityChange(ChangeKind.Updated, m.descriptor.name, root.id.get, m.descriptor.name, root,
-          Some(root), changed.map(c => PropertyChange(c.name, snap.columns(c.column), c.read(root)))))
+          Some(root), changed.map(c => PropertyChange(c.name, snap.columns.getOrElse(c.column, Json.Null), c.read(root)))))
       val rootJson = obj(Seq(m.id.column -> m.id.read(root), "expected" -> Json.Num(expected),
         "m" -> obj(changed.map(_.column -> Json.True))) ++ m.written.map(c => c.column -> c.read(root)))
       Some(new Planned(root, snap, rootJson, states))
@@ -600,8 +664,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     checkOpen("saveAll")
     if roots.isEmpty then (0, Vector.empty)
     else
-      val m = mappingOf(roots.head)
-      for r <- roots if !(mappingOf(r) eq m) do
+      val m = mappingOf(roots.head).base // a hierarchy's variants are saved together (3.5)
+      for r <- roots if !(mappingOf(r).base eq m) do
         throw new IllegalArgumentException(s"saveAll takes roots of one type: ${m.descriptor.name} and ${r.getClass.getName}")
       if roots.map(_.id.get).distinct.size != roots.size then
         throw new IllegalArgumentException("saveAll was given a root twice")
@@ -652,7 +716,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       versions += ((p.root, p.root.version.get))
       p.root.version.set(m.version.get.codec.decode(values(1), binder).asInstanceOf[Long])
       for (c, i) <- m.generated.zipWithIndex do c.write(p.root, c.codec.decode(values(i + 2), binder))
-      changes += ((p.root, p.before, new EntitySnapshot(columnsOf(m, p.root), p.states)))
+      changes += ((p.root, p.before, new EntitySnapshot(columnsOf(mappingOf(p.root), p.root), p.states)))
       if !identity.contains((m.table, p.root.id.get)) then
         identity((m.table, p.root.id.get)) = p.root
         byMapping.getOrElseUpdate(m.table, mutable.ArrayBuffer.empty) += p.root
@@ -682,7 +746,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         else
           val c = db.source.lease() // a connection of its own: a transaction's is aborted by now
           try
-            val found = c.query(db.statements(m).loadRoots, Seq(uuidArray(plans.map(_.root.id.get)))).map { row =>
+            val (text, ps) = prepared(db.statements(m).loadRoots, Seq(uuidArray(plans.map(_.root.id.get))))
+            val found = c.query(text, ps.asInstanceOf[Seq[String]]).map { row =>
                 val v = Json.parse(row.nn).asInstanceOf[Json.Arr].elements
                 m.id.codec.decode(v(0), binder).asInstanceOf[UUID] -> m.version.get.codec.decode(v(1), binder).asInstanceOf[Long]
               }.toMap

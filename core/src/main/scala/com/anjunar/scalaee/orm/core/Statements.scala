@@ -10,8 +10,31 @@ import com.anjunar.scalaee.orm.core.Mapping.quote
   * and a child statement accepts only owners inside the guarded aggregates, so a forged owner or child id changes the
   * counts and the assertion undoes the statement (5.4).
   */
-final class Statements(val root: EntityMapping):
-  require(root.isRoot)
+final class Statements(val root: EntityMapping, locales: Seq[String] = Nil):
+  require(root.isRoot && !root.isVariant)
+  import Statements.{Locale, Tenant}
+
+  private val tenant = root.tenantScoped
+  private val tenantCol = quote(Statements.TenantColumn)
+  private def scoped(alias: String): String = if tenant then s" and $alias.$tenantCol = $Tenant" else ""
+
+  /** A column's value in a row: a localized one in the session's locale, falling back through the database's (8.2). */
+  private def value(alias: String, c: ColumnMapping): String =
+    if c.localized then Statements.localizedRead(s"$alias.${c.quoted}", locales) else s"$alias.${c.quoted}"
+
+  /** A column's new value from a recordset `x`, for an insert. */
+  private def inserted(c: ColumnMapping): String =
+    if c.localized then s"case when x.${c.quoted} is null then null else jsonb_build_object($Locale, x.${c.quoted}) end"
+    else s"x.${c.quoted}"
+
+  /** A column's new value from a recordset `x` over the row `o`, for an update: a localized one changes its locale only. */
+  private def updated(o: String, c: ColumnMapping): String =
+    if c.localized then
+      s"case when x.${c.quoted} is null then coalesce($o.${c.quoted}, '{}'::jsonb) - $Locale else coalesce($o.${c.quoted}, '{}'::jsonb) || jsonb_build_object($Locale, x.${c.quoted}) end"
+    else s"x.${c.quoted}"
+
+  /** The discriminator column of a hierarchy, as a recordset column (3.5). */
+  private def disc(m: EntityMapping): Seq[String] = m.discriminatorColumn.toSeq.map(d => s"${quote(d)} text")
 
   /** Every owned collection of the aggregate, depth first: the order of the write statements' parameters. */
   val tree: Vector[CollectionMapping] = root.tree
@@ -19,7 +42,7 @@ final class Statements(val root: EntityMapping):
 
   /** The JSON row of an entity: its columns, then each owned to-one entity's row or NULL (4.2: read with its owner). */
   private def row(alias: String, m: EntityMapping): String =
-    val cols  = m.columns.map(c => s"$alias.${c.quoted}")
+    val cols  = m.columns.map(c => value(alias, c)) ++ m.discriminatorColumn.map(d => s"$alias.${quote(d)}")
     val eager = m.eager.zipWithIndex.map { (c, k) =>
       val a = s"${alias}_$k"
       val e = c.element
@@ -38,7 +61,7 @@ final class Statements(val root: EntityMapping):
 
   /** The roots with their columns and owned to-one entities, for `$1::uuid[]` (4.2: collections stay unloaded). */
   val loadRoots: String =
-    s"select ${row("r", root)}::text from ${root.quotedTable} r where r.${root.id.quoted} = any($$1::uuid[])"
+    s"select ${row("r", root)}::text from ${root.quotedTable} r where r.${root.id.quoted} = any($$1::uuid[])${scoped("r")}"
 
   /** The owner's table joined up to the root (alias `o0` the owner, the last alias the root). */
   private def chain(owner: EntityMapping): (String, String) =
@@ -62,7 +85,7 @@ final class Statements(val root: EntityMapping):
     c.path -> s"""select json_build_array(o0.${c.owner.id.quoted}, $ra.${root.version.get.quoted},
        |  case when c.${e.id.quoted} is null then null else ${row("c", e)} end)::text
        |from $from left join ${e.quotedTable} c on c.${quote(c.ownerColumn)} = o0.${c.owner.id.quoted}
-       |where o0.${c.owner.id.quoted} = any($$1::uuid[]) order by o0.${c.owner.id.quoted}, $order""".stripMargin
+       |where o0.${c.owner.id.quoted} = any($$1::uuid[])${scoped(ra)} order by o0.${c.owner.id.quoted}, $order""".stripMargin
   }.toMap
 
   /** One load step (4.2): a collection for a chunk of owners (roots or owned entities), with each owner's current root
@@ -102,9 +125,11 @@ final class Statements(val root: EntityMapping):
     val ec   = Seq(e.id) ++ e.written
     val own  = quote(c.ownerColumn)
     val pos  = if c.ordered then Seq("\"position\"") else Nil
-    val into = (ec.map(_.quoted) ++ Seq(own) ++ pos).mkString(", ")
-    val sel  = (ec.map(x => s"x.${x.quoted}") ++ Seq("x.\"__owner\"") ++ pos.map("x." + _)).mkString(", ")
-    val rs   = recordset(pos.map(_ + " int4") :+ "\"__owner\" uuid", ec)
+    val dc   = e.discriminatorColumn.map(quote).toSeq
+    val into = (ec.map(_.quoted) ++ Seq(own) ++ pos ++ dc ++ (if tenant then Seq(tenantCol) else Nil)).mkString(", ")
+    val sel  = (ec.map(inserted) ++ Seq("x.\"__owner\"") ++ pos.map("x." + _) ++ dc.map("x." + _) ++
+      (if tenant then Seq(Tenant) else Nil)).mkString(", ")
+    val rs   = recordset(pos.map(_ + " int4") ++ disc(e) :+ "\"__owner\" uuid", ec)
     s""", i_${index(c)} as (
        |  insert into ${e.quotedTable} ($into)
        |  select $sel
@@ -114,15 +139,19 @@ final class Statements(val root: EntityMapping):
        |)""".stripMargin
 
   /** A new aggregate (5.2): the root and every element at every level, in one statement; foreign keys are checked at
-    * its end. Parameters: the roots, then the new elements of each collection of the tree.
+    * its end. Parameters: the roots, then the new elements of each collection of the tree. A tenant-scoped aggregate's
+    * rows get the session's tenant (8.1); a hierarchy's rows their discriminator (3.5).
     */
   val insert: String =
     val r    = root
-    val cols = Seq(r.id, r.version.get) ++ r.written
+    val dc   = r.discriminatorColumn.map(quote).toSeq
+    val tc   = if tenant then Seq(tenantCol) else Nil
+    val cols = Seq(r.id.quoted, r.version.get.quoted) ++ dc ++ tc ++ r.written.map(_.quoted)
+    val vals = Seq(s"x.${r.id.quoted}", "0") ++ dc.map("x." + _) ++ (if tenant then Seq(Tenant) else Nil) ++ r.written.map(inserted)
     val b    = new StringBuilder
-    b.append(s"with i_root as (\n  insert into ${r.quotedTable} (${cols.map(_.quoted).mkString(", ")})\n")
-    b.append(s"  select x.${r.id.quoted}, 0${r.written.map(c => s", x.${c.quoted}").mkString}\n")
-    b.append(s"  from jsonb_to_recordset($$1::jsonb) as x${recordset(Nil, Seq(r.id) ++ r.written)}\n")
+    b.append(s"with i_root as (\n  insert into ${r.quotedTable} (${cols.mkString(", ")})\n")
+    b.append(s"  select ${vals.mkString(", ")}\n")
+    b.append(s"  from jsonb_to_recordset($$1::jsonb) as x${recordset(disc(r), Seq(r.id) ++ r.written)}\n")
     b.append(s"  returning ${returning(r.quotedTable)}\n)")
     for (c, i) <- tree.zipWithIndex do b.append(insertPart(c, 2 + i, insert = true))
     val counts = tree.indices.map(i => s"(select count(*) from i_$i) = jsonb_array_length($$${2 + i}::jsonb)")
@@ -132,15 +161,16 @@ final class Statements(val root: EntityMapping):
   /** A save of aggregates that exist (5.2 with the masks of 5.3 and the assertion of 5.4). The answer is NULL when the
     * guard found no row (stale). Parameters: the roots, then per collection of the tree the deleted, the updated and
     * the inserted elements; `error_on_null` raises SQLSTATE 22004 and undoes everything when a root of `$1` was not
-    * guarded or a child statement touched another number of rows than the diff named.
+    * guarded or a child statement touched another number of rows than the diff named. The guard is also the tenant's
+    * (8.1): the owned rows are reached through it.
     */
   val update: String =
     val r = root
     val b = new StringBuilder
     b.append(s"with guard as (\n  update ${r.quotedTable} o set ${r.version.get.quoted} = o.${r.version.get.quoted} + 1")
-    for c <- r.written do b.append(s",\n    ${c.quoted} = case when x.m ? '${c.column}' then x.${c.quoted} else o.${c.quoted} end")
+    for c <- r.written do b.append(s",\n    ${c.quoted} = case when x.m ? '${c.column}' then ${updated("o", c)} else o.${c.quoted} end")
     b.append(s"\n  from jsonb_to_recordset($$1::jsonb) as x${recordset(Seq("\"expected\" int8", "m jsonb"), Seq(r.id) ++ r.written)}\n")
-    b.append(s"  where o.${r.id.quoted} = x.${r.id.quoted} and o.${r.version.get.quoted} = x.\"expected\"\n")
+    b.append(s"  where o.${r.id.quoted} = x.${r.id.quoted} and o.${r.version.get.quoted} = x.\"expected\"${scoped("o")}\n")
     b.append(s"  returning ${returning("o")}\n)")
     for (c, i) <- tree.zipWithIndex do
       val e   = c.element
@@ -154,7 +184,7 @@ final class Statements(val root: EntityMapping):
          |)""".stripMargin)
       val pos     = if c.ordered then Seq("\"position\"") else Nil
       val assigns = pos.map(p => s"$p = case when x.m ? 'position' then x.$p else c.$p end") ++
-        e.written.map(col => s"${col.quoted} = case when x.m ? '${col.column}' then x.${col.quoted} else c.${col.quoted} end")
+        e.written.map(col => s"${col.quoted} = case when x.m ? '${col.column}' then ${updated("c", col)} else c.${col.quoted} end")
       if assigns.isEmpty then
         b.append(s", u_$i as (\n  select 1 from jsonb_array_elements($$$pu::jsonb) where false\n)")
       else
@@ -179,9 +209,32 @@ final class Statements(val root: EntityMapping):
 
   /** A delete (4.4): the version guard; the elements at every level go by `ON DELETE CASCADE`. No row: stale or gone. */
   val delete: String =
-    s"delete from ${root.quotedTable} where ${root.id.quoted} = $$1::uuid and ${root.version.get.quoted} = $$2::int8 returning ${root.id.quoted}::text"
+    s"delete from ${root.quotedTable} r where r.${root.id.quoted} = $$1::uuid and r.${root.version.get.quoted} = $$2::int8${scoped("r")} returning r.${root.id.quoted}::text"
 
   /** The lock of a locking load (4.5): on the root row, before the load. */
   val lock: String =
-    s"select ${root.id.quoted}::text from ${root.quotedTable} where ${root.id.quoted} = $$1::uuid for no key update"
+    s"select r.${root.id.quoted}::text from ${root.quotedTable} r where r.${root.id.quoted} = $$1::uuid${scoped("r")} for no key update"
 
+object Statements:
+  /** Stands for the session's tenant in a statement's text (8.1); the session binds it as a parameter after the others. */
+  final val Tenant = "__ORM_TENANT__"
+  /** Stands for the session's locale (8.2), bound after the tenant. */
+  final val Locale = "__ORM_LOCALE__"
+  /** The tenant column of a tenant-scoped table (8.1). */
+  final val TenantColumn = "tenant"
+
+  /** A localized column read in the session's locale, then in each of the database's locales in turn (8.2). */
+  def localizedRead(column: String, locales: Seq[String]): String =
+    (s"$column ->> $Locale" +: locales.map(l => s"$column ->> '${l.replace("'", "''")}'")).mkString("coalesce(", ", ", ")")
+
+  /** The text a session sends: the tokens replaced by parameters after the `params` given ones, cast to text; and
+    * whether the tenant and the locale are used.
+    */
+  def bind(sql: String, params: Int): (String, Boolean, Boolean) =
+    val t = sql.contains(Tenant)
+    val l = sql.contains(Locale)
+    var n = params
+    var s = sql
+    if t then { n += 1; s = s.replace(Tenant, s"$$$n::text") }
+    if l then { n += 1; s = s.replace(Locale, s"$$$n::text") }
+    (s, t, l)

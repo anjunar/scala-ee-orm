@@ -36,7 +36,9 @@ final case class ConstraintDef(
     val body = kind match
       case ConstraintKind.PrimaryKey => s"primary key ($cols)"
       case ConstraintKind.ForeignKey =>
-        s"foreign key ($cols) references ${quote(references.get)} (\"id\")${if cascade then " on delete cascade" else ""}"
+        // two columns: a tenant's foreign key, `(tenant, x)` to `(tenant, id)` (8.1)
+        val target = if columns.size == 2 then "\"tenant\", \"id\"" else "\"id\""
+        s"foreign key ($cols) references ${quote(references.get)} ($target)${if cascade then " on delete cascade" else ""}"
       case ConstraintKind.Unique =>
         s"unique ($cols)${if deferrable then " deferrable initially immediate" else ""}"
       case ConstraintKind.Check =>
@@ -104,7 +106,7 @@ object Schema:
 
   /** The schema of the aggregates of `roots` and of their owned entities. */
   def derive(mapping: Mapping, roots: Seq[ClassDescriptor[?]]): SchemaDef =
-    val ms = roots.map(mapping.of).toVector
+    val ms = roots.map(r => mapping.of(r).base).toVector.distinctBy(_.descriptor.id.value)
     for m <- ms if !m.isRoot do throw new MappingException(s"${m.descriptor.name} is not a Root; the schema is derived from roots")
     val tables = ms.flatMap(m => m +: m.tree.map(_.element)).distinctBy(_.descriptor.id.value)
     val dup    = tables.groupBy(_.table).collect { case (t, xs) if xs.size > 1 => t }
@@ -126,22 +128,34 @@ object Schema:
     val parent   = e.parent
     val idCol    = ColumnDef(e.id.column, "uuid", nullable = false, None, None, s"$cls.id")
     val version  = e.version.map(v => ColumnDef(v.column, "bigint", nullable = false, None, None, s"$cls.version")).toVector
+    val tenant   = e.tenantScoped
+    val tenantCol = if tenant then Vector(ColumnDef(Statements.TenantColumn, "text", nullable = false, None, None, s"$cls (8.1)")) else Vector.empty
+    val disc     = e.discriminatorColumn.toVector.map(d => ColumnDef(d, "text", nullable = false, None, None, s"$cls (3.5)"))
     val owner    = parent.toVector.map(p => ColumnDef(p.ownerColumn, "uuid", nullable = false, None, None, p.path))
     val position = parent.filter(_.ordered).toVector.map(p => ColumnDef("position", "integer", nullable = false, None, None, p.path))
     val data = e.data.map { c =>
       val default = if c.generated && c.codec.sqlType == "timestamptz" then Some("now()") else None
-      ColumnDef(c.column, canonical(c.codec.sqlType), c.codec.nullable, default, annotation[SchemaId](c.property).map(_.id),
-        s"$cls.${c.name}")
+      // a localized text is a jsonb object by locale (8.2); a column only some variants have is nullable (3.5)
+      val sqlType  = if c.localized then "jsonb" else canonical(c.codec.sqlType)
+      val nullable = c.codec.nullable || !e.ownsColumn(c.column)
+      ColumnDef(c.column, sqlType, nullable, default, annotation[SchemaId](c.property).map(_.id), s"$cls.${c.name}")
     }
-    val columns = (idCol +: version) ++ owner ++ position ++ data
+    val columns = (idCol +: version) ++ tenantCol ++ disc ++ owner ++ position ++ data
     for (n, k) <- columns.groupBy(_.name).view.mapValues(_.size) if k > 1 do
       throw new MappingException(s"$cls: two members map to the column $n of $t")
     for (id, k) <- columns.flatMap(_.id).groupBy(identity).view.mapValues(_.size) if k > 1 do
       throw new MappingException(s"$cls: @SchemaId(\"$id\") is on two members (9)")
 
     val pk = ConstraintDef(name(t, "pkey"), ConstraintKind.PrimaryKey, Vector("id"), source = s"$cls.id")
+    // a tenant's rows: unique (tenant, id), the target of its foreign keys, so that no row names another tenant's (8.1)
+    val tenantKey = if tenant then Vector(ConstraintDef(name(t, "tenant", "id", "key"), ConstraintKind.Unique,
+      Vector(Statements.TenantColumn, "id"), source = s"$cls (8.1)")) else Vector.empty
+    def keyed(col: String, target: Boolean): Vector[String] =
+      if tenant && target then Vector(Statements.TenantColumn, col) else Vector(col)
+    val discCheck = e.discriminatorColumn.toVector.map(d => ConstraintDef(name(t, d, "check"), ConstraintKind.Check, Vector(d),
+      values = e.variants.flatMap(_.discriminatorValue), source = s"$cls (3.5)"))
     val ownership = parent.toVector.flatMap { p =>
-      val fk  = ConstraintDef(name(t, p.ownerColumn, "fkey"), ConstraintKind.ForeignKey, Vector(p.ownerColumn),
+      val fk  = ConstraintDef(name(t, p.ownerColumn, "fkey"), ConstraintKind.ForeignKey, keyed(p.ownerColumn, true),
         Some(p.owner.table), cascade = true, source = p.path)
       val key = p.holding match
         case Holding.List => Vector(ConstraintDef(name(t, p.ownerColumn, "position", "key"), ConstraintKind.Unique,
@@ -157,8 +171,9 @@ object Schema:
     val references = e.data.flatMap { c =>
       base(c.codec) match
         case r: Codec.Reference =>
-          Some(ConstraintDef(name(t, c.column, "fkey"), ConstraintKind.ForeignKey, Vector(c.column),
-            Some(mapping.of(r.target).table), source = s"$cls.${c.name}"))
+          val target = mapping.of(r.target)
+          Some(ConstraintDef(name(t, c.column, "fkey"), ConstraintKind.ForeignKey, keyed(c.column, target.tenantScoped),
+            Some(target.table), source = s"$cls.${c.name}"))
         case _ => None
     }
     val checks = e.data.flatMap { c =>
@@ -170,10 +185,10 @@ object Schema:
     }
     // indexes: every foreign key column a unique key does not already lead with, and every @Index member
     val leading = ownership.filter(_.kind == ConstraintKind.Unique).map(_.columns.head).toSet
-    val fkIdx = (ownership ++ references).filter(_.kind == ConstraintKind.ForeignKey).map(_.columns.head)
-      .filterNot(leading).map(col => IndexDef(name(t, col, "idx"), Vector(col)))
+    val fkIdx = (ownership ++ references).filter(_.kind == ConstraintKind.ForeignKey).map(_.columns)
+      .filterNot(cols => leading(cols.last)).map(cols => IndexDef(name(t, cols.last, "idx"), cols))
     val asked = e.data.filter(c => annotation[Index](c.property).isDefined).map(_.column)
-      .filterNot(col => fkIdx.exists(_.columns.head == col))
+      .filterNot(col => fkIdx.exists(_.columns.last == col))
       .map(col => IndexDef(name(t, col, "idx"), Vector(col)))
-    TableDef(t, e.descriptor.annotation[SchemaId].map(_.id), columns, (pk +: ownership) ++ references ++ checks,
+    TableDef(t, e.descriptor.annotation[SchemaId].map(_.id), columns, (pk +: tenantKey) ++ ownership ++ references ++ discCheck ++ checks,
       fkIdx ++ asked, cls)
