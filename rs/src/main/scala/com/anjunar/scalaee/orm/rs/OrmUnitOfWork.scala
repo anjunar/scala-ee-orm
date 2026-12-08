@@ -3,12 +3,13 @@ package com.anjunar.scalaee.orm.rs
 import scala.annotation.StaticAnnotation
 
 import com.anjunar.scalaee.annotation.Priority
-import com.anjunar.scalaee.orm.{Database, Session, SessionScope, SessionScopes, UnitOfWork, WorkMode}
+import com.anjunar.scalaee.orm.{Database, Session, SessionScope, SessionScopes, StaleAggregate, UnitOfWork, VersionRequired, WorkMode}
 import com.anjunar.scalaee.orm.cdi.{ReadOnly, Transactional, TransactionalInterceptor}
 import com.anjunar.scalaee.reflection.{Annotation, SymbolId, Type}
 import com.anjunar.scalaee.reflection.annotation.reflect
 import com.anjunar.scalaee.rs.container.{ContainerRequestContext, ContainerRequestFilter, ContainerResponseContext, RequestCompletion, ResourceInfo}
-import com.anjunar.scalaee.rs.ext.{BindingContext, ParameterBinder}
+import com.anjunar.scalaee.rs.core.Response
+import com.anjunar.scalaee.rs.ext.{BindingContext, ExceptionMapper, ParameterBinder, Provider}
 
 /** On a resource method or its class: a GET (or any read) runs in one read-only transaction, so that every read of the
   * request sees one snapshot (docs/uow/design.md 4). The isolation is `RepeatableRead`, or the one `@IsolationLevel`
@@ -163,3 +164,15 @@ object OrmRest:
   private def isMode(a: Any): Boolean = a match
     case _: Transactional | _: ConsistentRead | _: ReadOnly => true
     case _                                                  => false
+
+/** A stale aggregate as `409 Conflict` (1.1, WP21, F-OV1): a client's document read at an older version
+  * (`OrmJson.checkVersion`), or a save or commit that met another writer's version. The body is the message as text.
+  * Register it with the application's providers (`.providers(Reflection.of[StaleAggregateMapper])`), unless the
+  * application maps `StaleAggregate` itself.
+  */
+@reflect @Provider final class StaleAggregateMapper extends ExceptionMapper[StaleAggregate]:
+  def toResponse(e: StaleAggregate): Response = Response.status(409).entity(e.getMessage).mediaType("text/plain").build()
+
+/** A document without the version its change requires as `428 Precondition Required` (1.1, WP21, F-OV1). */
+@reflect @Provider final class VersionRequiredMapper extends ExceptionMapper[VersionRequired]:
+  def toResponse(e: VersionRequired): Response = Response.status(428).entity(e.getMessage).mediaType("text/plain").build()

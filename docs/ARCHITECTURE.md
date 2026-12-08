@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.39 · 8 December 2026**
+**Draft 0.40 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1483,6 +1483,8 @@ Validation's `PropertyPath` (Q-V21), WP9 the release.
 **[V]** WP7 as built (draft 0.37, `docs/wp7/report.md`): on the JSON mapper's 1.1, `OrmJson.configure` registers `OrmJson.RefAdapter` (XR-O4) and marks `@Owner` as an owner pointer (XR-O6); `SessionResolver` resolves references in its rounds; a registered `OrmJson.ref` keeps 1.0's string form and now reads `{"id": …}` too (D-W1 as built: the form follows the codec). F-W7-1 to the mapper: without the codec a string id is not read (fixed there in 0.39).
 **[V]** WP8 as built (draft 0.38, `docs/wp8/report.md`): on Validation 1.1, a save's violations carry Validation's canonical `PropertyPath`; `UniqueKeys` turns a unique key the database refuses into a `Violation` with the same path, `propertyPath` and root as Validation's for that member, so `Violations.at` finds both. Keys are named by the application until WP13's `@Unique`.
 **[V]** WP17 as built (draft 0.39, `docs/wp17/report.md`, A-O10): `JdbcSource.over(dataSource)` (a plain data source, pooled by the source) and `JdbcSource.pool(dataSource)` (a pool such as Agroal or HikariCP: borrow per lease, give back on release, a broken connection aborted; the plan setting once per physical connection). Parameters are bound as `Types.OTHER` on every kind, so a data source needs no pgJDBC property of the ORM's. Agroal drops a connection the server ended only with `PostgreSQLExceptionSorter` (or validation on borrow). On master every sibling is at 1.1.0-SNAPSHOT (JSON and Servlet moved in 0.39); F-W7-1 is fixed in the mapper, so D-W1's "a switched server still accepts the string" holds.
+**[V]** WP21 as built (draft 0.40, `docs/wp21/report.md`, F-OV1): a client's document is checked against the loaded root's version before the mapper plans anything (`OrmJson.checkVersion`, `OrmJson.prepare`; `VersionCheck.IfPresent` by default, `Required`, `Off`), since the mapper only notes a read-only `version` and the save compares with the loaded, current version; a stale one is `StaleAggregate`, a missing required one `VersionRequired`; orm-rs maps them to 409 and 428 (`StaleAggregateMapper`, `VersionRequiredMapper`).
+
 
 
 
@@ -1642,6 +1644,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.37 | 2026-12-08 | WP7: references and owner pointers on the JSON mapper's 1.1 (`OrmJson.RefAdapter`, `@Owner`), D-W1 as built, F-W7-1 (14.7); header |
 | 0.38 | 2026-12-08 | WP8: Validation 1.1's canonical paths, `UniqueKeys` for the database's unique keys (14.7); header |
 | 0.39 | 2026-12-08 | WP17: `JdbcSource` over a `DataSource` (`over`, `pool`), untyped binding; siblings JSON and Servlet at 1.1.0-SNAPSHOT; F-W7-1 fixed in the mapper (14.7); F-ORS-1 fixed in JAX-RS: `OrmUnitOfWork` joins the servlet filter's unit; F-AS24: `OrmExtension` makes nothing in CDI's validation mode; header |
+| 0.40 | 2026-12-08 | WP21: a client's stale version (`OrmJson.checkVersion`, `VersionRequired`, 409 and 428 in orm-rs), F-OV1 (14.7); header |
 | 0.23 | 2026-12-08 | SQLite on Node.js, G2's SQLite row (14.4, E-O39); header |
 | 0.22 | 2026-12-08 | SQLite on the JVM built (14.4, E-O37); the ORM DDL manager decided for 1.1 (14.6, E-O38), 14.2 point 17, 14.5 point 6; header |
 | 0.21 | 2026-12-08 | Q-O17, the browser (14.5, E-O36), 14.2 point 16; a lost `@Localized` in 14.4; header |

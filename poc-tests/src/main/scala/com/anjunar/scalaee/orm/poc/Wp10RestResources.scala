@@ -6,6 +6,10 @@ import java.util.UUID
 import com.anjunar.scalaee.orm.*
 import com.anjunar.scalaee.orm.cdi.{ReadOnly, Transactional}
 import com.anjunar.scalaee.orm.rs.ConsistentRead
+import com.anjunar.scalaee.orm.json.OrmJson
+import com.anjunar.scalaee.json.Json
+import com.anjunar.scalaee.json.mapper.{JsonMapper, View}
+import com.anjunar.scalaee.json.mapper.spi.{AccessControl, JsonCodec}
 import com.anjunar.scalaee.reflection.annotation.reflect
 import com.anjunar.scalaee.rs.*
 import com.anjunar.scalaee.rs.core.{Response, StreamingOutput}
@@ -102,3 +106,24 @@ final class CommitRefused(message: String) extends RuntimeException(message)
 
 @reflect @Provider class CommitRefusedMapper extends ExceptionMapper[CommitRefused]:
   def toResponse(e: CommitRefused): Response = Response.status(409).entity(s"commit refused: ${e.getMessage}").build()
+
+/** WP21 (F-OV1): a client's document changes an order's note through `OrmJson.prepare`; a stale version is a 409
+  * through `StaleAggregateMapper`, a missing one under `?required=true` a 428.
+  */
+@reflect @Path("wp21/orders")
+class VersionedOrders:
+  @PUT @Path("{id}") def change(session: Session, @PathParam id: String, @QueryParam required: Option[String], body: String): String =
+    val o      = session.get[Order](UUID.fromString(id))
+    val check  = if required.contains("true") then OrmJson.VersionCheck.Required else OrmJson.VersionCheck.IfPresent
+    val change = OrmJson.prepare(VersionedOrders.mapper, Json.parse(body), o, View[Order](_.note), check)
+    if !change.ok then throw new IllegalArgumentException(change.problems.toString)
+    change.apply()
+    session.save(o)
+    s"version ${o.version.get}; note ${o.note.get.getOrElse("-")}"
+
+object VersionedOrders:
+  private val instants = new JsonCodec[java.time.Instant]:
+    def encode(value: java.time.Instant): Json                = Json.Str(value.toString)
+    def decode(json: Json): Either[String, java.time.Instant] = Left("read-only")
+
+  val mapper: JsonMapper = OrmJson.configure(JsonMapper.builder.access(AccessControl.permitAll)).codec[java.time.Instant](instants).build()

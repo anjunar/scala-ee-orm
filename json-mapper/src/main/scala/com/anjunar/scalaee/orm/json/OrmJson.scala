@@ -5,10 +5,10 @@ import java.util.UUID
 import scala.collection.mutable
 
 import com.anjunar.scalaee.json.Json
-import com.anjunar.scalaee.json.mapper.JsonMapper
+import com.anjunar.scalaee.json.mapper.{JsonMapper, MergeOptions, Patch, PreparedChange, View}
 import com.anjunar.scalaee.json.mapper.spi.{EntityResolver, JsonCodec, ReferenceAdapter, ReferenceRequest, Resolution}
-import com.anjunar.scalaee.orm.{Entity, Owner, Ref, Root, Session}
-import com.anjunar.scalaee.reflection.{ClassDescriptor, Reflection}
+import com.anjunar.scalaee.orm.{Entity, Owner, Ref, Root, Session, StaleAggregate, VersionRequired}
+import com.anjunar.scalaee.reflection.{ClassDescriptor, Reflection, TypeToken}
 
 // The session side of JSON Mapper XR-J4 (docs/ARCHITECTURE.md 4.3.1): identities, a resolver over the session, and
 // references as ids. The mapper stays independent of the ORM; this module depends on both.
@@ -85,6 +85,59 @@ object OrmJson:
     */
   def configure(builder: JsonMapper.Builder): JsonMapper.Builder =
     builder.identity[Entity](_.id).reference(RefAdapter).ownerPointer[Owner]
+
+  /** What a document's version asks of the root it changes (1.1, WP21, F-OV1). The mapper treats `version` as read-only
+    * and, under lenient rules, only notes a version the document carries; the save checks the root's version in
+    * memory, which is the current one when the root was loaded in the same request. So a client's stale version is
+    * caught here, against the loaded root, before the mapper plans anything.
+    */
+  enum VersionCheck:
+    /** The default: a version in the document must be the root's, else [[StaleAggregate]]; a document without one is
+      * applied as in 1.0 (the save's check against the database is all there is).
+      */
+    case IfPresent
+
+    /** The document must carry the root's version: without one [[VersionRequired]], another [[StaleAggregate]]. */
+    case Required
+
+    /** 1.0's behaviour: the document's version is not looked at. */
+    case Off
+
+  /** Compares the version `document` carries under `key` (a JSON number, or a string where the mapper writes longs as
+    * strings) with `target`'s, as `check` says: a different one is [[StaleAggregate]], before anything is written. A
+    * new root (version -1) is not checked.
+    */
+  def checkVersion(document: Json, target: Root, check: VersionCheck = VersionCheck.IfPresent, key: String = "version"): Unit =
+    val current = target.version.get
+    if check != VersionCheck.Off && current >= 0 then
+      def entity = Reflection.registry.forClass(target.getClass).fold(target.getClass.getName)(_.name)
+      val sent: Option[Json] = document match
+        case o: Json.Obj => o.get(key)
+        case _           => None
+      val value: Option[Long] = sent.flatMap {
+        case n: Json.Num => scala.util.Try(n.toBigDecimal.toLongExact).toOption
+        case Json.Str(s) => s.toLongOption
+        case _           => None
+      }
+      (sent, value) match
+        case (None, _) =>
+          if check == VersionCheck.Required then
+            throw new VersionRequired(entity, target.id.get, s"send the version read (\"$key\": $current)")
+        case (Some(j), None) => throw new VersionRequired(entity, target.id.get, s"\"$key\" is ${j.render}, not a version")
+        case (_, Some(v)) if v != current =>
+          throw new StaleAggregate(entity, target.id.get, v, s"the document was read at version $v, the aggregate is at $current")
+        case _ => ()
+
+  /** The mapper's `prepare` after [[checkVersion]]: the ORM's way to change a loaded root from a client's document. */
+  def prepare[T <: Root](mapper: JsonMapper, document: Json, target: T, view: View[T], check: VersionCheck = VersionCheck.IfPresent,
+                         options: MergeOptions = MergeOptions.default)(using TypeToken[T]): PreparedChange[T] =
+    checkVersion(document, target, check)
+    mapper.prepare(document, target, view, options)
+
+  /** A patch's `prepare` after [[checkVersion]] on its document. */
+  def prepare[T <: Root](mapper: JsonMapper, patch: Patch[T], target: T, check: VersionCheck): PreparedChange[T] =
+    checkVersion(patch.json, target, check)
+    mapper.prepare(patch, target)
 
   /** The mapper's adapter for [[Ref]] (XR-O4, WP7): never loads; `of` takes what the resolver answered, a root the
     * session holds, as a loaded reference.

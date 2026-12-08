@@ -50,3 +50,9 @@ final class DatabaseError(val sqlState: String, message: String, cause: Throwabl
 
 /** The mapping of a class is not valid (3, 9): reported before any SQL. */
 final class MappingException(message: String) extends OrmException(message, null)
+
+/** A document meant to change a root carried no version, or none that can be read, where the caller requires one
+  * (1.1, WP21, F-OV1): a client must send the version it read, so that a stale change is refused.
+  */
+final class VersionRequired(val entity: String, val id: UUID, detail: String)
+    extends OrmException(s"$entity $id: the document carries no version: $detail", null)
