@@ -1,0 +1,155 @@
+package com.anjunar.scalaee.orm
+
+import com.anjunar.scalaee.json.Json
+import com.anjunar.scalaee.orm.core.{Compiled, EntityMapping}
+import com.anjunar.scalaee.property.Property
+import com.anjunar.scalaee.property.path.PathCapture
+import com.anjunar.scalaee.reflection.TypeToken
+
+/** What every query form shares: the session, the root (slot 0), joined sources (slots 1 …), conditions, order, limits. */
+private[orm] final case class QueryBase(
+    session: Session,
+    mapping: EntityMapping,
+    extra: Vector[EntityMapping],
+    preds: Vector[Pred],
+    sorts: Vector[Sort],
+    lim: Option[Int],
+    off: Option[Int]
+):
+  def compiler = session.compilerOf(mapping)
+
+  /** The rows of a projection, decoded by the expressions' codecs. */
+  def project[R](select: Expr[R], groups: Vector[Expr[?]], sorts2: Vector[Sort]): Vector[R] =
+    val (c, codecs) = compiler.projection(select, preds, groups, sorts ++ sorts2, lim, off, extra)
+    val tuple = select.isInstanceOf[Expr.Tuple[?]]
+    session.queryRows(c).map { values =>
+      val decoded = values.zip(codecs).map((j, codec) => session.decode(j, codec))
+      if tuple then scala.Tuple.fromArray(decoded.toArray.asInstanceOf[Array[Object]]).asInstanceOf[R]
+      else decoded.head.asInstanceOf[R]
+    }
+
+/** A query for whole roots (docs/ARCHITECTURE.md 7.3): immutable, each clause a new query. Its lambdas are capture
+  * entry points (7.1): `s.query[Order].where(o => o.status === OrderStatus.Open).orderBy(o => o.createdAt.desc).list`.
+  * Building it touches no entity and sends nothing; `list`, `one`, `option`, `count`, `exists` and `page` send one
+  * statement each. The roots come into the session's identity map like `find`'s; their collections load on access.
+  */
+final class Query[T <: Root] private[orm] (private[orm] val base: QueryBase):
+  inline def where(inline body: T => Pred): Query[T]  = withPred(PathCapture.rooted1[T, Pred](body))
+  inline def orderBy(inline body: T => Sort): Query[T] = withSort(PathCapture.rooted1[T, Sort](body))
+
+  /** A projection: rows of the selected expressions instead of roots (7.3). */
+  inline def select[R](inline body: T => Expr[R]): Projection[T, R] = project(PathCapture.rooted1[T, Expr[R]](body))
+
+  /** An explicit inner join along a reference (7.1): pairs of a root and the root it points at. */
+  inline def join[B <: Root](inline body: T => Property[Ref[B]])(using tb: TypeToken[B]): Query2[T, B] =
+    joinOn[B](Pred.Cmp(PathCapture.rooted1[T, Expr[Ref[B]]](a => body(a).col), "=", Expr.Key[Ref[B]](1)))
+
+  /** An inner join of another root on any condition, a self-join included: `joinWhere[Order]((a, b) => …)`. */
+  inline def joinWhere[B <: Root](inline body: (T, B) => Pred)(using tb: TypeToken[B]): Query2[T, B] =
+    joinOn[B](PathCapture.rooted2[T, B, Pred](body))
+
+  def joinOn[B <: Root](cond: Pred)(using tb: TypeToken[B]): Query2[T, B] =
+    new Query2[T, B](base.copy(extra = base.extra :+ base.session.mappingFor[B], preds = base.preds :+ cond))
+
+  def project[R](e: Expr[R]): Projection[T, R] = new Projection[T, R](base, e, Vector.empty, Vector.empty)
+  def withPred(p: Pred): Query[T] = new Query(base.copy(preds = base.preds :+ p))
+  def withSort(s: Sort): Query[T] = new Query(base.copy(sorts = base.sorts :+ s))
+  def limit(n: Int): Query[T]     = new Query(base.copy(lim = Some(n)))
+  def offset(n: Int): Query[T]    = new Query(base.copy(off = Some(n)))
+
+  /** The statement `list` sends, for logs and tests. */
+  def compiled: Compiled =
+    base.compiler.roots(base.session.rootRow(base.mapping, "r"), base.preds, base.sorts, base.lim, base.off)
+
+  def list: Vector[T] = base.session.queryRoots(base.mapping, compiled).asInstanceOf[Vector[T]]
+
+  /** Exactly one root, or `NotFound`; more than one is an `IllegalStateException`. */
+  def one: T = option.getOrElse(throw new NotFound(base.mapping.descriptor.name, null))
+
+  def option: Option[T] =
+    val found = limit(2).list
+    if found.size > 1 then throw new IllegalStateException(s"the query found more than one ${base.mapping.descriptor.name}")
+    found.headOption
+
+  def count: Long     = base.session.queryCount(base.compiler.count(base.preds))
+  def exists: Boolean = limit(1).list.nonEmpty
+
+  /** A page by keyset (7.3): `size` roots after the cursor, in the query's order with the id as the last key. The next
+    * page's cursor is `None` on the last page. A cursor is opaque text, valid for the same order.
+    */
+  def page(size: Int, after: Option[String] = None): Page[T] =
+    val keys  = after.map(c => Json.parse(c).asInstanceOf[Json.Arr].elements)
+    val c     = base.compiler.page(base.session.rootRow(base.mapping, "r"), base.preds, base.sorts, size + 1, keys)
+    val rows  = base.session.queryPage(base.mapping, c)
+    val items = rows.take(size).map(_._1.asInstanceOf[T])
+    val next  = if rows.size > size then Some(Json.Arr(rows(size - 1)._2).render) else None
+    new Page(items, next)
+
+/** One page of a keyset query; `next` is the cursor of the following page. */
+final class Page[T](val items: Vector[T], val next: Option[String])
+
+/** Two sources joined (7.1): lambdas take both, `(o, c) => …`; slot 0 is the root, slot 1 the joined root. */
+final class Query2[A <: Root, B <: Root] private[orm] (private[orm] val base: QueryBase):
+  inline def where(inline body: (A, B) => Pred): Query2[A, B]  = withPred(PathCapture.rooted2[A, B, Pred](body))
+  inline def orderBy(inline body: (A, B) => Sort): Query2[A, B] = withSort(PathCapture.rooted2[A, B, Sort](body))
+  inline def select[R](inline body: (A, B) => Expr[R]): Projection2[A, B, R] =
+    project(PathCapture.rooted2[A, B, Expr[R]](body))
+
+  def project[R](e: Expr[R]): Projection2[A, B, R] = new Projection2[A, B, R](base, e, Vector.empty, Vector.empty)
+  def withPred(p: Pred): Query2[A, B] = new Query2(base.copy(preds = base.preds :+ p))
+  def withSort(s: Sort): Query2[A, B] = new Query2(base.copy(sorts = base.sorts :+ s))
+  def limit(n: Int): Query2[A, B]     = new Query2(base.copy(lim = Some(n)))
+  def offset(n: Int): Query2[A, B]    = new Query2(base.copy(off = Some(n)))
+
+  def compiled: Compiled =
+    val s   = base.session
+    val row = s"json_build_array(${s.rootRow(base.mapping, "r")}, ${s.rootRow(base.extra(0), "s1")})"
+    base.compiler.roots(row, base.preds, base.sorts, base.lim, base.off, base.extra)
+
+  /** The pairs; both sides come into the identity map. */
+  def list: Vector[(A, B)] = base.session.queryPairs(base.mapping, base.extra(0), compiled).asInstanceOf[Vector[(A, B)]]
+
+  def count: Long = base.session.queryCount(base.compiler.count(base.preds, base.extra))
+
+/** Rows of expressions (7.3): `s.query[Order].select(o => tuple(o.status.col, count)).groupBy(o => o.status.col).list`. */
+final class Projection[T <: Root, R] private[orm] (base: QueryBase, select: Expr[R], groups: Vector[Expr[?]], sorts: Vector[Sort]):
+  inline def groupBy(inline body: T => Expr[?]): Projection[T, R] = withGroup(PathCapture.rooted1[T, Expr[?]](body))
+  inline def orderBy(inline body: T => Sort): Projection[T, R]    = withSort(PathCapture.rooted1[T, Sort](body))
+
+  def withGroup(e: Expr[?]): Projection[T, R] = new Projection(base, select, groups :+ e, sorts)
+  def withSort(s: Sort): Projection[T, R]     = new Projection(base, select, groups, sorts :+ s)
+  def limit(n: Int): Projection[T, R]         = new Projection(base.copy(lim = Some(n)), select, groups, sorts)
+  def offset(n: Int): Projection[T, R]        = new Projection(base.copy(off = Some(n)), select, groups, sorts)
+  def compiled: Compiled                      = base.compiler.projection(select, base.preds, groups, base.sorts ++ sorts, base.lim, base.off, base.extra)._1
+  def list: Vector[R]                         = base.project(select, groups, sorts)
+
+/** Rows of expressions over two joined sources. */
+final class Projection2[A <: Root, B <: Root, R] private[orm] (base: QueryBase, select: Expr[R], groups: Vector[Expr[?]], sorts: Vector[Sort]):
+  inline def groupBy(inline body: (A, B) => Expr[?]): Projection2[A, B, R] = withGroup(PathCapture.rooted2[A, B, Expr[?]](body))
+  inline def orderBy(inline body: (A, B) => Sort): Projection2[A, B, R]    = withSort(PathCapture.rooted2[A, B, Sort](body))
+
+  def withGroup(e: Expr[?]): Projection2[A, B, R] = new Projection2(base, select, groups :+ e, sorts)
+  def withSort(s: Sort): Projection2[A, B, R]     = new Projection2(base, select, groups, sorts :+ s)
+  def limit(n: Int): Projection2[A, B, R]         = new Projection2(base.copy(lim = Some(n)), select, groups, sorts)
+  def compiled: Compiled                          = base.compiler.projection(select, base.preds, groups, base.sorts ++ sorts, base.lim, base.off, base.extra)._1
+  def list: Vector[R]                             = base.project(select, groups, sorts)
+
+/** A bulk update of a root table (7.3): `s.update[Order].set(o => o.status := Paid).where(o => …).execute()`. The
+  * version of every changed row is bumped, so an instance loaded before writes nothing over it: its save is stale.
+  */
+final class Update[T <: Root] private[orm] (
+    private[orm] val session: Session,
+    private[orm] val mapping: EntityMapping,
+    private[orm] val assigns: Vector[Assign],
+    private[orm] val preds: Vector[Pred]
+):
+  inline def set(inline body: T => Assign): Update[T] = withAssign(PathCapture.rooted1[T, Assign](body))
+  inline def where(inline body: T => Pred): Update[T] = withPred(PathCapture.rooted1[T, Pred](body))
+
+  def withAssign(a: Assign): Update[T] = new Update(session, mapping, assigns :+ a, preds)
+  def withPred(p: Pred): Update[T]     = new Update(session, mapping, assigns, preds :+ p)
+
+  def compiled: Compiled = session.compilerOf(mapping).update(assigns, preds)
+
+  /** Runs it; answers how many roots it changed. */
+  def execute(): Int = session.queryCount(compiled).toInt

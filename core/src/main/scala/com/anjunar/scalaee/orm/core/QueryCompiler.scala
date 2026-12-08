@@ -1,0 +1,311 @@
+package com.anjunar.scalaee.orm.core
+
+import scala.collection.mutable
+
+import com.anjunar.scalaee.json.Json
+import com.anjunar.scalaee.orm.*
+import com.anjunar.scalaee.orm.core.Mapping.quote
+import com.anjunar.scalaee.property.path.{Captured, PathScope, PathStep}
+
+/** A compiled statement: its text and its parameters as text (NULL as `null`), in `$n` order. */
+final case class Compiled(sql: String, params: Vector[String | Null])
+
+/** Turns captured queries into SQL for one root type (docs/ARCHITECTURE.md 7.1 to 7.3).
+  *
+  * A path is walked over the mapping, never over objects: a column ends it; a reference followed by its `get` (the
+  * step after a `Ref` column, so the ORM's own type, 7.2) is a left join on the target's key; an owned to-one entity a
+  * left join on its owner's key; an owned list or set (`each`) is allowed only inside `exists`, where it becomes the
+  * subquery's source. A join is reused for the same route in the same scope. Parameters are bound as text and cast to
+  * the column's type.
+  */
+final class QueryCompiler(val root: EntityMapping):
+  require(root.isRoot)
+
+  /** One `FROM` scope: the main query or an `exists` subquery. */
+  private final class Scope(val parent: Option[Scope]):
+    val from    = mutable.ArrayBuffer.empty[String]           // the subquery's sources (exists only)
+    val joins   = mutable.LinkedHashMap.empty[String, (String, String)] // route -> (alias, join clause)
+    val links   = mutable.ArrayBuffer.empty[String]           // the subquery's correlation conditions
+    def owns(route: String): Option[String] = joins.get(route).map(_._1).orElse(parent.flatMap(_.owns(route)))
+
+  /** A statement being compiled; `extra` are the sources after the root (an explicit join, 7.1), at aliases s1, s2, …. */
+  private final class Ctx(val extra: Vector[EntityMapping]):
+    def source(slot: Int): (EntityMapping, String) = if slot == 0 then (root, "r") else (extra(slot - 1), s"s$slot")
+    val params  = mutable.ArrayBuffer.empty[String | Null]
+    var aliases = 0
+    var scope: PathScope | Null = null
+    def alias(): String = { aliases += 1; s"j$aliases" }
+    def param(v: String | Null, sqlType: String): String =
+      params += v
+      s"$$${params.size}::$sqlType"
+
+  /** What a path ends at: the column and the alias of its table. */
+  private final case class Column(alias: String, column: ColumnMapping):
+    def sql: String = s"$alias.${column.quoted}"
+
+  private def checkScope(c: Captured[?], ctx: Ctx): Unit =
+    if c.slot > ctx.extra.size then throw new MappingException(s"${c.path.render}: a path at parameter ${c.slot}; this query has ${ctx.extra.size + 1} sources (7.1)")
+    if ctx.scope == null then ctx.scope = c.scope
+    else if !(ctx.scope eq c.scope) then
+      throw new MappingException(s"${c.path.render}: a path of another lambda's scope; each clause binds its own (7.1)")
+
+  private def column(c: Captured[?], ctx: Ctx, scope: Scope): Column =
+    checkScope(c, ctx)
+    val steps = c.path.steps
+    var (m, alias)       = ctx.source(c.slot)
+    var route            = s"${c.slot}"
+    var via              = Vector.empty[String]
+    var i                = 0
+    var result: Column | Null = null
+    def where = c.path.render
+    while i < steps.size do
+      steps(i) match
+        case PathStep.Member(n) =>
+          val name = (via :+ n).mkString(".")
+          m.columns.find(_.name == name) match
+            case Some(col) =>
+              col.codec match
+                case ref: Codec.Reference if steps.lift(i + 1).contains(PathStep.Member("get")) =>
+                  // the ORM's own step: `get` of a `Ref` column is a dereference (7.2), a left join on the target's key
+                  val target = m.mapping.of(ref.target)
+                  route = s"$route/$name"
+                  val a = join(scope, ctx, route, s"left join ${target.quotedTable} %s on %s.${target.id.quoted} = $alias.${col.quoted}")
+                  m = target; alias = a; via = Vector.empty
+                  i += 2
+                case _ =>
+                  if i != steps.size - 1 then throw new MappingException(s"$where: a step after the column ${col.column}")
+                  result = Column(alias, col)
+                  i += 1
+            case None =>
+              m.collections.find(_.name == n).filter(_ => via.isEmpty) match
+                case Some(coll) if coll.eager =>
+                  route = s"$route/$n"
+                  val e = coll.element
+                  val a = join(scope, ctx, route, s"left join ${e.quotedTable} %s on %s.${quote(coll.ownerColumn)} = $alias.${m.id.quoted}")
+                  m = e; alias = a
+                  i += 1
+                case Some(coll) =>
+                  if !steps.lift(i + 1).contains(PathStep.Element) then
+                    throw new MappingException(s"$where: ${coll.path} is a collection; walk it with each inside exists (7.2)")
+                  if scope.parent.isEmpty then
+                    throw new MappingException(s"$where: a path through the collection ${coll.path} needs exists(…) (7.2)")
+                  route = s"$route/$n[*]"
+                  val e = coll.element
+                  val a = scope.owns(route).getOrElse {
+                    val x = ctx.alias()
+                    scope.from += s"${e.quotedTable} $x"
+                    scope.links += s"$x.${quote(coll.ownerColumn)} = $alias.${m.id.quoted}"
+                    scope.joins(route) = (x, "")
+                    x
+                  }
+                  m = e; alias = a
+                  i += 2
+                case None =>
+                  if m.columns.exists(_.name.startsWith(name + ".")) then
+                    via = via :+ n // an @Embedded member: its columns follow (3.4)
+                    i += 1
+                  else throw new MappingException(s"$where: ${m.descriptor.name} has no mapped member $name")
+        case PathStep.Element => throw new MappingException(s"$where: each on a member that is not an owned collection")
+        case other            => throw new MappingException(s"$where: $other is not supported in queries yet")
+    if result == null then
+      if via.isEmpty && i == steps.size && !alias.matches("r|s[0-9]+") then
+        throw new MappingException(s"$where: ends at an entity; compare its id or a column, or use a reference's own column")
+      throw new MappingException(s"$where: does not end at a column")
+    result.nn
+
+  /** A to-one join, in the scope that holds the alias it starts from: `pattern` has `%s` for the new alias twice. */
+  private def join(scope: Scope, ctx: Ctx, route: String, pattern: String): String =
+    scope.owns(route).getOrElse {
+      val a = ctx.alias()
+      scope.joins(route) = (a, pattern.replace("%s", a))
+      a
+    }
+
+  private def text(j: Json): String | Null = j match
+    case Json.Null   => null
+    case Json.Str(s) => s
+    case other       => other.render
+
+  /** An expression's SQL and, where it is a column, its codec. */
+  private def expr(e: Expr[?], ctx: Ctx, scope: Scope, typeOf: Option[Codec]): (String, Option[Codec]) = e match
+    case Expr.Path(c) =>
+      val col = column(c, ctx, scope)
+      (col.sql, Some(col.column.codec))
+    case Expr.Value(v) =>
+      val codec = typeOf.getOrElse(throw new MappingException(s"a value ($v) compared with no column; its type is unknown"))
+      (ctx.param(text(codec.encode(v)), codec.sqlType), Some(codec))
+    case Expr.Aggregate(fn, None, _) => (s"$fn(*)", Some(Codec.Int8))
+    case Expr.Aggregate(fn, Some(a), distinct) =>
+      val (s, c) = expr(a, ctx, scope, None)
+      val codec = fn match
+        case "count"        => Some(Codec.Int8)
+        case "sum" | "avg"  => Some(Codec.Numeric)
+        case _              => c
+      (s"$fn(${if distinct then "distinct " else ""}$s)", codec)
+    case Expr.Function(name, args, sqlType) =>
+      (args.map(a => expr(a, ctx, scope, None)._1).mkString(s"$name(", ", ", ")"), Some(Codec.ofSqlType(sqlType)))
+    case Expr.Key(slot) =>
+      val (m, a) = ctx.source(slot)
+      (s"$a.${m.id.quoted}", Some(m.id.codec))
+    case Expr.Raw(f, sqlType) => (fragment(f, ctx), Some(Codec.ofSqlType(sqlType)))
+    case Expr.Tuple(items) =>
+      (items.map(a => expr(a, ctx, scope, None)._1).mkString("json_build_array(", ", ", ")"), None)
+
+  private def pred(p: Pred, ctx: Ctx, scope: Scope): String = p match
+    case Pred.Cmp(l, op, r) =>
+      l match
+        case _: Expr.Value[?] =>
+          val (rs, rc) = expr(r, ctx, scope, None)
+          val (ls, _)  = expr(l, ctx, scope, rc)
+          s"$ls $op $rs"
+        case _ =>
+          val (ls, lc) = expr(l, ctx, scope, None)
+          val (rs, _)  = expr(r, ctx, scope, lc)
+          s"$ls $op $rs"
+    case Pred.Like(e, pattern, ci) =>
+      val (s, _) = expr(e, ctx, scope, None)
+      s"$s ${if ci then "ilike" else "like"} ${ctx.param(pattern, "text")}"
+    case Pred.IsNull(e, negated) =>
+      val (s, _) = expr(e, ctx, scope, None)
+      s"$s is ${if negated then "not " else ""}null"
+    case Pred.In(e, values) =>
+      val (s, c) = expr(e, ctx, scope, None)
+      val codec = c.getOrElse(throw new MappingException("isIn on an expression without a column type"))
+      val arr   = Json.Arr(values.map(codec.encode)).render
+      s"$s in (select x::${codec.sqlType} from jsonb_array_elements_text(${ctx.param(arr, "jsonb")}) x)"
+    case Pred.Raw(f)    => s"(${fragment(f, ctx)})"
+    case Pred.And(a, b) => s"(${pred(a, ctx, scope)} and ${pred(b, ctx, scope)})"
+    case Pred.Or(a, b)  => s"(${pred(a, ctx, scope)} or ${pred(b, ctx, scope)})"
+    case Pred.Not(a)    => s"not (${pred(a, ctx, scope)})"
+    case Pred.Exists(inner) =>
+      val sub  = new Scope(Some(scope))
+      val cond = pred(inner, ctx, sub)
+      if sub.from.isEmpty then throw new MappingException("exists(…) needs a path through an owned collection (each)")
+      val joins = sub.joins.values.map(_._2).filter(_.nonEmpty)
+      s"exists (select 1 from ${sub.from.mkString(" cross join ")}${joins.map(" " + _).mkString} where ${(sub.links :+ cond).mkString(" and ")})"
+
+  /** A `sql"…"` fragment (7.3): its arguments bound as untyped parameters, which PostgreSQL types from the context. */
+  private def fragment(f: Fragment, ctx: Ctx): String =
+    val b = new StringBuilder(f.parts.head)
+    for (arg, part) <- f.args.zip(f.parts.tail) do
+      ctx.params += Fragment.text(arg)
+      b.append('$').append(ctx.params.size).append(part)
+    b.toString
+
+  private def fromWhere(preds: Seq[Pred], ctx: Ctx, main: Scope): (String, String) =
+    val where = preds.map(p => { ctx.scope = null; pred(p, ctx, main) })
+    val sources = ctx.extra.zipWithIndex.map((m, k) => s" cross join ${m.quotedTable} s${k + 1}").mkString
+    val from  = s"${root.quotedTable} r$sources" + main.joins.values.map(" " + _._2).mkString
+    (from, if where.isEmpty then "" else where.mkString(" where ", " and ", ""))
+
+  private def orderBy(sorts: Seq[Sort], ctx: Ctx, main: Scope): Vector[(String, Boolean, Option[Codec])] =
+    sorts.map { s => ctx.scope = null; val (e, c) = expr(s.e, ctx, main, None); (e, s.ascending, c) }.toVector
+
+  private def suffix(limit: Option[Int], offset: Option[Int]): String =
+    limit.map(n => s" limit $n").getOrElse("") + offset.map(n => s" offset $n").getOrElse("")
+
+  /** Late rows (P2-F1): with a limit, the inner select finds, orders and cuts the roots and carries the order keys as
+    * `__k0` …; the outer one builds the JSON rows, whose owned to-one subqueries then run for the kept roots only.
+    * Answers the inner select list's keys and the outer order.
+    */
+  private def late(order: Vector[(String, Boolean, Option[Codec])]): (String, String) =
+    val inner = order.zipWithIndex.map { case ((e, _, _), k) => s", $e as __k$k" }.mkString
+    val outer = if order.isEmpty then "" else order.zipWithIndex.map { case ((_, a, _), k) => s"r.__k$k ${if a then "asc" else "desc"}" }.mkString(" order by ", ", ", "")
+    (inner, outer)
+
+  /** Whole roots (7.3): the rows of `Statements.loadRoots`'s shape. */
+  def roots(row: String, preds: Seq[Pred], sorts: Seq[Sort], limit: Option[Int], offset: Option[Int],
+            extra: Vector[EntityMapping] = Vector.empty): Compiled =
+    val ctx  = new Ctx(extra)
+    val main = new Scope(None)
+    val order = orderBy(sorts, ctx, main)
+    val (from, where) = fromWhere(preds, ctx, main)
+    val ob = if order.isEmpty then "" else order.map((e, a, _) => s"$e ${if a then "asc" else "desc"}").mkString(" order by ", ", ", "")
+    if extra.isEmpty && limit.isDefined then
+      val (inner, outer) = late(order)
+      Compiled(s"select $row::text from (select r.*$inner from $from$where$ob${suffix(limit, offset)}) r$outer", ctx.params.toVector)
+    else Compiled(s"select $row::text from $from$where$ob${suffix(limit, offset)}", ctx.params.toVector)
+
+  /** `count` or `exists` of the roots that match. */
+  def count(preds: Seq[Pred], extra: Vector[EntityMapping] = Vector.empty): Compiled =
+    val ctx  = new Ctx(extra)
+    val main = new Scope(None)
+    val (from, where) = fromWhere(preds, ctx, main)
+    Compiled(s"select count(*)::text from $from$where", ctx.params.toVector)
+
+  /** A page of roots by keyset (7.3): the order keys and the id as the last one, so that the order is total; the
+    * cursor is the last row's keys. Each row answers `[root row, [keys]]`.
+    */
+  def page(row: String, preds: Seq[Pred], sorts: Seq[Sort], size: Int, after: Option[Vector[Json]],
+           extra: Vector[EntityMapping] = Vector.empty): Compiled =
+    val ctx   = new Ctx(extra)
+    val main  = new Scope(None)
+    val order = orderBy(sorts, ctx, main) :+ (s"r.${root.id.quoted}", true, Some(root.id.codec))
+    for (e, _, c) <- order if c.exists(_.nullable) do
+      throw new MappingException(s"keyset paging needs non-null order keys; $e is nullable (7.3)")
+    val (from, where0) = fromWhere(preds, ctx, main)
+    val keyset = after.map { keys =>
+      if keys.size != order.size then throw new IllegalArgumentException("the cursor belongs to another order")
+      val terms = order.indices.map { k =>
+        val eq  = (0 until k).map(j => s"${order(j)._1} = ${ctx.param(text(keys(j)), order(j)._3.get.sqlType)}")
+        val (e, asc, c) = order(k)
+        val cmp = s"$e ${if asc then ">" else "<"} ${ctx.param(text(keys(k)), c.get.sqlType)}"
+        (eq :+ cmp).mkString("(", " and ", ")")
+      }
+      terms.mkString("(", " or ", ")")
+    }
+    val where = (where0, keyset) match
+      case (w, None)              => w
+      case ("", Some(k))          => s" where $k"
+      case (w, Some(k))           => s"$w and $k"
+    val ob   = order.map((e, a, _) => s"$e ${if a then "asc" else "desc"}").mkString(" order by ", ", ", "")
+    if extra.isEmpty then
+      val (inner, outer) = late(order)
+      val keys = order.indices.map(k => s"r.__k$k").mkString("json_build_array(", ", ", ")")
+      Compiled(s"select json_build_array($row, $keys)::text from (select r.*$inner from $from$where$ob limit $size) r$outer", ctx.params.toVector)
+    else
+      val keys = order.map(_._1).mkString("json_build_array(", ", ", ")")
+      Compiled(s"select json_build_array($row, $keys)::text from $from$where$ob limit $size", ctx.params.toVector)
+
+  /** A projection (7.3): one JSON array per row with the selected expressions; their codecs decode it. */
+  def projection(select: Expr[?], preds: Seq[Pred], groups: Seq[Expr[?]], sorts: Seq[Sort], limit: Option[Int],
+                 offset: Option[Int], extra: Vector[EntityMapping] = Vector.empty): (Compiled, Vector[Option[Codec]]) =
+    val ctx  = new Ctx(extra)
+    val main = new Scope(None)
+    val items = select match
+      case Expr.Tuple(xs) => xs
+      case one            => Vector(one)
+    val cols = items.map { x => ctx.scope = null; expr(x, ctx, main, None) }
+    val gs   = groups.map { g => ctx.scope = null; expr(g, ctx, main, None)._1 }
+    val order = orderBy(sorts, ctx, main)
+    val (from, where) = fromWhere(preds, ctx, main)
+    val gb = if gs.isEmpty then "" else gs.mkString(" group by ", ", ", "")
+    val ob = if order.isEmpty then "" else order.map((e, a, _) => s"$e ${if a then "asc" else "desc"}").mkString(" order by ", ", ", "")
+    (Compiled(s"select ${cols.map(_._1).mkString("json_build_array(", ", ", ")")}::text from $from$where$gb$ob${suffix(limit, offset)}",
+      ctx.params.toVector), cols.map(_._2))
+
+  /** A bulk update of the root table (7.3): the version of every row it changes is bumped; answers the count. */
+  def update(assigns: Seq[Assign], preds: Seq[Pred], extra: Vector[EntityMapping] = Vector.empty): Compiled =
+    val ctx  = new Ctx(extra)
+    val main = new Scope(None)
+    if assigns.isEmpty then throw new IllegalArgumentException("an update needs at least one set(…)")
+    val sets = assigns.map { a =>
+      ctx.scope = null
+      val col = column(a.target.captured, ctx, main)
+      if col.alias != "r" then throw new MappingException(s"${a.target.captured.path.render}: a bulk update sets columns of the root's own table")
+      if col.column eq root.id then throw new MappingException("a bulk update cannot set the id")
+      s"${col.column.quoted} = ${ctx.param(text(col.column.codec.encode(a.value)), col.column.codec.sqlType)}"
+    }
+    if main.joins.nonEmpty then throw new MappingException("a bulk update sets columns of the root's own table")
+    val (from, where) = fromWhere(preds, ctx, main)
+    val v = root.version.get.quoted
+    Compiled(s"with u as (update ${root.quotedTable} t set ${sets.mkString(", ")}, $v = t.$v + 1 where t.${root.id.quoted} in " +
+      s"(select r.${root.id.quoted} from $from$where) returning 1) select count(*)::text from u", ctx.params.toVector)
+
+  /** A bulk delete of roots (7.3); their owned rows go by cascade. Answers the count. */
+  def delete(preds: Seq[Pred], extra: Vector[EntityMapping] = Vector.empty): Compiled =
+    val ctx  = new Ctx(extra)
+    val main = new Scope(None)
+    val (from, where) = fromWhere(preds, ctx, main)
+    Compiled(s"with d as (delete from ${root.quotedTable} t where t.${root.id.quoted} in (select r.${root.id.quoted} from $from$where) " +
+      "returning 1) select count(*)::text from d", ctx.params.toVector)

@@ -1,0 +1,36 @@
+G4: building and compiling a query against executing it (docs/phase2/report.md 3)
+command: sbt --server -batch "pocTests/runMain com.anjunar.scalaee.orm.poc.queryBench 31 2000" (forked JVM pinned to 0xFFFF; under LOADRUN.lock)
+data: orm_bench, 2000 orders of 100 customers, 1 to 3 lines each, no shipments; analyzed
+medians over 30 rounds; build+compile = the DSL chain and QueryCompiler, no I/O; execute = one statement and decoding into the identity map
+
+=== run 1, 2026-12-08 06:56, before P2-F1 (rows built before sort and limit); another session's build used about 9 cores at the start ===
+shape 0: select json_build_array(r."id", r."version", r."status", r."customer_id", r."note", r."created_at", (select json_build_array(r_0."id", r_0."carrier") from "shipment" r_0 where r_0."order_id" = r."id"))::text from "orders" r where r."status" = $1::text order by r."created_at" desc limit 3
+  params Open
+shape 1: select json_build_array(s1."name", count(*))::text from "orders" r cross join "customer" s1 where r."customer_id" = s1."id" and (s1."name" like $1::text and r."status" = $2::text) group by s1."name" order by s1."name" asc limit 3
+  params customer 1%, Paid
+shape 2: select json_build_array(r."id", r."version", r."status", r."customer_id", r."note", r."created_at", (select json_build_array(r_0."id", r_0."carrier") from "shipment" r_0 where r_0."order_id" = r."id"))::text from "orders" r left join "customer" j1 on j1."id" = r."customer_id" where (j1."name" = $1::text and exists (select 1 from "order_line" j2 where j2."order_id" = r."id" and j2."quantity" >= $2::int4))
+  params customer 7, 3
+shape 3: select json_build_array(r."id", r."version", r."status", r."customer_id", r."note", r."created_at", (select json_build_array(r_0."id", r_0."carrier") from "shipment" r_0 where r_0."order_id" = r."id"))::text from "orders" r order by r."created_at" asc limit 21
+  params 
+rounds 31 (first discarded), 2000 builds and 100 executions per round and shape
+(a) filter, order, limit   build+compile     0.95 us   execute    3903.8 us
+(b) join, group, tuple     build+compile     2.72 us   execute     308.3 us
+(c) navigation, exists     build+compile     2.68 us   execute     295.5 us
+(d) keyset page            build+compile     0.66 us   execute    7363.5 us
+sink 73510300
+
+=== run 2, 2026-12-08 06:58, after P2-F1 (late rows); another session's build used about 4 cores ===
+shape 0: select json_build_array(r."id", r."version", r."status", r."customer_id", r."note", r."created_at", (select json_build_array(r_0."id", r_0."carrier") from "shipment" r_0 where r_0."order_id" = r."id"))::text from (select r.*, r."created_at" as __k0 from "orders" r where r."status" = $1::text order by r."created_at" desc limit 3) r order by r.__k0 desc
+  params Open
+shape 1: select json_build_array(s1."name", count(*))::text from "orders" r cross join "customer" s1 where r."customer_id" = s1."id" and (s1."name" like $1::text and r."status" = $2::text) group by s1."name" order by s1."name" asc limit 3
+  params customer 1%, Paid
+shape 2: select json_build_array(r."id", r."version", r."status", r."customer_id", r."note", r."created_at", (select json_build_array(r_0."id", r_0."carrier") from "shipment" r_0 where r_0."order_id" = r."id"))::text from "orders" r left join "customer" j1 on j1."id" = r."customer_id" where (j1."name" = $1::text and exists (select 1 from "order_line" j2 where j2."order_id" = r."id" and j2."quantity" >= $2::int4))
+  params customer 7, 3
+shape 3: select json_build_array(r."id", r."version", r."status", r."customer_id", r."note", r."created_at", (select json_build_array(r_0."id", r_0."carrier") from "shipment" r_0 where r_0."order_id" = r."id"))::text from (select r.*, r."created_at" as __k0 from "orders" r order by r."created_at" asc limit 21) r order by r.__k0 asc
+  params 
+rounds 31 (first discarded), 2000 builds and 100 executions per round and shape
+(a) filter, order, limit   build+compile     1.11 us   execute     449.5 us
+(b) join, group, tuple     build+compile     2.07 us   execute     323.8 us
+(c) navigation, exists     build+compile     2.37 us   execute     337.6 us
+(d) keyset page            build+compile     0.68 us   execute     611.6 us
+sink 81508300

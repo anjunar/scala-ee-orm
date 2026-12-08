@@ -6,22 +6,26 @@ The ORM of the Scala EE family: aggregates of property-based Scala 3 classes (Sc
 PostgreSQL 19, one atomic SQL statement and one round trip per ordinary operation, on the JVM, in a native image and on
 Node.js (WebAssembly with JSPI).
 
-State (2026-12-08): architecture draft 0.8 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,
+State (2026-12-08): architecture draft 0.9 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,
 Q-O3 to Q-O6 and Q-O8 to Q-O11 as recommended, Q-O5 as WebAssembly with JSPI (one direct-style `Session`, no
-`AsyncSession`; XR-O1 to the JSON mapper, not sent); Q-O7 and Q-O12: collections and references load on access, in
-chunks set by `@BatchSize` like Hibernate's, fetch plans withdrawn (Q-O2; XR-O2 to Property, XR-O3 to the mapper, not
-sent). Q-O13 (LoadInBatch everywhere) and Q-O14 (@BatchSize counts owners, default 1, Ref.get lazy) as recommended. AP0's first part is done (`docs/ap0/report.md`): G1 met on PostgreSQL 19.0 (`error_on_null` raises
+`AsyncSession`; XR-O1 to the JSON mapper, approved); Q-O7 and Q-O12: collections and references load on access, in
+chunks set by `@BatchSize` like Hibernate's, fetch plans withdrawn (Q-O2; XR-O2 to Property, XR-O3 to the mapper,
+approved). Q-O13 (LoadInBatch everywhere) and Q-O14 (@BatchSize counts owners, default 1, Ref.get lazy) as recommended. AP0's first part is done (`docs/ap0/report.md`): G1 met on PostgreSQL 19.0 (`error_on_null` raises
 22004), the Order slice in `api`, `core`, `jdbc` and `poc-tests` on the JVM, with an ORM-side stand-in for XR-O2
 (`Session.load`, `holder.loaded`). Phase 1 on the JVM is done (`docs/phase1/report.md`, draft 0.8): aggregates of any fixed depth (owned lists, sets, to-one
 entities), value arrays, `jsonb`, `@Embedded`, `saveAll`, `refresh`, `retrying`, read-only sessions, the `Validator` SPI,
-`force_generic_plan` on the ORM's connections (E-O19). 30 tests in `pocTests` (`sbt --server "pocTests/testFull"`; sbt 2
-replays passed tests otherwise). Next: phase 2 (queries).
+`force_generic_plan` on the ORM's connections (E-O19). Phase 2 on the JVM is done (`docs/phase2/report.md`, draft 0.9): the query language
+(`Query`, `Query2` joins, projections, keyset `page`, `sql"…"`, `Session.rows`, bulk `update` and `deleteWhere`), G4 met
+for queries; the owner's twelve decisions of 2026-12-08 are in section 14.2 (pilot as a copy under `pilot/`, npm `pg`
+local only, no local 1.0.0, G3 against Hibernate 7.4 from the Coursier cache). 41 tests in `pocTests`
+(`sbt --server "pocTests/testFull"`; sbt 2 replays passed tests otherwise). Next: phase 3 (schema module) and G3.
 
 The laboratory: a throwaway cluster from PostgreSQL 19's binaries in `target/pg19lab` on 127.0.0.1:54329 (trust; the
 service `postgresql-x64-19` on 5432 and PostgreSQL 18 stay untouched). Start it with
 `pg_ctl -D target/pg19lab -l target/pg19lab.log -o "-p 54329 -c listen_addresses=127.0.0.1 -c shared_buffers=256MB" -w start`
 before `sbt --server "pocTests/test"`. Load runs (benchmarks) only under `C:\Users\Patrick\IdeaProjects\LOADRUN.lock`,
-announced, pinned to the P-cores (0xFFFF). Install nothing.
+announced, pinned to the P-cores (0xFFFF). Install nothing, except npm `pg` into this project's `node_modules` (14.2,
+decision 8).
 
 Everything starts from `docs/ARCHITECTURE.md`; cite its sections and ids (Q-On, A-On, R-On, E-On, XR-On).
 

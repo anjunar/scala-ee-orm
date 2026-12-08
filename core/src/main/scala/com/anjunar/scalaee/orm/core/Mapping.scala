@@ -147,6 +147,19 @@ object Codec:
     "java/time/LocalDate#" -> LocalDate
   )
 
+  /** The codec of a function's declared SQL result type (7.3). */
+  def ofSqlType(t: String): Codec = t match
+    case "text"        => Text
+    case "int4"        => Int4
+    case "int8"        => Int8
+    case "float8"      => Float8
+    case "bool"        => Bool
+    case "numeric"     => Numeric
+    case "uuid"        => Uuid
+    case "timestamptz" => Timestamp
+    case "date"        => LocalDate
+    case other         => throw new MappingException(s"no codec for the SQL type $other")
+
   /** The codec of a value type, or `None` where the type is not a column of AP0. */
   def of(t: Type, mapping: Mapping): Option[Codec] = t match
     case Type.Class(s) =>

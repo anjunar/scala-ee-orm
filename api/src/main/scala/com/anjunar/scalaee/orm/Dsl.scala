@@ -1,0 +1,155 @@
+package com.anjunar.scalaee.orm
+
+import scala.annotation.targetName
+
+import com.anjunar.scalaee.property.Property
+import com.anjunar.scalaee.property.path.{Captured, PathCapture}
+
+// The query language's expressions (docs/ARCHITECTURE.md 7). A query's lambdas are entry points of Property's capture
+// protocol (7.1): their entity parameter is never an object, only the root of paths, and the operators below take
+// paths, not values. Building a query constructs no entity and calls no getter of one.
+
+/** A value expression of type `V`: a captured path, a bound value, an aggregate, a function, a tuple. */
+sealed trait Expr[V]:
+  def ===(v: V): Pred       = Pred.Cmp(this, "=", Expr.Value(v))
+  def =!=(v: V): Pred       = Pred.Cmp(this, "<>", Expr.Value(v))
+  def <(v: V): Pred         = Pred.Cmp(this, "<", Expr.Value(v))
+  def <=(v: V): Pred        = Pred.Cmp(this, "<=", Expr.Value(v))
+  def >(v: V): Pred         = Pred.Cmp(this, ">", Expr.Value(v))
+  def >=(v: V): Pred        = Pred.Cmp(this, ">=", Expr.Value(v))
+  def ===(e: Expr[V]): Pred = Pred.Cmp(this, "=", e)
+  def =!=(e: Expr[V]): Pred = Pred.Cmp(this, "<>", e)
+  def <(e: Expr[V]): Pred   = Pred.Cmp(this, "<", e)
+  def <=(e: Expr[V]): Pred  = Pred.Cmp(this, "<=", e)
+  def >(e: Expr[V]): Pred   = Pred.Cmp(this, ">", e)
+  def >=(e: Expr[V]): Pred  = Pred.Cmp(this, ">=", e)
+  def isNull: Pred          = Pred.IsNull(this, negated = false)
+  def isNotNull: Pred       = Pred.IsNull(this, negated = true)
+  def isIn(vs: Iterable[V]): Pred = Pred.In(this, vs.toVector)
+  def asc: Sort             = Sort(this, ascending = true)
+  def desc: Sort            = Sort(this, ascending = false)
+
+object Expr:
+  /** A path captured at the query's entity: a column, after references and owned entities on the way (7.2). */
+  final case class Path[V](captured: Captured[V]) extends Expr[V]
+  /** A bound parameter, typed by the expression it is compared with. */
+  final case class Value[V](value: V) extends Expr[V]
+  /** `count(*)`, `count(distinct e)`, `min`, `max`, `sum`, `avg`. */
+  final case class Aggregate[V](function: String, argument: Option[Expr[?]], distinct: Boolean) extends Expr[V]
+  /** A PostgreSQL function of the given result type (7.3), e.g. `lower`. */
+  final case class Function[V](name: String, arguments: Vector[Expr[?]], sqlType: String) extends Expr[V]
+  /** The id of the query's source at `slot` (0 the root, 1 a joined source): the target of a join (7.1). */
+  final case class Key[V](slot: Int) extends Expr[V]
+  /** A `sql"…"` fragment of the given SQL result type (7.3); in it `r` is the root, `s1` a joined source. */
+  final case class Raw[V](fragment: Fragment, sqlType: String) extends Expr[V]
+  /** Several expressions as one tuple-typed result (`tuple(a, b)`). */
+  final case class Tuple[V](items: Vector[Expr[?]]) extends Expr[V]
+
+/** A condition. Combined with `&&`, `||` and `!`. */
+sealed trait Pred:
+  def &&(other: Pred): Pred = Pred.And(this, other)
+  def ||(other: Pred): Pred = Pred.Or(this, other)
+  def unary_! : Pred        = Pred.Not(this)
+
+object Pred:
+  final case class Cmp(left: Expr[?], op: String, right: Expr[?]) extends Pred
+  final case class Like(e: Expr[String], pattern: String, caseInsensitive: Boolean) extends Pred
+  final case class IsNull(e: Expr[?], negated: Boolean) extends Pred
+  final case class In(e: Expr[?], values: Vector[Any]) extends Pred
+  final case class And(a: Pred, b: Pred) extends Pred
+  final case class Or(a: Pred, b: Pred) extends Pred
+  final case class Not(p: Pred) extends Pred
+  /** A `sql"…"` condition (7.3): `r` is the root's alias, `s1` a joined source's; arguments are bound parameters. */
+  final case class Raw(fragment: Fragment) extends Pred
+  /** Some element of the owned collections the predicate's paths walk through (`each`) fulfils it (7.2, 7.3). */
+  final case class Exists(p: Pred) extends Pred
+
+/** An order key. */
+final case class Sort(e: Expr[?], ascending: Boolean)
+
+/** One assignment of a bulk update (7.3). */
+final case class Assign(target: Expr.Path[?], value: Any)
+
+// The path markers, so that one import of this package serves a query: `o.lines.each.quantity` (7.2).
+export com.anjunar.scalaee.property.path.{each, eachKey, eachValue}
+
+// ---- operators on the entity's properties: each captures its path (7.1) ------------------------------------------
+
+extension [T](inline p: Property[T])
+  inline def ===(v: T): Pred      = Pred.Cmp(Expr.Path(PathCapture.path[T](p)), "=", Expr.Value(v))
+  inline def =!=(v: T): Pred      = Pred.Cmp(Expr.Path(PathCapture.path[T](p)), "<>", Expr.Value(v))
+  inline def <(v: T): Pred        = Pred.Cmp(Expr.Path(PathCapture.path[T](p)), "<", Expr.Value(v))
+  inline def <=(v: T): Pred       = Pred.Cmp(Expr.Path(PathCapture.path[T](p)), "<=", Expr.Value(v))
+  inline def >(v: T): Pred        = Pred.Cmp(Expr.Path(PathCapture.path[T](p)), ">", Expr.Value(v))
+  inline def >=(v: T): Pred       = Pred.Cmp(Expr.Path(PathCapture.path[T](p)), ">=", Expr.Value(v))
+  inline def isIn(vs: Iterable[T]): Pred = Pred.In(Expr.Path(PathCapture.path[T](p)), vs.toVector)
+  /** The path as a typed expression, for projections, grouping and comparisons between columns (7.1). */
+  inline def col: Expr[T]         = Expr.Path(PathCapture.path[T](p))
+  inline def asc: Sort            = Sort(Expr.Path(PathCapture.path[T](p)), ascending = true)
+  inline def desc: Sort           = Sort(Expr.Path(PathCapture.path[T](p)), ascending = false)
+  /** An assignment of a bulk update. */
+  inline def :=(v: T): Assign     = Assign(Expr.Path(PathCapture.path[T](p)), v)
+
+extension (inline p: Property[String])
+  infix inline def like(pattern: String): Pred  = Pred.Like(Expr.Path(PathCapture.path[String](p)), pattern, caseInsensitive = false)
+  infix inline def ilike(pattern: String): Pred = Pred.Like(Expr.Path(PathCapture.path[String](p)), pattern, caseInsensitive = true)
+
+extension (inline p: Property[Option[String]])
+  @targetName("optionLike") infix inline def like(pattern: String): Pred =
+    Pred.Like(Expr.Path(PathCapture.path[Option[String]](p)).asInstanceOf[Expr[String]], pattern, caseInsensitive = false)
+  @targetName("optionIlike") infix inline def ilike(pattern: String): Pred =
+    Pred.Like(Expr.Path(PathCapture.path[Option[String]](p)).asInstanceOf[Expr[String]], pattern, caseInsensitive = true)
+
+extension [T](inline p: Property[Option[T]])
+  inline def isEmpty: Pred   = Pred.IsNull(Expr.Path(PathCapture.path[Option[T]](p)), negated = false)
+  inline def isDefined: Pred = Pred.IsNull(Expr.Path(PathCapture.path[Option[T]](p)), negated = true)
+
+extension [R <: Root](inline p: Property[Ref[R]])
+  /** The reference points at `target` (its foreign key, no join). */
+  inline def is(target: R): Pred  = Pred.Cmp(Expr.Path(PathCapture.path[Ref[R]](p)), "=", Expr.Value(Ref.of(target)))
+  @targetName("refIsEmpty") inline def isEmpty: Pred     = Pred.IsNull(Expr.Path(PathCapture.path[Ref[R]](p)), negated = false)
+  @targetName("refIsDefined") inline def isDefined: Pred = Pred.IsNull(Expr.Path(PathCapture.path[Ref[R]](p)), negated = true)
+
+// ---- functions, aggregates, tuples -------------------------------------------------------------------------------
+
+/** Some element of the owned collections the predicate walks with `each` fulfils it: `exists(o.lines.each.quantity > 5)`. */
+def exists(p: Pred): Pred = Pred.Exists(p)
+
+def count: Expr[Long]                         = Expr.Aggregate("count", None, distinct = false)
+def countDistinct[V](e: Expr[V]): Expr[Long]  = Expr.Aggregate("count", Some(e), distinct = true)
+def min[V](e: Expr[V]): Expr[V]               = Expr.Aggregate("min", Some(e), distinct = false)
+def max[V](e: Expr[V]): Expr[V]               = Expr.Aggregate("max", Some(e), distinct = false)
+def sum[V](e: Expr[V]): Expr[BigDecimal]      = Expr.Aggregate("sum", Some(e), distinct = false)
+def avg[V](e: Expr[V]): Expr[BigDecimal]      = Expr.Aggregate("avg", Some(e), distinct = false)
+def lower(e: Expr[String]): Expr[String]      = Expr.Function("lower", Vector(e), "text")
+def upper(e: Expr[String]): Expr[String]      = Expr.Function("upper", Vector(e), "text")
+
+def tuple[A, B](a: Expr[A], b: Expr[B]): Expr[(A, B)]                               = Expr.Tuple(Vector(a, b))
+def tuple[A, B, C](a: Expr[A], b: Expr[B], c: Expr[C]): Expr[(A, B, C)]             = Expr.Tuple(Vector(a, b, c))
+def tuple[A, B, C, D](a: Expr[A], b: Expr[B], c: Expr[C], d: Expr[D]): Expr[(A, B, C, D)] = Expr.Tuple(Vector(a, b, c, d))
+
+// ---- PostgreSQL itself: sql"…" (7.3) -------------------------------------------------------------------------------
+
+/** SQL text with bound arguments, never spliced: `sql"r.note ~ ${pattern}"`. Usable as a condition (`raw`), as a typed
+  * expression (`rawExpr`) and as a statement of its own (`Session.rows`).
+  */
+final case class Fragment(parts: Seq[String], args: Seq[Any])
+
+object Fragment:
+  /** An argument as a text parameter: PostgreSQL types it from its context. */
+  def text(arg: Any): String | Null = arg match
+    case null                 => null
+    case None                 => null
+    case Some(x)              => text(x)
+    case r: Ref[?]            => r.id.map(_.toString).orNull
+    case e: scala.reflect.Enum => e.toString
+    case i: java.time.Instant => i.toString
+    case other                => other.toString
+
+extension (sc: StringContext) def sql(args: Any*): Fragment = Fragment(sc.parts, args)
+
+/** A `sql"…"` condition inside a query's lambda. */
+def raw(f: Fragment): Pred = Pred.Raw(f)
+
+/** A `sql"…"` expression of the SQL type `sqlType` (`text`, `int8`, `numeric`, …). */
+def rawExpr[V](f: Fragment, sqlType: String): Expr[V] = Expr.Raw(f, sqlType)

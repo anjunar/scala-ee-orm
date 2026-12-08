@@ -5,7 +5,7 @@ import java.util.UUID
 import scala.collection.mutable
 
 import com.anjunar.scalaee.json.Json
-import com.anjunar.scalaee.orm.core.{CollectionMapping, ColumnMapping, EntityMapping, Mapping, RefBinder, Statements}
+import com.anjunar.scalaee.orm.core.{CollectionMapping, Codec, ColumnMapping, Compiled, EntityMapping, Mapping, QueryCompiler, RefBinder, Statements}
 import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, SqlFailure, Validator}
 import com.anjunar.scalaee.property.{ListProperty, Observable, SetProperty, Subscription}
 import com.anjunar.scalaee.property.internal.Context
@@ -21,6 +21,11 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
 
   def statements(root: EntityMapping): Statements = synchronized:
     texts.getOrElseUpdate(root.descriptor.id.value, new Statements(root))
+
+  private val compilers = mutable.HashMap.empty[String, QueryCompiler]
+
+  def compiler(root: EntityMapping): QueryCompiler = synchronized:
+    compilers.getOrElseUpdate(root.descriptor.id.value, new QueryCompiler(root))
 
   def mappingOf(d: ClassDescriptor[?]): EntityMapping = synchronized(mapping.of(d))
 
@@ -342,6 +347,75 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   extension [E](holder: SetProperty[E])
     def loaded: SetProperty[E] = { loadedHolder(holder); holder }
+
+  // ---- queries (7) -------------------------------------------------------------------------------------------------
+
+  /** A query for whole roots (7.3). Building it sends nothing. */
+  def query[T <: Root](using t: TypeToken[T]): Query[T] =
+    new Query[T](QueryBase(this, db.mappingOf(Reflection.of[T]), Vector.empty, Vector.empty, Vector.empty, None, None))
+
+  /** A bulk update of `T`'s table (7.3). */
+  def update[T <: Root](using t: TypeToken[T]): Update[T] =
+    new Update[T](this, db.mappingOf(Reflection.of[T]), Vector.empty, Vector.empty)
+
+  /** A bulk delete of the roots that match (7.3); their owned rows go by cascade. Answers how many. Instances loaded
+    * before are not touched; saving one is stale.
+    */
+  inline def deleteWhere[T <: Root](inline body: T => Pred)(using t: TypeToken[T]): Int =
+    deleteMatching[T](com.anjunar.scalaee.property.path.PathCapture.rooted1[T, Pred](body))
+
+  def deleteMatching[T <: Root](p: Pred)(using t: TypeToken[T]): Int =
+    val m = db.mappingOf(Reflection.of[T])
+    val c = compilerOf(m).delete(Seq(p))
+    checkOpen(s"delete ${m.descriptor.name}")
+    run(c.sql, c.params.asInstanceOf[Seq[String]], f =>
+      if f.sqlState == "23503" then new StillReferenced(f.constraint.getOrElse("?"), f) else defaultError(f)).head.nn.toInt
+
+  private[orm] def compilerOf(m: EntityMapping): QueryCompiler = db.compiler(m)
+  private[orm] def rootRow(m: EntityMapping, alias: String): String = db.statements(m).rootRowAt(alias)
+  private[orm] def mappingFor[T <: Root](using t: TypeToken[T]): EntityMapping = db.mappingOf(Reflection.of[T])
+
+  /** PostgreSQL itself (7.3): the rows of a `sql"…"` statement as JSON objects, one per row, keyed by column name. Its
+    * arguments are bound parameters, never spliced. Nothing comes into the identity map.
+    */
+  def rows(f: Fragment): Vector[Json.Obj] =
+    val b      = new StringBuilder
+    val params = Vector.newBuilder[String | Null]
+    f.parts.zipWithIndex.foreach { (part, i) =>
+      if i > 0 then { params += Fragment.text(f.args(i - 1)); b.append('$').append(i) }
+      b.append(part)
+    }
+    runQuery(Compiled(s"select row_to_json(q)::text from ($b) q", params.result()), "sql")
+      .map(r => Json.parse(r.nn).asInstanceOf[Json.Obj])
+
+  private[orm] def queryPairs(a: EntityMapping, b: EntityMapping, c: Compiled): Vector[(Root, Root)] =
+    runQuery(c, s"query ${a.descriptor.name} join ${b.descriptor.name}").map { r =>
+      val v = Json.parse(r.nn).asInstanceOf[Json.Arr].elements
+      (hydrateRoot(a, v(0).asInstanceOf[Json.Arr].elements), hydrateRoot(b, v(1).asInstanceOf[Json.Arr].elements))
+    }
+
+  private def runQuery(c: Compiled, what: => String): Vector[String | Null] =
+    checkOpen(what)
+    checkMayWait(what)
+    run(c.sql, c.params.asInstanceOf[Seq[String]])
+
+  private[orm] def queryRoots(m: EntityMapping, c: Compiled): Vector[Root] =
+    runQuery(c, s"query ${m.descriptor.name}").map(r => hydrateRoot(m, Json.parse(r.nn).asInstanceOf[Json.Arr].elements))
+
+  private[orm] def queryPage(m: EntityMapping, c: Compiled): Vector[(Root, Vector[Json])] =
+    runQuery(c, s"page ${m.descriptor.name}").map { r =>
+      val v = Json.parse(r.nn).asInstanceOf[Json.Arr].elements
+      (hydrateRoot(m, v(0).asInstanceOf[Json.Arr].elements), v(1).asInstanceOf[Json.Arr].elements)
+    }
+
+  private[orm] def queryCount(c: Compiled): Long = runQuery(c, "count").head.nn.toLong
+
+  private[orm] def queryRows(c: Compiled): Vector[Vector[Json]] =
+    runQuery(c, "select").map(r => Json.parse(r.nn).asInstanceOf[Json.Arr].elements)
+
+  private[orm] def decode(j: Json, codec: Option[Codec]): Any = codec match
+    case Some(c) => if j == Json.Null && !c.nullable then null else c.decode(j, binder)
+    case None    => j
 
   // ---- saving (4.3, 5.2) -------------------------------------------------------------------------------------------
 

@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.8 · 8 December 2026**
+**Draft 0.9 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -19,7 +19,9 @@ E-O16 to E-O18): G1 met, the assertion of 5.4 verified, and the Order slice buil
 ORM-side stand-in for XR-O2. Draft 0.8 records phase 1 on the JVM (`docs/phase1/report.md`, E-O19, E-O20): aggregates
 of any fixed depth with owned lists, sets and to-one entities, value arrays, `jsonb`, `@Embedded`, `saveAll`, `refresh`,
 `retrying`, read-only sessions, validation before SQL, and `plan_cache_mode = force_generic_plan` for the ORM's
-connections (5.5 point 3). The database experiments belong to draft 0.2. The new evidence comes from
+connections (5.5 point 3). Draft 0.9 records phase 2 on the JVM (`docs/phase2/report.md`, E-O21, E-O22): the query language of 7 with
+joins, projections, keyset paging, `sql"…"` and bulk statements, G4 met for queries, and the owner's twelve decisions
+of 8 December 2026 on the ORM's open points (section 14.2). The database experiments belong to draft 0.2. The new evidence comes from
 the sibling projects (E-O11 to E-O13), and the integrated ORM still needs the tests in section 15.
 [Draft 0.1](Scala-EE-ORM-Architecture.md) is preserved for comparison in Appendix A.
 
@@ -708,7 +710,7 @@ regardless of parser choice. Include large integers, exact decimals and nested `
 
 ### 7.1 Capturing a query
 
-**[P]** This is the ORM side of Property's Q-P54 proposal. A query parameter names a source in a query.
+**[V]** This is the ORM side of Property's Q-P54 proposal; the owner decided that the ORM uses `PropertyPath` (14.2, decision 12). A query parameter names a source in a query.
 Building a query constructs no entities, allocates no entity ids and invokes no model getters. Property
 supplies the structural model. The ORM owns physical names, ownership, foreign keys, SQL aliases, expressions
 and parameters. This revision leaves the sibling projects' decisions unchanged.
@@ -780,7 +782,7 @@ path in a query. A query join alone never marks a reference or a collection as l
 E-O7 measured a different implementation that constructed aliases. Its PostgreSQL results and timings
 remain a baseline. AP0 G4 must establish the new implementation's behaviour and cost.
 
-### 7.3 Query operations **[P]**
+### 7.3 Query operations **[V]**
 
 | Need (2.2) | Form |
 |---|---|
@@ -791,6 +793,12 @@ remain a baseline. AP0 G4 must establish the new implementation's behaviour and 
 | PostgreSQL itself | Functions and operators as typed expressions (`similarity`, `ilike`, array and `jsonb` operators, `distinct on`, window functions, CTEs) |
 | Anything else | `sql"…"` with bound parameters and a typed result, composable with DSL expressions |
 | Bulk change | `update[T].set(…).where(…)`, `delete[T].where(…)`: on a root table the version is bumped; loaded instances are not touched and say so by a stale save |
+
+Built in phase 2 (`docs/phase2/report.md`, E-O22): every row of the table except typed forms for `distinct on`, window
+functions, CTEs and operators (P2-F4), which `sql"…"` serves, and projections into a case class (P2-F5). A `sql"…"`
+refers to the root as `r` and a joined source as `s1`. With a limit the roots are found, ordered and cut before their
+rows are built (late rows, P2-F1). Building and compiling a query costs 1 to 3 µs, so compiled queries are not cached
+(E-O21). The bulk delete is spelled `deleteWhere[T](o => …)`.
 
 ---
 
@@ -1040,7 +1048,7 @@ as Hibernate's `@BatchSize`. That reopens what Q-O2 and 3.1 decided; Q-O12 asks 
 
 ### 14.1 Requests to sibling projects
 
-**XR-O2, to Scala EE Property** (Q-O12): a collection holder (`ListProperty`, `SetProperty`, `MapProperty`) with a
+**XR-O2, to Scala EE Property** (Q-O12): **approved by the owner (14.2, decision 1).** A collection holder (`ListProperty`, `SetProperty`, `MapProperty`) with a
 state "not loaded" and a loader the ORM sets: the first read or write calls the loader, which fills the holder
 without events (as hydration, Property 14.2), then the operation proceeds; `isLoaded` tells the state. The ORM also
 needs to know whether the holder is inside a batch or a listener (Q-O13). This is the kind of change Q-O1 avoided for
@@ -1049,16 +1057,35 @@ ORM (E-O17, `docs/ap0/report.md` 4): the state beside the holder, access through
 a write to an unloaded holder refused; it reads Property's `internal.Context` for Q-O13, which a public query would
 replace.
 
-**XR-O3, to Scala EE JSON Mapper** (Q-O12): `write` reads only what the view selects, so a view without a collection
+**XR-O3, to Scala EE JSON Mapper** (Q-O12): **approved (14.2, decision 3).** `write` reads only what the view selects, so a view without a collection
 loads nothing; phase 1 of a merge reads every target collection the document names, so that loads happen there and
 never in phase 2 (4.2). Asked: confirm both as rules, and that a resolver round may meet a target whose collections
 are unloaded. Not sent.
 
-**XR-O1, to Scala EE JSON Mapper** (Q-O5): with direct style on Node.js the ORM's resolver suspends under JSPI
+**XR-O1, to Scala EE JSON Mapper** (Q-O5): **approved (14.2, decision 2).** With direct style on Node.js the ORM's resolver suspends under JSPI
 inside phase 1, between rounds. The mapper keeps its synchronous `EntityResolver`; no asynchronous `prepare` is
 needed for 1.0. Asked: close R-J13 as not occurring and record A-J10 as not needed for 1.0, and state in 9.4 that a
 resolver may suspend between rounds but never in phase 2. Nothing in the mapper's code changes. Not sent; the
 coordinator passes it on.
+
+### 14.2 The owner's decisions on the ORM's open points (E-O22)
+
+On 8 December 2026 the coordinator put twelve points to the owner; he answered "alles wie empfohlen":
+
+| # | Point | Decision |
+|---|---|---|
+| 1 | XR-O2, the unloaded state of Property's collection holders | Approved; the session working on Property core builds it. The ORM keeps its stand-in (`Session.load`, `holder.loaded`) until it is in Property 1.0.0-SNAPSHOT, then switches |
+| 2 | XR-O1 to the JSON mapper | Approved; the mapper's session records it. The ORM does not edit the mapper |
+| 3 | XR-O3 to the JSON mapper | Approved, as 2 |
+| 4 | Release order | The ORM (and Property's policy module) may follow the family's first joint release |
+| 5 | Policy questions Q-PP5, Q-PP7 to Q-PP10, Q-PP12 | As built; recorded in the policy module's PP5 |
+| 6 | Policy budgets B-PP1 to B-PP4 | As proposed; recorded in PP5 |
+| 7 | G3 | Fetch Hibernate 7.4 into the local Coursier cache and compare on loopback, pinned, under LOADRUN.lock; the missing network hop is stated with the result |
+| 8 | Node.js driver | npm `pg` installed locally into the project (`node_modules`, not committed), not globally |
+| 9 | Pilot (phase 5) | A copy of one bounded context under `pilot/` plus a patch; the application's repository stays untouched |
+| 10 | Version | No local 1.0.0; 1.0.0-SNAPSHOT until the joint release |
+| 11 | Stray folders `C:\tmp_bindings`, `C:\tmp_startup-errors` | To be deleted after a check; they did not exist (checked on C:, D:, under IdeaProjects and Git's root) |
+| 12 | Property Q-P54 | The ORM uses `PropertyPath` (7.1, 7.2) |
 
 ---
 
@@ -1093,7 +1120,9 @@ the required entry point and reference SPI.
 
 **State (2026-12-08, `docs/ap0/report.md`).** G1 met. G2's JVM part (pgJDBC on HotSpot) and G4's loading half met
 with the stand-in for XR-O2 (E-O17). G2 on native image and Node.js, G3, G4's queries and G5 are open. Phase 1 on the
-JVM is done (`docs/phase1/report.md`, E-O19, E-O20); phase 2 is next.
+JVM is done (`docs/phase1/report.md`, E-O19, E-O20); phase 2 too (`docs/phase2/report.md`, E-O21, E-O22):
+G4 is met for queries on the JVM except the application's own query shapes, which come with the pilot (P2-F8). Next:
+phase 3 and G3.
 
 ### Implementation phases
 
@@ -1135,6 +1164,8 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O18 | exp | E-O2, E-O3, E-O6 repeated on 19.0 with the same results; E-O4 and E-O5 repeated as a pinned load run, same ordering | `ap0/evidence/*-pg19.txt` |
 | E-O19 | exp | `plan_cache_mode` `auto` against `force_generic_plan` on the phase-1 aggregate: 300 rounds of fresh connections (A/B) and a steady state, pinned under LOADRUN.lock | `phase1/evidence/E-O19-plan-cache-pg19.txt`, `poc-tests/…/PlanCacheBench.scala` |
 | E-O20 | code, test | Phase 1 on the JVM: aggregates of any fixed depth, owned sets and to-one entities, value arrays, `jsonb`, `@Embedded`, `saveAll`, `refresh`, `retrying`, read-only sessions, validation hook, `Uuid7` from a cryptographic source; 30 tests against 19.0; the statement texts | `phase1/report.md`, `phase1/evidence/statements.sql` |
+| E-O21 | exp | Building and compiling a query against executing it, four shapes (E-O7's (a) and (b) among them) on 2,000 orders, before and after late rows (P2-F1); pinned under LOADRUN.lock | `phase2/evidence/E-O21-query-cost-pg19.txt`, `poc-tests/…/QueryBench.scala` |
+| E-O22 | code, test, decision | Phase 2 on the JVM: the query language (7.3), 11 tests against 19.0 (41 in all); the owner's twelve decisions of 2026-12-08, "alles wie empfohlen", passed on by the coordinator | `phase2/report.md`, section 14.2 |
 | E-O15 | decision | The owner's answers of 2026-12-08: Q-O7 ("Eine Collection sollte immer 0 sein, bis man drauf zugreift …"), Q-O12 "B", Q-O13 and Q-O14 "ja passt" (as recommended), passed on by the coordinator | This document, 4.2 and 14 |
 | E-O13 | doc, report | Servlet Q-S1, contracts A–C, request setup, XR-S3 and XR-S7. S0 experiment 1 exercised the shared core on four targets. It included no ORM driver | [Decisions](../../scala-ee-servlet/docs/evidence/E-S3-owner-decisions.md), [Servlet 7.3 and 12.5–12.6](../../scala-ee-servlet/docs/ARCHITECTURE.md), [S0 results](../../scala-ee-servlet/docs/s0/evidence/exp1/summary.txt) |
 
@@ -1163,6 +1194,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 
 | Draft | Date | What changed |
 |---|---|---|
+| 0.9 | 2026-12-08 | Phase 2 on the JVM (E-O21, E-O22, `docs/phase2/report.md`): header; 7.1 verified (Q-P54 decided); 7.3 verified with what is built; 14.1 XR-O1 to XR-O3 approved; new 14.2 with the owner's twelve decisions; the state in 15 |
 | 0.8 | 2026-12-08 | Phase 1 on the JVM (E-O19, E-O20, `docs/phase1/report.md`): header; 3.1 rule 4, 3.4, 4.2, 4.3, 5.5 point 3, 5.6 and 8.3 verified or settled; the state in 15 |
 | 0.7 | 2026-12-08 | AP0's first part (E-O16 to E-O18, `docs/ap0/report.md`): 5.4 and 11 verified on 19 (SQLSTATE 22004), A-O1 verified, G1 met, the state of AP0 in 15, XR-O2's stand-in noted in 14.1 |
 | 0.6 | 2026-12-08 | Q-O13 (`LoadInBatch` on every platform) and Q-O14 (`@BatchSize` counts owners, default 1, `Ref.get` loads on access) decided as recommended (E-O15): header, 4.2, 14 |

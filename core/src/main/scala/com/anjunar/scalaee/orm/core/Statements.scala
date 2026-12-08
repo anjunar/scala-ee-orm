@@ -30,6 +30,12 @@ final class Statements(val root: EntityMapping):
   private def recordset(extra: Seq[String], columns: Seq[ColumnMapping]): String =
     (extra ++ columns.map(c => s"${c.quoted} ${c.codec.sqlType}")).mkString("(", ", ", ")")
 
+  /** The JSON row of a root at alias `r`, as `loadRoots` answers it (for queries, 7.3). */
+  val rootRow: String = row("r", root)
+
+  /** The JSON row of a root at another alias (a joined source, 7.1). */
+  def rootRowAt(alias: String): String = if alias == "r" then rootRow else row(alias, root)
+
   /** The roots with their columns and owned to-one entities, for `$1::uuid[]` (4.2: collections stay unloaded). */
   val loadRoots: String =
     s"select ${row("r", root)}::text from ${root.quotedTable} r where r.${root.id.quoted} = any($$1::uuid[])"
