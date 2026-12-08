@@ -41,13 +41,23 @@ media.data.set(Deferred.of(bytes))         // a new value, written by the next s
 * One statement per value, not chunks of `@BatchSize`: a medium's bytes are read one at a time (served per request),
   and a chunk of several media's bytes would be the cost this type exists to avoid.
 
-## A change beside: an update sends only its changed columns
+## What an update sends, measured (E-O44)
 
-A save of an existing row sent every column's value in its JSON parameter and applied only the changed ones (the
-masks of 5.3). With a deferred column that would have meant reading the value to send it unused. An update now sends
-the changed columns only, on both databases and for owned rows too; the statements are unchanged (a missing field is
-NULL in the recordset and masked out). A smaller parameter for every update with unchanged columns.
+A save of an existing row sends every column's value in its JSON parameter and applies the changed ones (the masks of
+5.3). With a deferred column that would mean reading the value to send it unused. The first build (9bead79) sent only
+the changed columns. The coordinator asked whether that costs plan reuse: it does not, the statement texts are fixed per
+aggregate (`PostgresStatements.update`, `SqliteStatements.updateSteps` are values built once; only the parameter's
+content differs), so G3's scenarios have the same statements as before. But it was measured anyway, and it was slower:
 
+| G3 save, p50 ORM / Hibernate 7.4 | pair 1 | pair 2 | pair 3 | mean |
+|---|---|---|---|---|
+| changed columns only | 1.46 | 1.40 | 1.41 | 1.42 |
+| every column | 1.35 | 1.38 | 1.37 | 1.37 |
+
+Three alternating pairs, `g3Bench 21 50 reuse`, the forked JVM and the laboratory's postmaster pinned to the P-cores
+under `LOADRUN.lock` (`evidence/E-O44-update-shape-ab.txt`). The absolute medians and the p99 agree in every pair.
+**Decision:** an update sends every column again, as before WP12b, except a deferred column it does not write (one
+filter, only for classes that have one). Sent unchanged, a deferred column would be read for nothing.
 ## Gates
 
 * `pocTests`, `Wp12bSuite` on PostgreSQL and SQLite: the schema (column types, nullability), the statement texts of

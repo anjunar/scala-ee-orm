@@ -336,6 +336,8 @@ final class ColumnMapping(val property: LogicalProperty[Any], val column: String
   /** Whether a localized column has an index per locale (WP2). */
   private[orm] var localeIndexed: Boolean = false
   def name: String        = (via.map(_.name) :+ property.name).mkString(".")
+  /** A `Deferred[T]` column (WP12b), optional or not. */
+  val deferred: Boolean   = Codec.deferredOf(codec).isDefined
   def quoted: String      = Mapping.quote(column)
   private def holderOf(entity: Any): Any = if via.isEmpty then entity else via.foldLeft(entity)((x, p) => p.get(x))
   def read(owner: Any): Json = codec.encode(value(owner))

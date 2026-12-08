@@ -1,0 +1,93 @@
+E-O44: the save with changed columns only (B, 9bead79) against the full-column save (A, the same tree with the two lines of 9bead79 reverted)
+command: sbt --server -batch "g3Bench/runMain g3.g3Bench 21 50 reuse" in each tree, alternating B1 A1 B2 A2 B3 A3; forked JVM and the laboratory's postmaster with its processes pinned to 0xFFFF; under LOADRUN.lock, 2026-12-08 21:2x
+
+== B1
+java 25.0.4.1, orders 5000, rounds 21 (first discarded), 50 operations per round, workload and contender
+(P) a page of 50 orders with shipment, lines (chunks of 16 owners) and discounts (chunks of 32 owners)
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1971.2     3114.1       12.33     1228.7
+Hibernate 7.4        1709.0     3681.5       12.33      653.7
+JDBC by hand          871.6     1173.5       10.81      157.2
+(S) load one order with its lines, change a line and the note, add a line with a discount or remove the last, save
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1111.7     1884.6        3.00       67.7
+Hibernate 7.4         759.4     2598.5        8.52       52.0
+JDBC by hand          321.4      579.3        5.52        5.9
+ORM: waiting for statements (lease, round trip, text rows) 77 % of the page time, 85 % of the save time
+sink 41718113
+
+== A1
+java 25.0.4.1, orders 5000, rounds 21 (first discarded), 50 operations per round, workload and contender
+(P) a page of 50 orders with shipment, lines (chunks of 16 owners) and discounts (chunks of 32 owners)
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1973.0     3864.0       12.64     1245.5
+Hibernate 7.4        1776.2     3914.5       12.62      656.1
+JDBC by hand          894.8     1283.3       10.82      159.3
+(S) load one order with its lines, change a line and the note, add a line with a discount or remove the last, save
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1074.5     1825.3        3.00       69.7
+Hibernate 7.4         794.9     2469.9        8.52       53.0
+JDBC by hand          328.5      604.9        5.52        6.0
+ORM: waiting for statements (lease, round trip, text rows) 76 % of the page time, 85 % of the save time
+sink 43065491
+
+== B2
+java 25.0.4.1, orders 5000, rounds 21 (first discarded), 50 operations per round, workload and contender
+(P) a page of 50 orders with shipment, lines (chunks of 16 owners) and discounts (chunks of 32 owners)
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  2139.6     3568.3       13.09     1272.3
+Hibernate 7.4        1942.5     4474.7       13.07      664.9
+JDBC by hand          927.9     1556.6       10.86      161.3
+(S) load one order with its lines, change a line and the note, add a line with a discount or remove the last, save
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1152.3     2007.6        3.00       70.4
+Hibernate 7.4         821.8     2752.4        8.52       53.9
+JDBC by hand          354.8      605.6        5.52        6.0
+ORM: waiting for statements (lease, round trip, text rows) 76 % of the page time, 84 % of the save time
+sink 44412869
+
+== A2
+java 25.0.4.1, orders 5000, rounds 21 (first discarded), 50 operations per round, workload and contender
+(P) a page of 50 orders with shipment, lines (chunks of 16 owners) and discounts (chunks of 32 owners)
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  2005.8     3327.7       13.21     1286.9
+Hibernate 7.4        1776.4     4059.3       13.21      672.0
+JDBC by hand          880.6     1247.8       11.03      163.3
+(S) load one order with its lines, change a line and the note, add a line with a discount or remove the last, save
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1036.2     1911.4        3.00       72.3
+Hibernate 7.4         752.7     2597.7        8.52       54.9
+JDBC by hand          323.3      553.6        5.52        6.1
+ORM: waiting for statements (lease, round trip, text rows) 77 % of the page time, 85 % of the save time
+sink 45760247
+
+== B3
+java 25.0.4.1, orders 5000, rounds 21 (first discarded), 50 operations per round, workload and contender
+(P) a page of 50 orders with shipment, lines (chunks of 16 owners) and discounts (chunks of 32 owners)
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1902.3     3908.5       13.21     1298.9
+Hibernate 7.4        1725.8     3396.2       13.21      677.7
+JDBC by hand          879.5     1295.9       11.22      165.8
+(S) load one order with its lines, change a line and the note, add a line with a discount or remove the last, save
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1059.0     2156.2        3.00       73.2
+Hibernate 7.4         752.1     2509.6        8.52       55.7
+JDBC by hand          314.5      579.0        5.52        6.2
+ORM: waiting for statements (lease, round trip, text rows) 77 % of the page time, 87 % of the save time
+sink 47107625
+
+== A3
+java 25.0.4.1, orders 5000, rounds 21 (first discarded), 50 operations per round, workload and contender
+(P) a page of 50 orders with shipment, lines (chunks of 16 owners) and discounts (chunks of 32 owners)
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1914.5     3615.7       13.21     1314.9
+Hibernate 7.4        1694.5     3676.2       13.21      685.4
+JDBC by hand          870.0     1318.9       11.22      166.7
+(S) load one order with its lines, change a line and the note, add a line with a discount or remove the last, save
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1029.0     1818.3        3.00       74.9
+Hibernate 7.4         749.0     2644.6        8.52       56.7
+JDBC by hand          307.4      585.8        5.52        6.3
+ORM: waiting for statements (lease, round trip, text rows) 78 % of the page time, 86 % of the save time
+sink 48455003
+
