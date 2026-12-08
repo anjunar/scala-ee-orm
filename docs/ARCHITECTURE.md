@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.24 · 8 December 2026**
+**Draft 0.25 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -21,7 +21,7 @@ of any fixed depth with owned lists, sets and to-one entities, value arrays, `js
 `retrying`, read-only sessions, validation before SQL, and `plan_cache_mode = force_generic_plan` for the ORM's
 connections (5.5 point 3). Draft 0.9 records phase 2 on the JVM (`docs/phase2/report.md`, E-O21, E-O22): the query language of 7 with
 joins, projections, keyset paging, `sql"…"` and bulk statements, G4 met for queries, and the owner's twelve decisions
-of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. Draft 0.12 records G3 on loopback (`docs/g3/report.md`, E-O23, E-O27). Draft 0.13 records phase 4 (`docs/phase4/report.md`, E-O28, E-O29): the same `Session` on Node.js linked to WebAssembly and in a native image (G2 for the runtimes), the changes `save` returns, save observers, and the validation, CDI, JSON mapper and servlet modules. Draft 0.14 records phase 5 (`docs/phase5/report.md`, E-O30): tenants (8.1), localized text (8.2), single-table inheritance (3.5) and the pilot, the application's gallery ported under `pilot/`. Draft 0.15 records Property Policy's PP4 on the ORM (`docs/pp4/report.md`, E-O31): the module `scala-ee-orm-policy` (XR-PP2), and `Ref.id` a stored value. Draft 0.16 records the owner's decision on XR-O4 (14.1, 14.2): the mapper's reference SPI comes after 1.0, in the mapper's 1.1. Draft 0.17 records G3-F3 (`docs/perf-alloc/report.md`, E-O32, E-O33): the page allocates 39 % less, 1.9 instead of 3.1 times Hibernate's bytes, and its median is about 10 % shorter. Draft 0.18 records the owner's decision Q-O15 (14.2 point 14, 14.3): in 1.1 an owned entity may name its owner with `@Owner`, set at once when it is added to or removed from its owner's collection; this needs a synchronous hook in Property 1.1 (XR-O5) and a rule in the mapper's 1.1 (XR-O6). 1.0 is unchanged. Draft 0.19 asks Q-O16 (14, 14.4): the owner wants SQLite beside PostgreSQL; the analysis proposes a dialect SPI, keeps the public API free of dialects, and recommends SQLite as a module of 1.1 with the SPI's seams settled before 1.0. Draft 0.20 records the owner's answer (b) and the seam as built: `spi.Dialect`, `Database(source, dialect = Dialect.postgresql)`, PostgreSQL's statements, query rendering, binding, failures and DDL behind it (14.4, E-O35). Draft 0.21 records the owner's decisions on the browser (Q-O17, 14.5): SQLite in a Web Worker, OPFS, one tab, plain JavaScript first, no synchronisation. Draft 0.22 records SQLite on the JVM as built (14.4, `docs/sqlite/report.md`, E-O37) and the owner's decision on schema changes: an ORM DDL manager after `hibernate-ddl-manager` in 1.1, for PostgreSQL and SQLite (14.6, E-O38). Draft 0.23 records SQLite on Node.js (`node:sqlite`, plain JavaScript) and G2's SQLite row (E-O39). Draft 0.24 records the ORM DDL manager's core (14.6, E-O40). The database experiments belong to draft 0.2. The new evidence comes from
+of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. Draft 0.12 records G3 on loopback (`docs/g3/report.md`, E-O23, E-O27). Draft 0.13 records phase 4 (`docs/phase4/report.md`, E-O28, E-O29): the same `Session` on Node.js linked to WebAssembly and in a native image (G2 for the runtimes), the changes `save` returns, save observers, and the validation, CDI, JSON mapper and servlet modules. Draft 0.14 records phase 5 (`docs/phase5/report.md`, E-O30): tenants (8.1), localized text (8.2), single-table inheritance (3.5) and the pilot, the application's gallery ported under `pilot/`. Draft 0.15 records Property Policy's PP4 on the ORM (`docs/pp4/report.md`, E-O31): the module `scala-ee-orm-policy` (XR-PP2), and `Ref.id` a stored value. Draft 0.16 records the owner's decision on XR-O4 (14.1, 14.2): the mapper's reference SPI comes after 1.0, in the mapper's 1.1. Draft 0.17 records G3-F3 (`docs/perf-alloc/report.md`, E-O32, E-O33): the page allocates 39 % less, 1.9 instead of 3.1 times Hibernate's bytes, and its median is about 10 % shorter. Draft 0.18 records the owner's decision Q-O15 (14.2 point 14, 14.3): in 1.1 an owned entity may name its owner with `@Owner`, set at once when it is added to or removed from its owner's collection; this needs a synchronous hook in Property 1.1 (XR-O5) and a rule in the mapper's 1.1 (XR-O6). 1.0 is unchanged. Draft 0.19 asks Q-O16 (14, 14.4): the owner wants SQLite beside PostgreSQL; the analysis proposes a dialect SPI, keeps the public API free of dialects, and recommends SQLite as a module of 1.1 with the SPI's seams settled before 1.0. Draft 0.20 records the owner's answer (b) and the seam as built: `spi.Dialect`, `Database(source, dialect = Dialect.postgresql)`, PostgreSQL's statements, query rendering, binding, failures and DDL behind it (14.4, E-O35). Draft 0.21 records the owner's decisions on the browser (Q-O17, 14.5): SQLite in a Web Worker, OPFS, one tab, plain JavaScript first, no synchronisation. Draft 0.22 records SQLite on the JVM as built (14.4, `docs/sqlite/report.md`, E-O37) and the owner's decision on schema changes: an ORM DDL manager after `hibernate-ddl-manager` in 1.1, for PostgreSQL and SQLite (14.6, E-O38). Draft 0.23 records SQLite on Node.js (`node:sqlite`, plain JavaScript) and G2's SQLite row (E-O39). Draft 0.24 records the ORM DDL manager's core (14.6, E-O40). Draft 0.25 records the browser module as built (14.5, `docs/browser/report.md`, E-O41) and the owner's yes to the Scala hook per revision (14.6, 14.2 point 17). The database experiments belong to draft 0.2. The new evidence comes from
 the sibling projects (E-O11 to E-O13), and the integrated ORM still needs the tests in section 15.
 [Draft 0.1](Scala-EE-ORM-Architecture.md) is preserved for comparison in Appendix A.
 
@@ -1207,7 +1207,7 @@ On 8 December 2026 the coordinator put twelve points to the owner; he answered "
 | 14 | Q-O15, the other side of a connection (14.3) | Not in 1.0. In 1.1 an owned entity may declare its owner with `@Owner`, set at once on add and remove through a hook in Property 1.1 (XR-O5); the mapper never merges it (XR-O6). Decided on a decision card the same day ("@Owner-Feld im Kind, in 1.1") |
 | 15 | Q-O16, SQLite beside PostgreSQL (14.4) | (b): the dialect seam in 1.0, built in draft 0.20; SQLite as a module in 1.1. Decided on a decision card the same day ("Nahtstelle in 1.0, SQLite in 1.1") |
 | 16 | Q-O17, the ORM in the browser (14.5) | Points 1 to 5 and 7 as recommended ("jupp"); point 6: the ORM DDL manager (14.6) |
-| 17 | The ORM DDL manager (14.6) | In 1.1 with SQLite and the browser, for both databases; ORM 1.0 keeps `validate`, `apply-safe` and `plan` for PostgreSQL. Decided on a decision card ("In 1.1 mit SQLite/Browser"). The Scala hook per revision: asked, not answered |
+| 17 | The ORM DDL manager (14.6) | In 1.1 with SQLite and the browser, for both databases; ORM 1.0 keeps `validate`, `apply-safe` and `plan` for PostgreSQL. Decided on a decision card ("In 1.1 mit SQLite/Browser"). The Scala hook per revision: yes ("oh ja", 2026-12-08), built with the other remaining items |
 
 
 ### 14.3 The owner pointer of 1.1 (Q-O15, design sketch)
@@ -1370,6 +1370,17 @@ them the same day ("jupp", all as recommended), point 6 open:
 The npm package `@sqlite.org/sqlite-wasm` may be installed into this project's `node_modules` only (as `pg`, 14.2
 decision 8). Browser work starts when SQLite on the JVM and on Node.js is committed.
 
+**[V]** Draft 0.25, the browser module as built (`docs/browser/report.md`, E-O41): `scala-ee-orm-sqlite-browser`
+(Scala.js) over `@sqlite.org/sqlite-wasm` 3.54.1. `BrowserSqlite.open(file)` takes the Web Lock
+`scala-ee-orm:<directory>` (the VFS `opfs-sahpool` holds every file of its directory, so the directory is the unit),
+installs the VFS and opens the file; a second tab gets `OpenInAnotherTab` at once, or waits with `waitForLock`, and a
+failed opening lets the lock go. After the asynchronous opening everything is synchronous: `BrowserSqliteSource` is
+one connection set up as the other SQLite sources. G2 in a module worker on OPFS, then the DDL manager adopting the
+schema: PASS in Chromium 153 and Firefox 161, the second tab refused; WebKit (Playwright's Windows build, 26.6) has no
+synchronous access handles in OPFS and passes with a database in memory; Safari on macOS is not checked here (no Mac).
+On Node.js the same module runs in memory as a row of `conformanceCheck` (`node-wasm-sqlite`). Plain JavaScript, an
+ES module; WebAssembly output later (point 5).
+
 ### 14.6 The ORM DDL manager (1.1)
 
 **[D]** In 1.1, with SQLite and the browser, for PostgreSQL and SQLite (the owner, 2026-12-08, on a decision card: "In
@@ -1390,9 +1401,10 @@ PostgreSQL. The model is the application's `hibernate-ddl-manager` 1.2.1 (read, 
   `BEGIN EXCLUSIVE`. Approvals in the application's code where no operator is (the browser), and, optionally, data
   declared a cache: an unapproved change then drops and recreates the database instead of failing the start. An sbt
   task for the preview beside `ormValidate`.
-* **Asked, not answered.** A Scala hook per revision for data changes a backfill cannot express. The design leaves
-  room for it (a hook keyed by revision, run inside the migration's transaction); it is not built without the owner's
-  word.
+* **[D] The Scala hook per revision** (the owner, 2026-12-08: "oh ja"), for data changes a backfill cannot express:
+  application code keyed by revision and its own id, run inside the migration's transaction after the revision's DDL,
+  recorded with its id and checksum in the history like a backfill (a changed hook needs a new id); on PostgreSQL and
+  SQLite, the JVM, Node.js and the browser's worker alike (it is synchronous code over the session's connection).
 * **Effort.** About three weeks: model, planner and history 5 days; PostgreSQL's backend 3; SQLite's with rebuilds 4;
   Node.js, the browser and the hook's room 2; tests 3. After SQLite on the JVM and Node.js, before or with the browser
   module.
@@ -1407,7 +1419,7 @@ fingerprint; data declared a cache discarded instead of a blocked migration; a p
 with the lock (PostgreSQL's advisory lock, SQLite's `BEGIN IMMEDIATE`), the DDL and the history's row; SQLite's
 rebuilds with foreign keys off and `foreign_key_check` before the commit. Not yet: backfills, a check of the live
 database against the model (PostgreSQL's `Catalog` and a reader of SQLite's pragmas), the sbt preview task, and the
-hook per revision (asked).
+hook per revision (decided, draft 0.25).
 
 ---
 
@@ -1507,6 +1519,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O38 | decision | The owner on schema changes, 2026-12-08: the ORM DDL manager "In 1.1 mit SQLite/Browser", on a decision card; `hibernate-ddl-manager` 1.2.1 read for it | This document, 14.6 |
 | E-O39 | code, test | SQLite on Node.js and G2's SQLite row: `NodeSqliteSource` over `node:sqlite` (Node.js 26.4, SQLite 3.53.2), linked to plain JavaScript (`conformanceJs`); `conformanceCheck` PASS for PostgreSQL (JVM, WebAssembly, native image) and SQLite (JVM, native image, Node.js), SQLite's runs equal to `conformance/golden-sqlite.txt` | `docs/sqlite/report.md`, `conformance/golden-sqlite.txt` |
 | E-O40 | code, test | The ORM DDL manager's core (14.6): `DdlPostgresSuite` and `DdlSqliteSuite`, 4 tests each over `ddl_note` in four versions (create, no change, an unapproved drop refused and then approved, a rename by stable id, `int` to `long`, `set not null` (a rebuild on SQLite), an index; a required column with rows, a refused type, a cache discarded; a manual migration, a broken history, adoption); 97 tests in `pocTests` and the pilot's, `ormValidate` OK | `docs/ddl/report.md` |
+| E-O41 | code, test | The browser module (14.5): G2 and the DDL manager in a module worker over sqlite-wasm and OPFS, PASS in Chromium 153 and Firefox 161 with a second tab refused by the Web Lock and a run after the first tab closed; WebKit 26.6 (Windows) in memory; `conformanceCheck` with the row `node-wasm-sqlite`, 8 runs PASS | `docs/browser/report.md` |
 | E-O34 | decision | The owner's answer to Q-O15 on a decision card, 2026-12-08: "@Owner-Feld im Kind, in 1.1" ("Das Kind bekommt ein Besitzer-Feld, das beim Hinzufügen/Entfernen sofort gesetzt wird; braucht einen Hook in Property 1.1"), passed on by the coordinator | This document, 3.1, 14, 14.1, 14.3 |
 | E-O33 | measurement | G3-F3: the ORM page's allocation profile after the changes, by first ORM frame and by class (JFR) | `perf-alloc/report.md`, `perf-alloc/evidence/E-O33-alloc-profile-after.txt` |
 | E-O32 | measurement | G3-F3: `g3Bench` before (`9f83a7c`) and after, alternating, four runs pinned under `LOADRUN.lock`: 1.93 to 1.18 MiB per page, page median 1.19–1.24 to 1.07–1.10 of Hibernate's | `perf-alloc/report.md`, `perf-alloc/evidence/E-O32-alloc-before-after.txt` |
@@ -1540,6 +1553,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | Draft | Date | What changed |
 |---|---|---|
 | 0.24 | 2026-12-08 | The ORM DDL manager's core (14.6, E-O40); header |
+| 0.25 | 2026-12-08 | The browser module (14.5, E-O41); the Scala hook per revision decided (14.6, 14.2 point 17); header |
 | 0.23 | 2026-12-08 | SQLite on Node.js, G2's SQLite row (14.4, E-O39); header |
 | 0.22 | 2026-12-08 | SQLite on the JVM built (14.4, E-O37); the ORM DDL manager decided for 1.1 (14.6, E-O38), 14.2 point 17, 14.5 point 6; header |
 | 0.21 | 2026-12-08 | Q-O17, the browser (14.5, E-O36), 14.2 point 16; a lost `@Localized` in 14.4; header |

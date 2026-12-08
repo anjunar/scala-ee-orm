@@ -143,6 +143,15 @@ lazy val sqliteNode = projectMatrix
   .settings(name := "scala-ee-orm-sqlite-node")
   .jsPlatform(scalaVersions = Seq(scalaV))
 
+// The browser (Q-O17, 14.5): the connection source over sqlite-wasm (npm @sqlite.org/sqlite-wasm, an ES module), in a Web
+// Worker on OPFS (`opfs-sahpool`), one tab through a Web Lock. Scala.js only.
+lazy val sqliteBrowser = projectMatrix
+  .in(file("sqlite-browser"))
+  .withId("sqliteBrowser")
+  .dependsOn(sqlite)
+  .settings(name := "scala-ee-orm-sqlite-browser")
+  .jsPlatform(scalaVersions = Seq(scalaV))
+
 // The schema module (9): comparison with the database, `validate`, `apply-safe`, `plan`. The derivation itself is in the
 // core (`core.Schema`), which the laboratory and the tests use.
 lazy val schema = projectMatrix
@@ -310,6 +319,27 @@ lazy val conformanceJs = project
     scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.CommonJSModule))
   )
 
+/** G2 over sqlite-wasm (14.5), linked to plain JavaScript as an ES module: on Node.js in memory (conformanceCheck), in a
+  * browser's module worker on OPFS (conformance-browser/web/index.html, served from the repository's root, after
+  * conformanceBrowserBundle). */
+lazy val conformanceBrowser = project
+  .in(file("conformance-browser"))
+  .dependsOn(conformance.js(scalaV), sqliteBrowser.js(scalaV))
+  .enablePlugins(ScalaJSPlugin, ScalaEeReflectionPlugin)
+  .settings(
+    name           := "scala-ee-orm-conformance-browser",
+    scalaVersion   := scalaV,
+    publish / skip := true,
+    scalaJSUseMainModuleInitializer := true,
+    Compile / mainClass := Some("com.anjunar.scalaee.orm.conformance.BrowserMain"),
+    scalaJSLinkerConfig ~= (_.withModuleKind(ModuleKind.ESModule)
+      .withOutputPatterns(OutputPatterns.fromJSFile("%s.mjs")))
+  )
+
+// The browser's copy of conformanceBrowser's module: a browser worker has no import map, so the package's name becomes
+// the path of its browser build under /node_modules; target/conformance-browser/main.mjs.
+lazy val conformanceBrowserBundle = taskKey[File]("Links conformanceBrowser and writes target/conformance-browser/main.mjs for the browser.")
+
 // AP0 (15): the Order slice against PostgreSQL 19, the laboratory cluster on 127.0.0.1:54329 (docs/ap0/report.md).
 // SCALA_EE_ORM_URL overrides the JDBC URL. Not published.
 lazy val pocTests = projectMatrix
@@ -400,8 +430,17 @@ lazy val sbtScalaEeOrm = project
 
 lazy val root = project
   .in(file("."))
-  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ ddl.projectRefs ++ sqlite.projectRefs ++ sqliteJdbc.projectRefs ++ sqliteNode.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ jsonMapper.projectRefs ++ servlet.projectRefs ++ policy.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
-  .settings(name := "scala-ee-orm-root", publish / skip := true, conformanceCheck := Def.uncached(conformanceCheckImpl.value))
+  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ ddl.projectRefs ++ sqlite.projectRefs ++ sqliteJdbc.projectRefs ++ sqliteNode.projectRefs ++ sqliteBrowser.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ jsonMapper.projectRefs ++ servlet.projectRefs ++ policy.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
+  .settings(name := "scala-ee-orm-root", publish / skip := true, conformanceCheck := Def.uncached(conformanceCheckImpl.value),
+    conformanceBrowserBundle := Def.uncached {
+      val _   = (conformanceBrowser / Compile / fastLinkJS).value
+      val dir = (conformanceBrowser / Compile / fastLinkJS / scalaJSLinkerOutputDirectory).value
+      val out = (ThisBuild / baseDirectory).value / "target" / "conformance-browser"
+      IO.createDirectory(out)
+      for (f <- IO.listFiles(dir) if f.getName.endsWith(".mjs") || f.getName.endsWith(".map"))
+        IO.write(out / f.getName, IO.read(f).replace("\"@sqlite.org/sqlite-wasm\"", "\"/node_modules/@sqlite.org/sqlite-wasm/dist/index.mjs\""))
+      out / "main.mjs"
+    })
 
 // G2 (15, docs/phase4/report.md): the conformance program on HotSpot, in a native image and on Node.js linked to
 // WebAssembly with JSPI, each compared with conformance/golden.txt (lines a runtime adds for itself, `wasm:`, apart).
@@ -421,6 +460,8 @@ lazy val conformanceCheckImpl = Def.task {
   val wasm   = (conformanceWasm / Compile / fastLinkJS / scalaJSLinkerOutputDirectory).value / "main.mjs"
   val _js    = (conformanceJs / Compile / fastLinkJS).value
   val plainJs = (conformanceJs / Compile / fastLinkJS / scalaJSLinkerOutputDirectory).value / "main.js"
+  val _bw    = (conformanceBrowser / Compile / fastLinkJS).value
+  val browserJs = (conformanceBrowser / Compile / fastLinkJS / scalaJSLinkerOutputDirectory).value / "main.mjs"
   val root   = (ThisBuild / baseDirectory).value
   val out    = root / "target" / "conformance"
   IO.createDirectory(out)
@@ -451,6 +492,7 @@ lazy val conformanceCheckImpl = Def.task {
     "jdbc:sqlite:" + (out / "orm_conf_jvm.db").getAbsolutePath).map(q).mkString("\n"))
   runs += "jvm-sqlite" -> exec("jvm-sqlite", Seq(javaExe.getAbsolutePath, "@" + sqliteJvmArgs.getAbsolutePath))
   runs += "node-sqlite" -> exec("node-sqlite", Seq("node", plainJs.getAbsolutePath, (out / "orm_conf_node.db").getAbsolutePath))
+  runs += "node-wasm-sqlite" -> exec("node-wasm-sqlite", Seq("node", browserJs.getAbsolutePath))
   if (conformanceNativeImage.value) {
     val ni     = file(sys.props("java.home")) / "bin" / (if (scala.util.Properties.isWin) "native-image.cmd" else "native-image")
     val exe    = out / "orm-conformance"

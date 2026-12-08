@@ -73,4 +73,5 @@ On top of these: 97 tests in `pocTests` and the pilot's together, and `ormValida
 * backfills, declarative, with a checksum
 * the live database checked against the model (PostgreSQL's `Catalog`; a reader of SQLite's pragmas)
 * the sbt preview task
-* the Scala hook per revision, which waits for the owner's word
+* the Scala hook per revision, decided by the owner on 2026-12-08 ("oh ja"): code keyed by revision and its own id, run
+  in the migration's transaction after the DDL, recorded with a checksum like a backfill

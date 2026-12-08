@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>scala-ee-orm: G2 in the browser (sqlite-wasm, OPFS)</title>
+  <style>body { font: 14px/1.4 monospace; margin: 1em; } #verdict { font-weight: bold; } .bad { color: #b00; }</style>
+</head>
+<body>
+<p id="verdict">running …</p>
+<pre id="out"></pre>
+<script type="module">
+  // G2 in a browser (14.5): the conformance program in a module worker over sqlite-wasm and OPFS, compared with
+  // conformance/golden-sqlite.txt. Served from the repository's root (docs/browser/report.md).
+  const out = document.getElementById("out");
+  const verdict = document.getElementById("verdict");
+  const golden = (await (await fetch("/conformance/golden-sqlite.txt")).text()).split(/\r?\n/).filter(l => l.length > 0);
+  const lines = [];
+  const t0 = performance.now();
+  const worker = new Worker("/target/conformance-browser/main.mjs" + location.search, { type: "module" });
+  worker.onerror = e => { verdict.textContent = "FAIL: " + e.message; verdict.className = "bad"; };
+  worker.onmessage = e => {
+    const line = String(e.data);
+    if (line === "<done>" || line.startsWith("<failed>")) {
+      const ms = Math.round(performance.now() - t0);
+      // as conformanceCheck compares: the lines of golden labels (and failures), in order
+      const label = l => l.split(":")[0];
+      const shared = lines.filter(l => golden.some(g => label(g) === label(l)) || l.includes("FAILED"));
+      const diff = [];
+      for (let i = 0; i < Math.max(golden.length, shared.length); i++)
+        if (golden[i] !== shared[i]) diff.push(`line ${i + 1}: expected ${golden[i]} got ${shared[i]}`);
+      // the DDL manager (14.6) adopted the tables and found no change
+      const ddl = "ddl: Adopted at revision 1, then NoChange; history 1";
+      if (!lines.includes(ddl)) diff.push("missing: " + ddl);
+      const ok = line === "<done>" && diff.length === 0;
+      verdict.textContent = (ok ? "PASS" : "FAIL") + `: ${lines.length} lines, ${golden.length} expected, ${ms} ms` +
+        (line === "<done>" ? "" : " " + line) + (diff.length ? "; " + diff.slice(0, 5).join("; ") : "");
+      verdict.className = ok ? "" : "bad";
+      document.title = (ok ? "PASS" : "FAIL") + " " + document.title;
+    } else { lines.push(line); out.textContent += line + "\n"; }
+  };
+</script>
+</body>
+</html>

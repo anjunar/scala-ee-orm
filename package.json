@@ -1,8 +1,9 @@
 {
   "name": "scala-ee-orm-node",
   "private": true,
-  "description": "node-postgres for the ORM on Node.js (docs/ARCHITECTURE.md 10.1; installed locally only, 14.2 decision 8)",
+  "description": "node-postgres for the ORM on Node.js (docs/ARCHITECTURE.md 10.1) and sqlite-wasm for the browser (14.5); installed locally only (14.2 decision 8, Q-O17)",
   "dependencies": {
+    "@sqlite.org/sqlite-wasm": "3.54.1-build1",
     "pg": "^8.23.1"
   }
 }
