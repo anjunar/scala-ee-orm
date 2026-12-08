@@ -1,7 +1,7 @@
 package com.anjunar.scalaee.orm.poc
 
 import com.anjunar.scalaee.orm.*
-import com.anjunar.scalaee.orm.ddl.{DdlBackend, DdlManager, HistoryBroken, MigrationOptions, MigrationRefused, MigrationStatus, Model, Planner}
+import com.anjunar.scalaee.orm.ddl.{Backfill, DdlBackend, DdlManager, Fill, HistoryBroken, Hook, MigrationOptions, MigrationRefused, MigrationStatus, Model, Planner}
 import com.anjunar.scalaee.orm.jdbc.JdbcSource
 import com.anjunar.scalaee.orm.spi.ConnectionSource
 import com.anjunar.scalaee.orm.sqlite.Sqlite
@@ -72,6 +72,8 @@ abstract class DdlCases extends munit.FunSuite:
     val m = new DdlManager(db, backend)
     val fp = Model.fingerprint(db.schema(v4))
     sql("delete from ddl_note")
+    // the manual migration to V4: stamp becomes text, level goes (the live check compares it with V4)
+    sql("alter table ddl_note drop column level")
     sql("alter table ddl_note drop column stamp"); sql("alter table ddl_note add column stamp text not null default ''")
     assertEquals(m.migrate(MigrationOptions(acceptManualMigration = Some(fp)), v4).status, MigrationStatus.ManuallyMigrated)
     sql(s"update ${DdlManager.History} set model = '[]' where revision = 2")
@@ -80,6 +82,67 @@ abstract class DdlCases extends munit.FunSuite:
     assert(m.preview(v4).blockers.exists(_.contains("without a history")))
     assertEquals(m.migrate(MigrationOptions(adoptExisting = true), v4).status, MigrationStatus.Adopted)
     assertEquals(m.history().map(_._1), Vector(1))
+    clean()
+
+  test("backfills and hooks (nulls set not null, a required column, a hook, a changed step, a hook alone, a failure); the live check"):
+    clean()
+    val m = new DdlManager(db, backend)
+    m.migrate(v1)
+    db.session:
+      val s = Session.current
+      val a = NoteV1(); a.text.set("alpha"); a.extra.set(Some("kept")); s.save(a)
+      val b = NoteV1(); b.text.set("beta"); s.save(b)
+    val approved = MigrationOptions(approvals = Set("drop:ddl_note.gone"))
+    val noFill = intercept[MigrationRefused](m.migrate(approved, v2))
+    assert(noFill.plan.blockers.exists(_.contains("ddl_note.extra: set not null")), noFill.plan.toString)
+    val extra = Backfill("extra-from-body", "ddl_note", "extra", Fill.concat(Fill.text("was "), Fill.column("body")))
+    val p2 = m.migrate(approved.copy(backfills = Seq(extra)), v2)
+    assertEquals(p2.steps, Vector("backfill extra-from-body"))
+    db.session:
+      assertEquals(Session.current.query[NoteV2].list.map(n => n.body.get -> n.extra.get).sortBy(_._1),
+        Vector("alpha" -> "kept", "beta" -> "was beta"))
+    var seen = Vector.empty[String]
+    val hook = Hook("level-of-alpha", "1", { ctx =>
+      seen :+= s"${ctx.revision} ${ctx.previous.table("ddl_note").exists(_.columns.exists(_.name == "level"))}"
+      ctx.execute(s"update ddl_note set level = 7 where body = ${ctx.placeholder(1)}", "alpha")
+      ()
+    })
+    val level = Backfill("level-1", "ddl_note", "level", Fill.integer(1))
+    val p3 = m.migrate(MigrationOptions(backfills = Seq(extra, level), hooks = Seq(hook)), v3)
+    assertEquals((p3.status, p3.revision, p3.steps), (MigrationStatus.Migrated, 3, Vector("backfill level-1", "hook level-of-alpha")))
+    assertEquals(seen, Vector("3 false"))
+    db.session:
+      assertEquals(Session.current.query[NoteV3].list.map(n => n.body.get -> n.level.get).sortBy(_._1),
+        Vector("alpha" -> 7, "beta" -> 1))
+    // recorded: not run again; changed: blocked; a new hook alone makes a revision
+    assertEquals(m.migrate(MigrationOptions(hooks = Seq(hook)), v3).status, MigrationStatus.NoChange)
+    assertEquals(seen.size, 1)
+    val changed = intercept[MigrationRefused](m.migrate(MigrationOptions(hooks = Seq(hook.copy(checksum = "2"))), v3))
+    assert(changed.plan.blockers.exists(_.contains("hook level-of-alpha was recorded with another checksum")), changed.plan.toString)
+    val touch = Hook("touch", "1", { ctx => ctx.execute("update ddl_note set tag = 'touched'"); () })
+    val alone = m.migrate(MigrationOptions(hooks = Seq(touch)), v3)
+    assertEquals((alone.status, alone.revision, alone.ops), (MigrationStatus.Migrated, 4, Vector.empty))
+    assertEquals(sql("select count(*) from ddl_note where tag = 'touched'").head, "2")
+    assertEquals(m.steps().map(s => (s._1, s._2, s._4)), Vector((2, "backfill extra-from-body", true),
+      (3, "backfill level-1", true), (3, "hook level-of-alpha", true), (4, "hook touch", true)))
+    // a failing hook rolls the whole migration back
+    val boom = Hook("boom", "1", { ctx => ctx.execute("update ddl_note set tag = 'lost'"); throw new IllegalStateException("boom") })
+    intercept[IllegalStateException](m.migrate(MigrationOptions(hooks = Seq(boom)), v3))
+    assertEquals(sql("select count(*) from ddl_note where tag = 'lost'").head, "0")
+    assertEquals(m.history().size, 4)
+    // the live database against the last applied model
+    assertEquals(m.drift(), Vector.empty)
+    sql("alter table ddl_note add column stray text")
+    assertEquals(m.drift(), Vector("ddl_note.stray: the column is not in the model"))
+    assert(m.preview(v3).blockers.exists(_.contains("differs from revision 4: ddl_note.stray")), m.preview(v3).toString)
+    assertEquals(m.migrate(MigrationOptions(checkLive = false), v3).status, MigrationStatus.NoChange)
+    sql("alter table ddl_note drop column stray")
+    assertEquals(m.preview(v3).status, MigrationStatus.NoChange)
+    assert(!m.preview(v3).blocked)
+    // a new schema records its hooks as skipped
+    clean()
+    assertEquals(m.migrate(MigrationOptions(hooks = Seq(touch)), v3).steps, Vector("hook touch skipped"))
+    assertEquals(m.steps().map(s => (s._2, s._4)), Vector(("hook touch", false)))
     clean()
 
 /** On PostgreSQL 19, the laboratory's database `orm_ap0`. */

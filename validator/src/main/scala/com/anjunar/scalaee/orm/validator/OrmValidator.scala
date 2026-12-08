@@ -10,6 +10,9 @@ import com.anjunar.scalaee.orm.core.{Codec, EntityMapping, Mapping, Schema}
 import com.anjunar.scalaee.orm.spi.Dialect
 import com.anjunar.scalaee.orm.schema.SchemaManager
 import com.anjunar.scalaee.orm.jdbc.JdbcSource
+import com.anjunar.scalaee.orm.ddl.{DdlBackend, DdlManager}
+import com.anjunar.scalaee.orm.sqlite.Sqlite
+import com.anjunar.scalaee.orm.sqlite.jdbc.SqliteJdbcSource
 import com.anjunar.scalaee.property.resolution.{LogicalProperty, PropertyResolver}
 import com.anjunar.scalaee.reflection.{ClassDescriptor, ClassKind, PropertyKind, Reflection}
 
@@ -107,6 +110,32 @@ object OrmValidator:
         out.toVector
       finally source.close()
 
+object MigrationPreview:
+  /** `ormMigrationPreview` (14.6): what the ORM DDL manager would do on the database at `url` (PostgreSQL by pgJDBC,
+    * SQLite by `jdbc:sqlite:`), read without a lock and without a change. The task knows no approvals, backfills or
+    * hooks of the application's code, so what it reports as blocked may be what the application's migration
+    * declares.
+    */
+  def apply(url: String, roots: Seq[ClassDescriptor[?]]): Vector[String] =
+    val sqlite = url.startsWith("jdbc:sqlite:")
+    val source: com.anjunar.scalaee.orm.spi.ConnectionSource =
+      if sqlite then new SqliteJdbcSource(url) else new JdbcSource(url)
+    try
+      val db      = if sqlite then new Database(source, dialect = Sqlite.dialect) else new Database(source)
+      val chosen  = if roots.isEmpty then OrmValidator.roots(db.mapping) else roots.toVector
+      val manager = new DdlManager(db, if sqlite then Sqlite.ddl else DdlBackend.postgresql)
+      val plan    = manager.preview(chosen*)
+      val lines   = Vector.newBuilder[String]
+      lines += s"[orm] migration preview of ${chosen.size} root class(es) on ${if sqlite then "SQLite" else "PostgreSQL"}: " +
+        s"${plan.status}, revision ${plan.revision}, fingerprint ${plan.fingerprint.take(12)}"
+      for o <- plan.ops do lines += s"  ${o.risk} ${o.describe}${o.approval.fold("")(a => s" (needs $a)")}"
+      for s <- plan.statements do lines += s"  SQL $s"
+      for b <- plan.blockers do lines += s"  BLOCKED $b"
+      if plan.blocked then
+        lines += "[orm] blocked as far as this task can see: the application's approvals, backfills and hooks are not known to it"
+      lines.result()
+    finally source.close()
+
 /** The forked entry point of the sbt tasks: `validate [root class …]`, or `verify <jdbc url> [root class …]`; without
   * root classes every concrete root the registry describes. Prints the diagnostics; exits with 1 if there are any, with
   * 2 on a wrong call.
@@ -114,13 +143,16 @@ object OrmValidator:
 object Main:
   def main(args: Array[String]): Unit =
     def usage(msg: String): Nothing =
-      System.err.println(s"$msg\nusage: validate [root class …] | verify <jdbc url> [root class …]")
+      System.err.println(s"$msg\nusage: validate [root class …] | verify <jdbc url> [root class …] | preview <jdbc url> [root class …]")
       sys.exit(2)
     def rootsOf(names: List[String]): Vector[ClassDescriptor[?]] =
       names.toVector.map(n => Reflection.registry.classes.find(_.fullName == n).getOrElse(usage(s"$n: not described by Reflection")))
     val (found, chosen) = args.toList match
       case "validate" :: names      => val r = rootsOf(names); (OrmValidator.validate(r), r)
       case "verify" :: url :: names => val r = rootsOf(names); (OrmValidator.verify(url, r), r)
+      case "preview" :: url :: names =>
+        MigrationPreview(url, rootsOf(names)).foreach(println)
+        sys.exit(0)
       case _                        => usage("no command")
     found.foreach(d => println(d))
     val n = if chosen.nonEmpty then chosen.size else OrmValidator.roots(new Mapping(new PropertyResolver)).size

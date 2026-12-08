@@ -10,12 +10,15 @@ import xsbti.HashedVirtualFileRef
 
 /** Scala EE ORM's sbt plugin (architecture document 10.4), published as `com.anjunar:sbt-scala-ee-orm`. A module whose
   * run-time class path holds the mapped classes enables it; it adds `scala-ee-orm-validator` in a configuration of its
-  * own, never on the application's class path, and two tasks, built like Scala EE CDI's `cdiValidate`:
+  * own, never on the application's class path, and three tasks, the first two built like Scala EE CDI's `cdiValidate`:
   *
   *   - `ormValidate`: a forked JVM over the module's run-time class path builds the mapping of every root class
   *     Reflection's registry describes (or of `ormRoots`), derives the schema and renders every statement. No database.
   *   - `ormVerify`: the same, then every statement of every root prepared against the database at `ormVerifyUrl`
   *     (`PREPARE`, nothing runs) and the schema compared with the database's.
+  *   - `ormMigrationPreview`: what the ORM DDL manager (14.6) would do on the database at `ormVerifyUrl`, PostgreSQL or
+  *     SQLite (`jdbc:sqlite:…`): its status, changes, statements and blockers, read without a lock and without a change.
+  *     It knows no approvals, backfills or hooks of the application's code, and fails only if the history is broken.
   *
   * Each logs the findings with their stable codes (ORM001 …) and fails if there is any. `ormValidateOn` names the tasks
   * that run `ormValidate` first (none by default; `test` or `package` for an application module).
@@ -29,7 +32,10 @@ object ScalaEeOrmPlugin extends AutoPlugin:
     val ormVerify = taskKey[Vector[String]](
       "ormValidate, then every statement of every root prepared against ormVerifyUrl and the schema compared (10.4)."
     )
-    val ormVerifyUrl = settingKey[Option[String]]("The JDBC URL ormVerify prepares against; SCALA_EE_ORM_URL by default.")
+    val ormVerifyUrl = settingKey[Option[String]]("The JDBC URL of ormVerify and ormMigrationPreview; SCALA_EE_ORM_URL by default.")
+    val ormMigrationPreview = taskKey[Vector[String]](
+      "What the ORM DDL manager would do on ormVerifyUrl (14.6): status, changes, statements, blockers; changes nothing."
+    )
     val ormRoots = settingKey[Seq[String]](
       "The root classes to check, by full name; empty: every concrete Root class Reflection's registry describes."
     )
@@ -74,6 +80,13 @@ object ScalaEeOrmPlugin extends AutoPlugin:
       val c  = fileConverter.value
       val cp = ((Runtime / fullClasspath).value.map(_.data) ++ ormValidatorClasspath.value).map(c.toPath).distinct
       OrmValidatorRunner.check("ormVerify", name.value, cp, Seq("verify", url) ++ ormRoots.value, streams.value.log)
+    },
+    ormMigrationPreview := Def.uncached {
+      val url = ormVerifyUrl.value.getOrElse(
+        throw new MessageOnlyException("ormMigrationPreview needs a database: set ormVerifyUrl or SCALA_EE_ORM_URL to a JDBC URL"))
+      val c  = fileConverter.value
+      val cp = ((Runtime / fullClasspath).value.map(_.data) ++ ormValidatorClasspath.value).map(c.toPath).distinct
+      OrmValidatorRunner.check("ormMigrationPreview", name.value, cp, Seq("preview", url) ++ ormRoots.value, streams.value.log)
     },
     Test / test := (Test / test).dependsOn(validateBefore("test")).evaluated,
     Compile / Keys.`package` := Def.uncached((Compile / Keys.`package`).dependsOn(validateBefore("package")).value)

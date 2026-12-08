@@ -2,7 +2,7 @@ package com.anjunar.scalaee.orm.schema
 
 import com.anjunar.scalaee.json.Json
 import com.anjunar.scalaee.orm.core.{ColumnDef, ConstraintDef, ConstraintKind, IndexDef, Schema, SchemaDef, TableDef}
-import com.anjunar.scalaee.orm.spi.ConnectionSource
+import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection}
 
 /** The schema as the database has it (docs/ARCHITECTURE.md 9): the tables of the current schema with their columns,
   * constraints, plain indexes and the stable ids in their comments, read from PostgreSQL's catalogue in one statement.
@@ -38,9 +38,12 @@ object Catalog:
   /** The tables of the connection's current schema. */
   def read(source: ConnectionSource): SchemaDef =
     val c = source.lease()
-    val text =
-      try c.query(query, Nil).head
-      finally c.release(false)
+    try read(c)
+    finally c.release(false)
+
+  /** The same on a connection already leased (the DDL manager's, inside its transaction, 14.6). */
+  def read(c: DbConnection): SchemaDef =
+    val text   = c.query(query, Nil).head
     val tables = Json.parse(text.nn).asInstanceOf[Json.Arr].elements.map(t => table(t.asInstanceOf[Json.Obj]))
     SchemaDef(tables)
 

@@ -109,7 +109,7 @@ lazy val jdbc = projectMatrix
 lazy val ddl = projectMatrix
   .in(file("ddl"))
   .withId("ddl")
-  .dependsOn(core)
+  .dependsOn(core, schema)
   .settings(name := "scala-ee-orm-ddl")
   .jvmPlatform(scalaVersions = Seq(scalaV))
   .jsPlatform(scalaVersions = Seq(scalaV))
@@ -160,13 +160,14 @@ lazy val schema = projectMatrix
   .dependsOn(core)
   .settings(name := "scala-ee-orm-schema")
   .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jsPlatform(scalaVersions = Seq(scalaV)) // the catalogue reader runs in the DDL manager on Node.js too (14.6)
 
-// The build-time checks (10.4): `ormValidate` without a database, `ormVerify` with one. The sbt plugin runs its `Main` in a
-// forked JVM over the application's class path.
+// The build-time checks (10.4): `ormValidate` without a database, `ormVerify` with one, `ormMigrationPreview` (14.6) the DDL
+// manager's plan, on PostgreSQL or SQLite. The sbt plugin runs its `Main` in a forked JVM over the application's class path.
 lazy val validator = projectMatrix
   .in(file("validator"))
   .withId("validator")
-  .dependsOn(jdbc, schema)
+  .dependsOn(jdbc, schema, ddl, sqliteJdbc)
   .settings(name := "scala-ee-orm-validator")
   .jvmPlatform(scalaVersions = Seq(scalaV))
 
@@ -368,8 +369,10 @@ lazy val pocTests = projectMatrix
     reflectionProxyShapes ++= Seq(Seq("com.anjunar.scalaee.property.policy.PolicySession")),
     ormManagedDependencies := false,
     ormRoots := Seq("Order", "Customer", "Product", "Manufacturer").map("com.anjunar.scalaee.orm.poc." + _),
-    // ormVerify against the laboratory's test database, which the suites create
-    ormVerifyUrl := Some(sys.env.getOrElse("SCALA_EE_ORM_SERVER", "jdbc:postgresql://127.0.0.1:54329/") + "orm_ap0?user=postgres")
+    // ormVerify and ormMigrationPreview against the laboratory's test database, which the suites create;
+    // SCALA_EE_ORM_VERIFY_URL names another (a SQLite file: jdbc:sqlite:…)
+    ormVerifyUrl := Some(sys.env.getOrElse("SCALA_EE_ORM_VERIFY_URL",
+      sys.env.getOrElse("SCALA_EE_ORM_SERVER", "jdbc:postgresql://127.0.0.1:54329/") + "orm_ap0?user=postgres"))
   )
   .jvmPlatform(scalaVersions = Seq(scalaV))
 
