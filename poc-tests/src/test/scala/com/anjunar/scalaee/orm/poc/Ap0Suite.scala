@@ -42,11 +42,11 @@ class Ap0Suite extends LabSuite:
       val s     = Session.current
       val order = s.get[Order](ids.head)
       assertEquals(s.statementCount, 1)
-      assertEquals(order.lines.size, 0) // unloaded: the stand-in leaves the holder empty until access (XR-O2)
-      import s.loaded
-      assertEquals(order.lines.loaded.size, 3)
+      assert(!order.lines.isLoaded, "not loaded (Property 7.9); isLoaded does not load")
+      assertEquals(s.statementCount, 1)
+      assertEquals(order.lines.size, 3)
       assertEquals(s.statementCount, 2)
-      assertEquals(order.lines.loaded.snapshot.map(_.quantity.get).toList, List(1, 2, 3))
+      assertEquals(order.lines.snapshot.map(_.quantity.get).toList, List(1, 2, 3))
       assertEquals(s.statementCount, 2)
       assert(s.get[Order](ids.head) eq order, "one instance per id")
       assertEquals(s.statementCount, 2)
@@ -55,23 +55,22 @@ class Ap0Suite extends LabSuite:
     val (ids, _) = fixture(20, 2)
     db.session:
       val s      = Session.current
-      import s.loaded
       val orders = ids.map(id => s.get[Order](id))
       val start  = s.statementCount
-      assertEquals(orders.head.lines.loaded.size, 2)
+      assertEquals(orders.head.lines.size, 2)
       assertEquals(s.statementCount - start, 1)
-      for o <- orders.take(16) do assertEquals(o.lines.loaded.size, 2)
+      for o <- orders.take(16) do assertEquals(o.lines.size, 2)
       assertEquals(s.statementCount - start, 1)
-      for o <- orders do assertEquals(o.lines.loaded.size, 2)
+      for o <- orders do assertEquals(o.lines.size, 2)
       assertEquals(s.statementCount - start, 2)
 
   test("Ref.get loads on access with the target class's @BatchSize(8)"):
     val (ids, _) = fixture(1, 10)
     db.session:
       val s     = Session.current
-      import s.loaded
       val order = s.get[Order](ids.head)
-      val lines = order.lines.loaded
+      val lines = order.lines
+      lines.load()                      // the explicit load (Property 7.9); a read would do the same
       val start = s.statementCount
       val names = lines.snapshot.map(_.product.get.get.name.get)
       assertEquals(names.size, 10)
@@ -85,9 +84,8 @@ class Ap0Suite extends LabSuite:
     val (ids, products) = fixture(1, 3)
     db.session:
       val s     = Session.current
-      import s.loaded
       val order = s.get[Order](ids.head)
-      val lines = order.lines.loaded
+      val lines = order.lines
       order.status.set(OrderStatus.Paid)
       lines(1).quantity.set(20)
       lines.removeAt(0)                     // delete position 0, move 1 -> 0, 2 -> 1
@@ -101,13 +99,12 @@ class Ap0Suite extends LabSuite:
       assertEquals(s.statementCount - before, 1)
     db.session:
       val s     = Session.current
-      import s.loaded
       val order = s.get[Order](ids.head)
       assertEquals(order.status.get, OrderStatus.Paid)
       assertEquals(order.version.get, 1L)
-      assertEquals(order.lines.loaded.snapshot.map(_.quantity.get).toList, List(20, 3, 40))
+      assertEquals(order.lines.snapshot.map(_.quantity.get).toList, List(20, 3, 40))
 
-  test("an unloaded collection is not part of the diff; a write to it is refused"):
+  test("an unloaded collection is not part of the diff; a write to it loads it first"):
     val (ids, _) = fixture(1, 2)
     db.session:
       val s     = Session.current
@@ -115,8 +112,12 @@ class Ap0Suite extends LabSuite:
       order.note.set(Some("only the root"))
       assert(s.save(order))
       assertEquals(sql("select count(*)::text from order_line where order_id = $1::uuid", ids.head.toString).head, "2")
-      order.lines.add(OrderLine())          // without loading: the stand-in notices it
-      intercept[NotLoaded](s.save(order))
+      val before = s.statementCount
+      order.lines.add(OrderLine())          // the write loads the two lines first (Property 7.9)
+      assertEquals(s.statementCount, before + 1)
+      assertEquals(order.lines.size, 3)
+      assert(s.save(order))
+      assertEquals(sql("select count(*)::text from order_line where order_id = $1::uuid", ids.head.toString).head, "3")
 
   test("stale version: the second writer gets StaleAggregate and writes nothing"):
     val (ids, _) = fixture(1, 1)
@@ -132,18 +133,16 @@ class Ap0Suite extends LabSuite:
     val (ids, _) = fixture(1, 1)
     db.session:
       val s     = Session.current
-      import s.loaded
       val order = s.get[Order](ids.head)
       sql("update orders set version = version + 1 where id = $1::uuid", ids.head.toString)
-      intercept[StaleAggregate](order.lines.loaded)
+      intercept[StaleAggregate](order.lines.size)
 
   test("the assertion (5.4): children changed without the root make the save fail as AggregateDamaged, undone"):
     val (ids, _) = fixture(1, 2)
     db.session:
       val s     = Session.current
-      import s.loaded
       val order = s.get[Order](ids.head)
-      val lines = order.lines.loaded
+      val lines = order.lines
       // another writer deletes a line without touching the root (what the version cannot see)
       sql("delete from order_line where id = $1::uuid", lines(0).id.get.toString)
       lines.removeAt(0)
@@ -157,11 +156,32 @@ class Ap0Suite extends LabSuite:
     val (ids, _) = fixture(1, 1)
     val s     = db.openSession()
     val order = s.get[Order](ids.head)
-    import s.loaded
-    intercept[LoadInBatch](Property.batch(order.lines.loaded.size))
+    intercept[LoadInBatch](Property.batch(order.lines.size))
     s.close()
-    intercept[NotLoaded](order.lines.loaded)
+    intercept[NotLoaded](order.lines.size)
     intercept[NotLoaded](order.customer.get.get)
+
+  test("XR-O2: a listener that reads during the refresh delivery gets LoadInBatch; the next access loads"):
+    val (ids, _) = fixture(1, 2)
+    db.session:
+      val s     = Session.current
+      val order = s.get[Order](ids.head)
+      assertEquals(order.lines.size, 2)
+      var refused = 0
+      var heard   = 0
+      val sub = order.lines.onChange { _ =>
+        heard += 1
+        try order.lines.size
+        catch case _: LoadInBatch => refused += 1
+      }
+      s.refresh(order)                       // clear and unload in one batch; the removal is delivered after both
+      assertEquals((heard, refused), (1, 1))
+      assert(!order.lines.isLoaded, "the refused load left it not loaded")
+      val before = s.statementCount
+      assertEquals(order.lines.size, 2)      // outside the delivery the access loads
+      assertEquals(s.statementCount, before + 1)
+      assertEquals(heard, 2, "the fill of an observed collection is delivered")
+      sub.close()
 
   test("delete: the guard; a referenced root is StillReferenced"):
     val (ids, products) = fixture(1, 1)
@@ -209,10 +229,9 @@ class Ap0Suite extends LabSuite:
       assertEquals(s.statementCount - before, 1)
       assert(orders.forall(_.version.get == 0L))
       assert(orders.forall(_.createdAt.get.isAfter(java.time.Instant.EPOCH)))
-      import s.loaded
       for (o, i) <- orders.zipWithIndex do
         o.note.set(Some(s"n$i"))
-        o.lines.loaded(0).quantity.set(10 + i)
+        o.lines(0).quantity.set(10 + i)
       assertEquals(s.saveAll(orders), 3)
       assertEquals(s.statementCount - before, 2)
       assert(orders.forall(_.version.get == 1L))
@@ -261,17 +280,16 @@ class Ap0Suite extends LabSuite:
     val (ids, _) = fixture(1, 2)
     db.session:
       val s     = Session.current
-      import s.loaded
       val order = s.get[Order](ids.head)
-      assertEquals(order.lines.loaded.size, 2)
+      assertEquals(order.lines.size, 2)
       order.note.set(Some("local"))
       sql("update orders set note = 'theirs', version = version + 1 where id = $1::uuid", ids.head.toString)
       sql("delete from order_line where order_id = $1::uuid and position = 1", ids.head.toString)
       assert(s.refresh(order) eq order)
       assertEquals(order.note.get, Some("theirs"))
       assertEquals(order.version.get, 1L)
-      assertEquals(order.lines.size, 0)
-      assertEquals(order.lines.loaded.size, 1)
+      assert(!order.lines.isLoaded, "not loaded again")
+      assertEquals(order.lines.size, 1)
       order.note.set(Some("mine"))
       assert(s.save(order))
       assertEquals(version("orders", ids.head), 2L)

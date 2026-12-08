@@ -97,9 +97,9 @@ import org.hibernate.cfg.Configuration
     var n    = 0L
     for o <- page do
       n += o.shipment.get.map(_.carrier.get.length).getOrElse(0)
-      for l <- o.lines.loaded.iterator do
+      for l <- o.lines.iterator do
         n += l.quantity.get
-        for d <- l.discounts.loaded.iterator do n += d.percent.get
+        for d <- l.discounts.iterator do n += d.percent.get
     sink += n
     ormPageDb += s.statementNanos
     if !logged then { logged = true; println("ORM page statements:" + s.log.map(x => "\n  " + x.take(150)).mkString) }
@@ -155,7 +155,7 @@ import org.hibernate.cfg.Configuration
   def ormSave(id: UUID, visit: Int): Long = db.session:
     val s = Session.current
     val o = s.get[Order](id)
-    val lines = o.lines.loaded
+    val lines = o.lines
     lines(0).quantity.set(lines(0).quantity.get + 1)
     o.note.set(Some(s"visit $visit"))
     if visit % 2 == 0 then

@@ -242,14 +242,37 @@ final class CollectionMapping(val owner: EntityMapping, val property: LogicalPro
   /** Read with its owner, never unloaded (4.2): the owned to-one entity. */
   def eager: Boolean         = holding == Holding.One
 
-  /** The holder instance: the identity the session keeps its state under (the stand-in for XR-O2). */
-  def holder(entity: Any): com.anjunar.scalaee.property.Observable = property match
-    case l: LogicalProperty.ListOf[Any] => l.writable(entity).get
-    case s: LogicalProperty.SetOf[Any]  => s.writable(entity).get
-    case s: LogicalProperty.Scalar[Any] => s.writable(entity).get
-    case p                              => throw new IllegalStateException(s"${p.name} is not a collection")
+  /** Whether the holder is loaded (Property 7.9); an owned to-one entity always is. Does not load. */
+  def isLoaded(entity: Any): Boolean = property match
+    case l: LogicalProperty.ListOf[Any] => l.writable(entity).get.isLoaded
+    case s: LogicalProperty.SetOf[Any]  => s.writable(entity).get.isLoaded
+    case _                              => true
 
-  /** The elements in memory, in the holder's order. */
+  /** Makes the holder not loaded, with `loader` (Property 7.9): a loaded one is emptied first, as a refresh does. */
+  def unload(entity: Any, loader: () => Unit): Unit = property match
+    case l: LogicalProperty.ListOf[Any] =>
+      val h = l.writable(entity).get
+      if h.isLoaded && !h.isEmpty then h.clear()
+      h.unload(loader)
+    case s: LogicalProperty.SetOf[Any] =>
+      val h = s.writable(entity).get
+      if h.isLoaded && !h.isEmpty then h.clear()
+      h.unload(loader)
+    case p => throw new IllegalStateException(s"${p.name} is read with its owner; it is never unloaded")
+
+  /** Fills a holder that is not loaded (Property 7.9): an ordinary write, delivered if anybody observes it. */
+  def fill(entity: Any, xs: Vector[Any]): Unit = property match
+    case l: LogicalProperty.ListOf[Any] => l.writable(entity).get.fill(xs)
+    case s: LogicalProperty.SetOf[Any]  => s.writable(entity).get.fill(xs)
+    case p                              => throw new IllegalStateException(s"${p.name} is not a collection that loads")
+
+  /** Loads the holder now, if it is not loaded (Property 7.9). */
+  def load(entity: Any): Unit = property match
+    case l: LogicalProperty.ListOf[Any] => l.writable(entity).get.load()
+    case s: LogicalProperty.SetOf[Any]  => s.writable(entity).get.load()
+    case _                              => ()
+
+  /** The elements in memory, in the holder's order; reading them loads the holder. */
   def elements(entity: Any): Vector[Any] = property match
     case l: LogicalProperty.ListOf[Any] => l.instance(entity).snapshot
     case s: LogicalProperty.SetOf[Any]  => s.instance(entity).snapshot

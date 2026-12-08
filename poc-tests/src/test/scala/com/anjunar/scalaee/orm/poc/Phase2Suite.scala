@@ -42,7 +42,7 @@ class Phase2Suite extends LabSuite:
       assertEquals(paid.map(_.id.get).toSet, Set(ids(0), ids(2), ids(4)))
       assert(s.get[Order](ids(0)) eq paid.find(_.id.get == ids(0)).get)
       assertEquals(s.statementCount, 1, "get answered from the identity map")
-      assertEquals(paid.head.lines.size, 0, "collections load on access")
+      assert(!paid.head.lines.isLoaded, "collections load on access")
       assertEquals(q.count, 3L)
       assert(q.exists)
       assertEquals(s.query[Order].where(o => o.customer.is(c)).where(o => o.status === OrderStatus.Cancelled).option, None)

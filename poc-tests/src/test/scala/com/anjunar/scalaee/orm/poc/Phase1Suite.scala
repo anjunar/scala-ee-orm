@@ -56,41 +56,40 @@ class Phase1Suite extends LabSuite:
     val id = saved()
     db.session:
       val s = Session.current
-      import s.loaded
       val o = s.get[Order](id)
       assertEquals(s.statementCount, 1)
       val sh = o.shipment.get.get
       assertEquals(sh.carrier.get, "DHL")
       assertEquals(s.statementCount, 1, "the shipment came with the order")
-      assertEquals(sh.parcels.size, 0, "its parcels are unloaded")
-      assertEquals(sh.parcels.loaded.snapshot.map(_.weight.get), Vector(BigDecimal("1.5"), BigDecimal("2.5")))
+      assert(!sh.parcels.isLoaded, "its parcels are not loaded")
+      assertEquals(sh.parcels.snapshot.map(_.weight.get), Vector(BigDecimal("1.5"), BigDecimal("2.5")))
       assertEquals(s.statementCount, 2)
-      val lines = o.lines.loaded
+      val lines = o.lines
+      lines.load()
       assertEquals(s.statementCount, 3)
-      assertEquals(lines(0).discounts.loaded.size, 1)
+      assertEquals(lines(0).discounts.size, 1)
       assertEquals(s.statementCount, 4)
-      assertEquals(lines(2).discounts.loaded.snapshot.map(_.code.get).toSet, Set("D20", "D21", "D22"))
+      assertEquals(lines(2).discounts.snapshot.map(_.code.get).toSet, Set("D20", "D21", "D22"))
       assertEquals(s.statementCount, 4, "the other lines' discounts came in the same chunk")
 
   test("save: changes at every level, a removed line with its discounts, in one statement"):
     val id = saved()
     db.session:
       val s = Session.current
-      import s.loaded
       val o     = s.get[Order](id)
-      val lines = o.lines.loaded
+      val lines = o.lines
       val l1    = lines(1)
-      val ds    = l1.discounts.loaded.snapshot.sortBy(_.code.get)
+      val ds    = l1.discounts.snapshot.sortBy(_.code.get)
       l1.discounts.remove(ds(0))                 // delete D10
       ds(1).percent.set(12)                      // update D11
       val d = Discount(); d.code.set("N0"); d.percent.set(1)
-      lines(0).discounts.loaded.add(d)           // insert under line 0
-      lines(2).discounts.loaded.size             // loaded, then its line goes: cascade, not listed
+      lines(0).discounts.add(d)           // insert under line 0
+      lines(2).discounts.size             // loaded, then its line goes: cascade, not listed
       lines.removeAt(2)
       val sh = o.shipment.get.get
       sh.carrier.set("UPS")
       val x = Parcel(); x.weight.set(BigDecimal(9))
-      sh.parcels.loaded.add(x)
+      sh.parcels.add(x)
       val before = s.statementCount
       assert(s.save(o))
       assertEquals(s.statementCount - before, 1)
@@ -127,25 +126,26 @@ class Phase1Suite extends LabSuite:
       assertEquals(sql("select carrier from shipment where order_id = $1::uuid", id.toString), Vector("FedEx"))
       assertEquals(parcels(id), "")
 
-  test("unloaded deeper collections are not part of the diff; a write to one is refused"):
+  test("unloaded deeper collections are not part of the diff; a write to one loads it first"):
     val id = saved()
     db.session:
       val s = Session.current
-      import s.loaded
       val o = s.get[Order](id)
-      o.lines.loaded(2).quantity.set(30)
+      o.lines(2).quantity.set(30)
       assert(s.save(o))
       assertEquals(discounts(id), "0:D00=5,1:D10=5,1:D11=10,2:D20=5,2:D21=10,2:D22=15")
-      o.lines.loaded(0).discounts.add(Discount())
-      intercept[NotLoaded](s.save(o))
+      val d = Discount(); d.code.set("D01"); d.percent.set(1)
+      o.lines(0).discounts.add(d)
+      assertEquals(o.lines(0).discounts.size, 2)
+      assert(s.save(o))
+      assertEquals(discounts(id), "0:D00=5,0:D01=1,1:D10=5,1:D11=10,2:D20=5,2:D21=10,2:D22=15")
 
   test("the assertion below the first level: a discount gone behind the version's back is AggregateDamaged"):
     val id = saved()
     db.session:
       val s = Session.current
-      import s.loaded
       val o  = s.get[Order](id)
-      val ds = o.lines.loaded(1).discounts.loaded.snapshot.sortBy(_.code.get)
+      val ds = o.lines(1).discounts.snapshot.sortBy(_.code.get)
       sql("delete from discount where id = $1::uuid", ds(0).id.get.toString) // another writer, no version bump
       ds(0).percent.set(50)
       o.note.set(Some("not written"))
@@ -157,21 +157,19 @@ class Phase1Suite extends LabSuite:
     val id = saved()
     db.session:
       val s = Session.current
-      import s.loaded
       val o = s.get[Order](id)
       sql("update orders set version = version + 1 where id = $1::uuid", id.toString)
-      intercept[StaleAggregate](o.shipment.get.get.parcels.loaded)
+      intercept[StaleAggregate](o.shipment.get.get.parcels.size)
 
   test("an owned entity does not move between owners (3.1 rule 2)"):
     val (a, b) = (saved(), saved())
     db.session:
       val s = Session.current
-      import s.loaded
       val (oa, ob) = (s.get[Order](a), s.get[Order](b))
-      val line = oa.lines.loaded.removeAt(0)
-      ob.lines.loaded.add(line)
+      val line = oa.lines.removeAt(0)
+      ob.lines.add(line)
       intercept[IllegalArgumentException](s.saveAll(Seq(oa, ob)))
-      val twice = OrderLine(); twice.product.set(oa.lines.loaded(0).product.get)
+      val twice = OrderLine(); twice.product.set(oa.lines(0).product.get)
       val c = Order(); c.lines.add(twice); c.lines.add(twice)
       intercept[IllegalArgumentException](s.save(c))
 
@@ -179,9 +177,8 @@ class Phase1Suite extends LabSuite:
     val id = saved()
     db.readOnlySession:
       val s = Session.current
-      import s.loaded
       val o = s.get[Order](id)
-      assertEquals(o.lines.loaded.size, 3)
+      assertEquals(o.lines.size, 3)
       o.note.set(Some("no"))
       intercept[IllegalStateException](s.save(o))
       assertEquals(s.statementCount, 2)

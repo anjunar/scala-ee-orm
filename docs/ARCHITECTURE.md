@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.9 · 8 December 2026**
+**Draft 0.10 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -21,7 +21,7 @@ of any fixed depth with owned lists, sets and to-one entities, value arrays, `js
 `retrying`, read-only sessions, validation before SQL, and `plan_cache_mode = force_generic_plan` for the ORM's
 connections (5.5 point 3). Draft 0.9 records phase 2 on the JVM (`docs/phase2/report.md`, E-O21, E-O22): the query language of 7 with
 joins, projections, keyset paging, `sql"…"` and bulk statements, G4 met for queries, and the owner's twelve decisions
-of 8 December 2026 on the ORM's open points (section 14.2). The database experiments belong to draft 0.2. The new evidence comes from
+of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. The database experiments belong to draft 0.2. The new evidence comes from
 the sibling projects (E-O11 to E-O13), and the integrated ORM still needs the tests in section 15.
 [Draft 0.1](Scala-EE-ORM-Architecture.md) is preserved for comparison in Appendix A.
 
@@ -384,7 +384,13 @@ order.lines.size                                  // first access: loads the lin
   naming the member, as Hibernate's `LazyInitializationException` does. Loading needs no transaction; inside one it
   uses the transaction's connection.
 * **[P]** `Session.load(entity, _.lines)` loads a collection ahead of use, with the same chunking, for code that must
-  not load later (Q-O13).
+  not load later (Q-O13). It is the collection's own `load()`.
+* **[V]** (E-O24) The holder is not loaded: hydration calls Property's `unload(loader)` on every owned list and set, and
+  the first read or write of any kind, `clear` and `add` included, calls the session's loader, which `fill`s the
+  accessed holder and those of the chunk. `isLoaded`, `toString` and registering a listener do not load. A write
+  therefore always meets the loaded collection, and the diff (4.3) never mistakes a partial collection for the whole.
+  A loader that fails (`StaleAggregate`, `NotLoaded`, `LoadInBatch`) leaves the collection not loaded; the next access
+  tries again. `fill` is an ordinary write: observers of the collection hear `Inserted(0, elements)`.
 * **[P]** Lists for display are **projections** (7), not entities, as the existing application already does.
 * `readOnly = true` on a session or a load skips snapshots; such entities are marked, and `save` refuses them.
   **[V]** for a session (`Database.readOnlySession`, E-O20); per load it is not built.
@@ -394,7 +400,11 @@ inside `Property.batch`, a listener or the JSON mapper's phase 2, where another 
 change (10.1.1, Servlet XR-S3). The proposal: such an access fails with `LoadInBatch`, naming the member and where it
 was, on every platform alike (10.3), so that the JVM does not accept what Node.js refuses; the code loads the collection
 before the batch, by reading it or with `Session.load`. The JSON mapper's merge reads the target's collections in
-phase 1, where a load may suspend, so phase 2 only meets loaded ones (XR-O3).
+phase 1, where a load may suspend, so phase 2 only meets loaded ones (XR-O3). **[V]** (E-O24) The check is Property's public `Property.inPropagation` (a batch, a delivery or a derived value's
+body). One case to know: `refresh` clears a loaded collection and unloads it inside one batch, so its listeners hear
+the removal in a delivery. A listener that reads the collection then (a UI list redrawing itself) gets `LoadInBatch`;
+the collection stays not loaded, and the next access outside the delivery loads it, which its listeners hear as an
+insertion. Such a listener reads the collection later, or only when `isLoaded`.
 
 ### 4.3 Saving
 
@@ -1039,7 +1049,7 @@ as Hibernate's `@BatchSize`. That reopens what Q-O2 and 3.1 decided; Q-O12 asks 
 | Q-O6 | Base traits `Entity` and `Root`, or annotations only with the snapshot in the session? | **[D]** Traits |
 | Q-O7 | Which owned collections of the existing model are large? | **[D]** Answered differently: no collection is loaded with its owner; it loads on access, in chunks set by an annotation (4.2) |
 | Q-O12 | Lazy collections on access (Q-O7's answer) against fetch plans (Q-O2), whole aggregates (3.1 rule 1) and no lazy loading (1.4)? | **[D]** (b): loading on access only, like Hibernate, with a chunk annotation; fetch plans withdrawn (E-O15). Consequences: XR-O2 to Property (an unloaded state for collection holders); `save` skips unloaded collections (4.3); a load step per accessed collection (decision 2); an open session for access (4.2); on Node.js only with WebAssembly and JSPI (Q-O5, R-O9) |
-| Q-O13 | An access that would load inside `Property.batch`, a listener or the mapper's phase 2? | **[D]** As recommended (E-O15): fail with `LoadInBatch` on every platform, and load before (`Session.load`, or a read before the batch). Alternative: allow it on the JVM and refuse it only on Node.js, which makes the platforms differ (10.3) |
+| Q-O13 | An access that would load inside `Property.batch`, a listener or the mapper's phase 2? | **[D]** As recommended (E-O15): fail with `LoadInBatch` on every platform, and load before (`Session.load`, or a read before the batch). Since draft 0.10 through `Property.inPropagation`; a listener that reads a collection while `refresh` delivers its removal gets `LoadInBatch` (4.2, E-O24). Alternative: allow it on the JVM and refuse it only on Node.js, which makes the platforms differ (10.3) |
 | Q-O14 | The details of loading on access | **[D]** As recommended (E-O15), the default 1: `@BatchSize(n)` with Hibernate's meaning, the collection of up to `n` owners per statement (not `n` elements of one collection); `Session.defaultBatchSize` 1, as in Hibernate, or larger; `Ref.get` loads on access too, with the target class's `@BatchSize`, as Hibernate's lazy to-one does |
 | Q-O8 | Translations as a `jsonb` column, or a table per entity as today? | **[D]** `jsonb` |
 | Q-O9 | Schema from the mapping with stable ids, or migration files? | **[D]** From the mapping; files stay possible beside `validate` |
@@ -1051,11 +1061,10 @@ as Hibernate's `@BatchSize`. That reopens what Q-O2 and 3.1 decided; Q-O12 asks 
 **XR-O2, to Scala EE Property** (Q-O12): **approved by the owner (14.2, decision 1).** A collection holder (`ListProperty`, `SetProperty`, `MapProperty`) with a
 state "not loaded" and a loader the ORM sets: the first read or write calls the loader, which fills the holder
 without events (as hydration, Property 14.2), then the operation proceeds; `isLoaded` tells the state. The ORM also
-needs to know whether the holder is inside a batch or a listener (Q-O13). This is the kind of change Q-O1 avoided for
-scalar properties; it concerns collections only. Not sent; Property is unchanged. AP0 builds a stand-in inside the
-ORM (E-O17, `docs/ap0/report.md` 4): the state beside the holder, access through `Session.load` or `holder.loaded`,
-a write to an unloaded holder refused; it reads Property's `internal.Context` for Q-O13, which a public query would
-replace.
+needs to know whether the holder is inside a batch or a listener (Q-O13). **Delivered** in Property 1.0.0-SNAPSHOT
+(Property 7.9: `isLoaded`, `load()`, `unload(loader)`, `fill`, `Property.inPropagation`) and **used since draft 0.10**
+(E-O24). AP0's stand-in (E-O17: the state beside the holder, `holder.loaded`, a write to an unloaded holder refused, a
+read of `internal.Context`) is removed.
 
 **XR-O3, to Scala EE JSON Mapper** (Q-O12): **approved (14.2, decision 3).** `write` reads only what the view selects, so a view without a collection
 loads nothing; phase 1 of a merge reads every target collection the document names, so that loads happen there and
@@ -1074,7 +1083,7 @@ On 8 December 2026 the coordinator put twelve points to the owner; he answered "
 
 | # | Point | Decision |
 |---|---|---|
-| 1 | XR-O2, the unloaded state of Property's collection holders | Approved; the session working on Property core builds it. The ORM keeps its stand-in (`Session.load`, `holder.loaded`) until it is in Property 1.0.0-SNAPSHOT, then switches |
+| 1 | XR-O2, the unloaded state of Property's collection holders | Approved; the session working on Property core builds it. The ORM keeps its stand-in (`Session.load`, `holder.loaded`) until it is in Property 1.0.0-SNAPSHOT, then switches. **Done** (E-O24): delivered, the ORM switched |
 | 2 | XR-O1 to the JSON mapper | Approved; the mapper's session records it. The ORM does not edit the mapper |
 | 3 | XR-O3 to the JSON mapper | Approved, as 2 |
 | 4 | Release order | The ORM (and Property's policy module) may follow the family's first joint release |
@@ -1166,6 +1175,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O20 | code, test | Phase 1 on the JVM: aggregates of any fixed depth, owned sets and to-one entities, value arrays, `jsonb`, `@Embedded`, `saveAll`, `refresh`, `retrying`, read-only sessions, validation hook, `Uuid7` from a cryptographic source; 30 tests against 19.0; the statement texts | `phase1/report.md`, `phase1/evidence/statements.sql` |
 | E-O21 | exp | Building and compiling a query against executing it, four shapes (E-O7's (a) and (b) among them) on 2,000 orders, before and after late rows (P2-F1); pinned under LOADRUN.lock | `phase2/evidence/E-O21-query-cost-pg19.txt`, `poc-tests/…/QueryBench.scala` |
 | E-O22 | code, test, decision | Phase 2 on the JVM: the query language (7.3), 11 tests against 19.0 (41 in all); the owner's twelve decisions of 2026-12-08, "alles wie empfohlen", passed on by the coordinator | `phase2/report.md`, section 14.2 |
+| E-O24 | code, test | XR-O2 used: hydration unloads, any access loads through the session (Property 7.9), `Property.inPropagation` for Q-O13, the stand-in removed; writes before a load now load first; the refresh caveat tested; 48 tests against 19.0 | `core/…/Session.scala`, `poc-tests` |
 | E-O15 | decision | The owner's answers of 2026-12-08: Q-O7 ("Eine Collection sollte immer 0 sein, bis man drauf zugreift …"), Q-O12 "B", Q-O13 and Q-O14 "ja passt" (as recommended), passed on by the coordinator | This document, 4.2 and 14 |
 | E-O13 | doc, report | Servlet Q-S1, contracts A–C, request setup, XR-S3 and XR-S7. S0 experiment 1 exercised the shared core on four targets. It included no ORM driver | [Decisions](../../scala-ee-servlet/docs/evidence/E-S3-owner-decisions.md), [Servlet 7.3 and 12.5–12.6](../../scala-ee-servlet/docs/ARCHITECTURE.md), [S0 results](../../scala-ee-servlet/docs/s0/evidence/exp1/summary.txt) |
 
@@ -1194,6 +1204,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 
 | Draft | Date | What changed |
 |---|---|---|
+| 0.10 | 2026-12-08 | XR-O2 delivered and used (E-O24): header; 4.2 (loading through Property 7.9, the refresh caveat of Q-O13); 14.1; 14.2 decision 1 |
 | 0.9 | 2026-12-08 | Phase 2 on the JVM (E-O21, E-O22, `docs/phase2/report.md`): header; 7.1 verified (Q-P54 decided); 7.3 verified with what is built; 14.1 XR-O1 to XR-O3 approved; new 14.2 with the owner's twelve decisions; the state in 15 |
 | 0.8 | 2026-12-08 | Phase 1 on the JVM (E-O19, E-O20, `docs/phase1/report.md`): header; 3.1 rule 4, 3.4, 4.2, 4.3, 5.5 point 3, 5.6 and 8.3 verified or settled; the state in 15 |
 | 0.7 | 2026-12-08 | AP0's first part (E-O16 to E-O18, `docs/ap0/report.md`): 5.4 and 11 verified on 19 (SQLSTATE 22004), A-O1 verified, G1 met, the state of AP0 in 15, XR-O2's stand-in noted in 14.1 |

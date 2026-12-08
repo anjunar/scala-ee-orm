@@ -7,8 +7,7 @@ import scala.collection.mutable
 import com.anjunar.scalaee.json.Json
 import com.anjunar.scalaee.orm.core.{CollectionMapping, Codec, ColumnMapping, Compiled, EntityMapping, Mapping, QueryCompiler, RefBinder, Schema, SchemaDef, Statements}
 import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, SqlFailure, Validator}
-import com.anjunar.scalaee.property.{ListProperty, Observable, SetProperty, Subscription}
-import com.anjunar.scalaee.property.internal.Context
+import com.anjunar.scalaee.property.{Observable, Property, ReadOnlyListProperty, ReadOnlySetProperty}
 import com.anjunar.scalaee.property.resolution.PropertyResolver
 import com.anjunar.scalaee.reflection.{ClassDescriptor, Reflection, TypeToken}
 
@@ -70,17 +69,13 @@ private[orm] final class EntitySnapshot(
 /** An owned collection's state (4.2): unloaded until first access; once loaded, the elements as last read or written.
   * An owned to-one entity (`Property[Option[E]]`) is always loaded: it is read with its owner.
   *
-  * This is the stand-in for XR-O2 (an unloaded state inside Property's collection holder, not built): the ORM keeps the
-  * state beside the holder, so a plain read of the holder does not load. The holder is empty while unloaded; access
-  * loads through `Session.load` or `holder.loaded`. A write to an unloaded holder is noticed (`onInvalidate`) and
-  * refused at the next load or save, so that the diff never mistakes it for the whole collection.
+  * The holder itself is not loaded (Property 7.9, XR-O2): `unload(loader)` at hydration, and its first read or write,
+  * whatever it is, calls the session's loader, which fills it. A write therefore always meets the loaded collection, and
+  * the diff compares it with `elements`. `loaded` is the ORM's side of the same fact: set when the loader filled it.
   */
 private[orm] final class CollectionState(val mapping: CollectionMapping, val session: Session, val root: Root):
-  var loaded: Boolean                        = false
-  var elements: Vector[ElementSnapshot]      = Vector.empty
-  var writtenWhileUnloaded: Boolean          = false
-  var hydrating: Boolean                     = false
-  var subscription: Subscription | Null      = null
+  var loaded: Boolean                   = false
+  var elements: Vector[ElementSnapshot] = Vector.empty
 
 private[orm] final class ElementSnapshot(val id: UUID, val position: Int, val columns: Map[String, Json])
 
@@ -94,7 +89,6 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   private val identity  = mutable.HashMap.empty[(String, UUID), Root]                // roots: one instance per id
   private val byMapping = mutable.LinkedHashMap.empty[String, mutable.ArrayBuffer[Entity]] // every entity read, for chunks
   private val pending   = mutable.HashMap.empty[String, mutable.LinkedHashSet[UUID]] // references read, targets not loaded
-  private val holders   = new java.util.IdentityHashMap[AnyRef, (Entity, CollectionState)]
   private var closed    = false
   private var pinned: DbConnection | Null = null
   private var rollbackOnly                 = false
@@ -148,9 +142,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   private def checkOpen(what: => String): Unit =
     if closed then throw new NotLoaded(what, "the session is closed")
 
+  /** Q-O13: no statement inside `Property.batch`, a delivery or a derived value's body (`Property.inPropagation`). */
   private def checkMayWait(what: => String): Unit =
-    val ctx = Context.current
-    if ctx.batchDepth > 0 || ctx.delivering then throw new LoadInBatch(what)
+    if Property.inPropagation then throw new LoadInBatch(what)
 
   private val binder: RefBinder = new RefBinder:
     def bind(target: EntityMapping, id: UUID): Ref[?] =
@@ -203,30 +197,26 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         pending.get(m.table).foreach(_ -= id)
         e
 
-  /** Writes a row into `e`: its columns, its owned to-one entities (read with it); its other collections unloaded. */
+  /** Writes a row into `e`: its columns, its owned to-one entities (read with it); its other collections not loaded,
+    * each with the session's loader (Property 7.9). On a refresh a loaded collection is cleared first.
+    */
   private def fill(m: EntityMapping, e: Entity, values: Vector[Json], root: Root): Unit =
     for (c, i) <- m.columns.zipWithIndex do c.write(e, c.codec.decode(values(i), binder))
     val states = mutable.LinkedHashMap.empty[String, CollectionState]
     var k      = m.columns.size
     for c <- m.collections do
       val st = new CollectionState(c, this, root)
-      st.hydrating = true
-      try
-        if c.eager then
-          val xs = values(k) match
-            case Json.Arr(row) => Vector(hydrateElement(c.element, row, root))
-            case _             => Vector.empty
-          k += 1
-          c.setElements(e, xs)
-          st.loaded = true
-          st.elements = elementSnapshots(c.element, xs)
-        else if c.elements(e).nonEmpty then c.setElements(e, Vector.empty) // refresh: back to unloaded
-      finally st.hydrating = false
+      if c.eager then
+        val xs = values(k) match
+          case Json.Arr(row) => Vector(hydrateElement(c.element, row, root))
+          case _             => Vector.empty
+        k += 1
+        c.setElements(e, xs)
+        st.loaded = true
+        st.elements = elementSnapshots(c.element, xs)
+      else c.unload(e, () => loadCollection(e, st))
       states(c.name) = st
-    val snap = new EntitySnapshot(columnsOf(m, e), states, readOnly)
-    closeStates(snapshotOf(e))
-    e.ormSnapshot = snap
-    register(e, snap)
+    e.ormSnapshot = new EntitySnapshot(columnsOf(m, e), states, readOnly)
     byMapping.getOrElseUpdate(m.table, mutable.ArrayBuffer.empty) += e
 
   private def hydrateElement(m: EntityMapping, values: Vector[Json], root: Root): Entity =
@@ -234,42 +224,26 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     fill(m, x, values, root)
     x
 
-  /** Puts the states of `snap` under their holders; an unloaded one listens for writes (the stand-in for XR-O2). */
-  private def register(e: Entity, snap: EntitySnapshot): Unit =
-    for st <- snap.collections.values do
-      val holder = st.mapping.holder(e)
-      holders.put(holder, (e, st))
-      if !st.loaded && st.subscription == null then
-        st.subscription = holder.onInvalidate(() => if !st.hydrating && !st.loaded then st.writtenWhileUnloaded = true)
-
-  private def closeStates(snap: EntitySnapshot | Null): Unit =
-    if snap != null then
-      for st <- snap.collections.values do
-        val s = st.subscription
-        if s != null then s.close()
-        st.subscription = null
-
-  /** Loads `owner`'s collection and the same collection of up to `@BatchSize - 1` further owners of this session that
-    * still have it unloaded, in one statement (4.2, Q-O14). The owner is a root or an owned entity. Fails with
-    * `StaleAggregate` if the accessed owner's root changed since it was loaded; other owners whose root changed stay
-    * unloaded.
+  /** The loader of an owned collection (Property 7.9): loads `owner`'s collection and the same collection of up to
+    * `@BatchSize - 1` further owners of this session that still have it not loaded, in one statement (4.2, Q-O14), and
+    * fills them. The owner is a root or an owned entity. Fails with `StaleAggregate` if the accessed owner's root
+    * changed since it was loaded; other owners whose root changed stay not loaded. A failure leaves the accessed
+    * collection not loaded, and its next access tries again.
     */
   private def loadCollection(owner: Entity, state: CollectionState): Unit =
     val c    = state.mapping
     val m    = c.owner
     val path = s"${c.path} of ${m.idOf(owner)}"
     checkOpen(path)
-    if state.writtenWhileUnloaded then
-      throw new NotLoaded(path, "it was written before it was loaded; load it first (the stand-in for XR-O2 cannot merge)")
     checkMayWait(path)
     val n = math.max(1, c.batchSize.getOrElse(defaultBatchSize))
     val others = byMapping.getOrElse(m.table, mutable.ArrayBuffer.empty).iterator
       .filter(o => !(o eq owner))
       .filter { o =>
         val s = snapshotOf(o)
-        s != null && s.collections.get(c.name).exists(x => !x.loaded && !x.writtenWhileUnloaded && (x.session eq this))
+        s != null && s.collections.get(c.name).exists(x => !x.loaded && (x.session eq this) && !c.isLoaded(o))
       }
-      .take(n - 1).toVector
+      .distinct.take(n - 1).toVector
     val chunk = owner +: others
     val byId  = chunk.map(o => m.idOf(o) -> o).toMap
     val rm    = m.rootMapping
@@ -294,10 +268,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
           throw new StaleAggregate(rm.descriptor.name, st.root.id.get, was, s"the root is at version $now; ${c.path} would mix two states")
       else if !st.loaded then
         val elements = elementRows.toVector.map(ej => hydrateElement(e, ej.asInstanceOf[Json.Arr].elements, st.root))
+        c.fill(o, elements)
         st.loaded = true
-        st.hydrating = true
-        try c.setElements(o, elements)
-        finally st.hydrating = false
         st.elements = elementSnapshots(e, elements)
     if !found then
       throw new StaleAggregate(rm.descriptor.name, state.root.id.get, version(state.root), s"the root or this owner of ${c.path} was deleted")
@@ -323,7 +295,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val m    = mappingOf(root)
     val rows = run(db.statements(m).loadRoots, Seq(uuidArray(Seq(root.id.get))))
     if rows.isEmpty then throw new NotFound(m.descriptor.name, root.id.get)
-    fill(m, root, Json.parse(rows.head.nn).asInstanceOf[Json.Arr].elements, root)
+    // one batch: a listener of a cleared collection hears of it after the collection was unloaded again (the caveat
+    // of Q-O13: a listener that reads it then is in a delivery, and that load is refused with LoadInBatch)
+    Property.batch(fill(m, root, Json.parse(rows.head.nn).asInstanceOf[Json.Arr].elements, root))
     if !identity.contains((m.table, root.id.get)) then identity((m.table, root.id.get)) = root
     root
 
@@ -343,25 +317,14 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     result.get
 
   /** Loads `owner`'s collection now, with the same chunking (4.2, Q-O13): for code that must not load later. */
+  /** Loads `owner`'s collection now, with the same chunking (4.2, Q-O13), for code that must not load later, as before
+    * a batch or a delivery: the same as the collection's `load()` (Property 7.9).
+    */
   def load[T <: Entity](owner: T, member: T => Observable): Unit =
-    val holder = member(owner)
-    holders.get(holder) match
-      case null              => throw new IllegalArgumentException("not an owned collection of an entity this session loaded")
-      case (o, state) if !state.loaded => loadCollection(o, state)
-      case _                 => ()
-
-  private def loadedHolder(holder: AnyRef): Unit =
-    holders.get(holder) match
-      case null                        => () // not an ORM collection, or one of a new aggregate
-      case (o, state) if !state.loaded => loadCollection(o, state)
-      case _                           => ()
-
-  /** The holder, loaded: the stand-in for "the first access loads" until Property has an unloaded state (XR-O2). */
-  extension [E](holder: ListProperty[E])
-    def loaded: ListProperty[E] = { loadedHolder(holder); holder }
-
-  extension [E](holder: SetProperty[E])
-    def loaded: SetProperty[E] = { loadedHolder(holder); holder }
+    member(owner) match
+      case l: ReadOnlyListProperty[?] => l.load()
+      case s: ReadOnlySetProperty[?]  => s.load()
+      case _                          => throw new IllegalArgumentException("not an owned collection")
 
   // ---- queries (7) -------------------------------------------------------------------------------------------------
 
@@ -508,9 +471,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     for c <- m.collections do
       val st = snap.collections(c.name)
       if !st.loaded then
-        if st.writtenWhileUnloaded then
-          throw new NotLoaded(s"${c.path} of $id", "it was written before it was loaded; load it first (XR-O2 stand-in)")
-        states(c.name) = st // unloaded: not part of the diff (4.3)
+        states(c.name) = st // not loaded, so not written either (a write loads first): not part of the diff (4.3)
       else
         val k       = diff.index(c)
         val e       = c.element
@@ -644,14 +605,11 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     */
   private def commitSnapshots(changes: Vector[(Entity, EntitySnapshot | Null, EntitySnapshot)], versions: Vector[(Root, Long)]): Unit =
     for (e, before, after) <- changes do
-      if !(before eq after) then
-        e.ormSnapshot = after
-        register(e, after)
+      if !(before eq after) then e.ormSnapshot = after
     if pinned != null then
       provisional += { () =>
         for (e, before, _) <- changes.reverseIterator do
           e.ormSnapshot = before
-          if before != null then register(e, before)
         for (r, v) <- versions do r.version.set(v)
       }
 
@@ -737,7 +695,6 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   /** Writes nothing (4.1 rule 2). Afterwards an unloaded collection or reference fails with `NotLoaded`. */
   def close(): Unit =
     closed = true
-    holders.forEach((_, v) => { val s = v._2.subscription; if s != null then s.close() })
 
   def isClosed: Boolean = closed
 

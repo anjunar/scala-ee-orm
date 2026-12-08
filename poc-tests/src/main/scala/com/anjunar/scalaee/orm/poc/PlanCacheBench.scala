@@ -62,14 +62,13 @@ import com.anjunar.scalaee.reflection.Reflection
     val t0 = System.nanoTime()
     db.session:
       val s = Session.current
-      import s.loaded
       val o     = s.get[Order](id)
-      val lines = o.lines.loaded
+      val lines = o.lines
       lines(0).quantity.set(lines(0).quantity.get + 1)
-      val d = lines(1).discounts.loaded.snapshot.head
+      val d = lines(1).discounts.snapshot.head
       d.percent.set(d.percent.get % 50 + 1)
       val sh = o.shipment.get.get
-      val p  = sh.parcels.loaded(0)
+      val p  = sh.parcels(0)
       p.weight.set(p.weight.get + 1)
       val t1 = System.nanoTime()
       s.save(o)
