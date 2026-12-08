@@ -28,8 +28,8 @@ design, the second pilot), and resumed on 2026-12-08.
 | Run | Result |
 |---|---|
 | `Wp1PostgresSuite`, `Wp1SqliteSuite` (one abstract suite, the same four cases on both databases) | 8 passed |
-| G2 (`conformanceCheck`): the line `query: window …` in `golden.txt` and `golden-sqlite.txt` | see the commit |
-| `pocTests/testFull`, `pilotUser/testFull`, `pilotGallery/testFull`, `apiCheck` against 1.0 | see the commit |
+| G2 (`conformanceCheck`): the line `query: window …` in `golden.txt` and `golden-sqlite.txt` | PASS, 7 runs (JVM, native image, Node.js on WebAssembly, SQLite on the JVM, in a native image, on `node:sqlite`, sqlite-wasm), 20 lines each |
+| `pocTests/testFull`, `pilotUser/testFull`, `pilotGallery/testFull`, `apiCheck` against 1.0 | 104, 6 and 3 passed; `apiCheck` PASS |
 
 The new texts reach the database through `Dialect.compiler` (windows, `distinct on`, the pair row) and
 `Dialect.tableBehindCte`, so `DialectSuite`'s rule, every text through the dialect, holds for them.
