@@ -156,6 +156,36 @@ lazy val cdi = projectMatrix
   .jvmPlatform(scalaVersions = Seq(scalaV))
   .jsPlatform(scalaVersions = Seq(scalaV))
 
+// The JSON mapper adapter (4.3.1): identities, a resolver over the session, references as ids. The mapper stays
+// independent of the ORM; 1.0.0-SNAPSHOT from the local Ivy repository until the family is published together.
+lazy val jsonMapperV = "1.0.0-SNAPSHOT"
+
+lazy val jsonMapper = projectMatrix
+  .in(file("json-mapper"))
+  .withId("jsonMapper")
+  .dependsOn(core)
+  .settings(
+    name                := "scala-ee-orm-json-mapper",
+    libraryDependencies += "com.anjunar" %% "scala-ee-json-mapper" % jsonMapperV
+  )
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jsPlatform(scalaVersions = Seq(scalaV))
+
+// The servlet integration (8.3, Servlet XR-S7): a session per request in a filter. The container stays independent of
+// the ORM; Servlet 1.0.0-SNAPSHOT from the local Ivy repository until the family is published together.
+lazy val servletV = "1.0.0-SNAPSHOT"
+
+lazy val servlet = projectMatrix
+  .in(file("servlet"))
+  .withId("servlet")
+  .dependsOn(core)
+  .settings(
+    name                := "scala-ee-orm-servlet",
+    libraryDependencies += "com.anjunar" %% "scala-ee-servlet-api" % servletV
+  )
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jsPlatform(scalaVersions = Seq(scalaV))
+
 // The connection source over node-postgres (10.1): the same direct `Session` on Node.js linked to WebAssembly with
 // JSPI (Q-O5). node-postgres comes from this project's node_modules (`npm install`, 14.2 decision 8), not from sbt.
 lazy val node = projectMatrix
@@ -215,7 +245,7 @@ lazy val conformanceWasm = project
 lazy val pocTests = projectMatrix
   .in(file("poc-tests"))
   .withId("pocTests")
-  .dependsOn(jdbc, schema, validator, validation, cdi)
+  .dependsOn(jdbc, schema, validator, validation, cdi, jsonMapper, servlet)
   .enablePlugins(ScalaEeReflectionPlugin, ScalaEeOrmPlugin)
   .settings(
     name                := "scala-ee-orm-poc-tests",
@@ -224,7 +254,9 @@ lazy val pocTests = projectMatrix
     libraryDependencies ++= Seq(
       "org.scalameta" %% "munit"                % munitV % Test,
       "com.anjunar"   %% "scala-ee-cdi-runtime" % cdiV   % Test,
-      "com.anjunar"   %% "scala-ee-cdi-testkit" % cdiV   % Test
+      "com.anjunar"   %% "scala-ee-cdi-testkit" % cdiV   % Test,
+      "com.anjunar"   %% "scala-ee-servlet"         % servletV % Test,
+      "com.anjunar"   %% "scala-ee-servlet-testkit" % servletV % Test
     ),
     Test / fork         := true,
     run / fork          := true,      // the benchmarks run in a JVM of their own, which can be pinned
@@ -278,7 +310,7 @@ lazy val sbtScalaEeOrm = project
 
 lazy val root = project
   .in(file("."))
-  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
+  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ jsonMapper.projectRefs ++ servlet.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
   .settings(name := "scala-ee-orm-root", publish / skip := true, conformanceCheck := Def.uncached(conformanceCheckImpl.value))
 
 // G2 (15, docs/phase4/report.md): the conformance program on HotSpot, in a native image and on Node.js linked to

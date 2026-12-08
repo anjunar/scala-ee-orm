@@ -183,6 +183,17 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       if run(db.statements(m).lock, Seq(id.toString)).isEmpty then throw new NotFound(m.descriptor.name, id)
     find[T](id).getOrElse(throw new NotFound(Reflection.of[T].name, id))
 
+  /** The roots of the root class `root` with these ids that exist, by id: those this session holds, the others in one
+    * statement (4.2). For callers that know the class only by its descriptor, such as the JSON mapper's resolver.
+    */
+  def findAll(root: ClassDescriptor[?], ids: Seq[UUID]): Map[UUID, Root] =
+    checkOpen(s"findAll ${root.name}")
+    val m             = db.mappingOf(root)
+    if !m.isRoot then throw new IllegalArgumentException(s"${root.name} is not a root class (3.1)")
+    val (held, other) = ids.distinct.partition(id => identity.contains((m.table, id)))
+    val loaded        = if other.isEmpty then Vector.empty else loadRoots(m, other)
+    (held.map(id => id -> identity((m.table, id)).asInstanceOf[Root]) ++ loaded.map(r => r.id.get -> r)).toMap
+
   private def loadRoots(m: EntityMapping, ids: Seq[UUID]): Vector[Root] =
     val rows = run(db.statements(m).loadRoots, Seq(uuidArray(ids)))
     rows.map(r => hydrateRoot(m, Json.parse(r.nn).asInstanceOf[Json.Arr].elements))

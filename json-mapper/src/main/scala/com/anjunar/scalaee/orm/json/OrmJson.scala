@@ -1,0 +1,97 @@
+package com.anjunar.scalaee.orm.json
+
+import java.util.UUID
+
+import scala.collection.mutable
+
+import com.anjunar.scalaee.json.Json
+import com.anjunar.scalaee.json.mapper.JsonMapper
+import com.anjunar.scalaee.json.mapper.spi.{EntityResolver, JsonCodec, ReferenceRequest, Resolution}
+import com.anjunar.scalaee.orm.{Entity, Ref, Root, Session}
+import com.anjunar.scalaee.reflection.{ClassDescriptor, Reflection}
+
+// The session side of JSON Mapper XR-J4 (docs/ARCHITECTURE.md 4.3.1): identities, a resolver over the session, and
+// references as ids. The mapper stays independent of the ORM; this module depends on both.
+
+/** What the caller may do with the objects a document names (4.3.1, step 1): the application's authorisation within
+  * its tenant. The defaults allow every existing root the session finds and refuse every creation.
+  */
+trait ResolverPolicy:
+  /** Whether the document may use this existing root at this position. */
+  def mayUse(root: Root, request: ReferenceRequest): Boolean = true
+
+  /** Whether the document may create an object at this position: an owned child its owner does not hold yet, or a
+    * root no one has stored.
+    */
+  def mayCreate(request: ReferenceRequest): Boolean = false
+
+object ResolverPolicy:
+  val default: ResolverPolicy = new ResolverPolicy {}
+
+/** The ORM's `EntityResolver` (4.3.1, step 2): bound to one caller and one session; one statement per root class and
+  * round for what the session does not hold, request order kept, one answer per position. An owned child the target
+  * holds is used; a child the owner does not hold is created where the policy permits it and refused otherwise, so
+  * that a document cannot move another aggregate's child. A root comes from the session, authorised by the policy.
+  * On Node.js a round's statement suspends under JSPI between rounds, never in the mapper's phase 2 (10.1, XR-O1).
+  */
+final class SessionResolver(session: Session, policy: ResolverPolicy = ResolverPolicy.default) extends EntityResolver:
+  private var roundCount     = 0
+  private var statementCount = 0
+
+  /** The rounds answered and the statements they sent, counted apart from loading and saving the root (4.3.1). */
+  def rounds: Int     = roundCount
+  def statements: Int = statementCount
+
+  def resolve(requests: Seq[ReferenceRequest]): Seq[Resolution] =
+    roundCount += 1
+    val roots = mutable.LinkedHashMap.empty[String, (ClassDescriptor[?], mutable.LinkedHashSet[UUID])]
+    for r <- requests if r.held.isEmpty && OrmJson.isRoot(r.actual) do
+      OrmJson.uuid(r.id).foreach(id => roots.getOrElseUpdate(r.actual.id.value, (r.actual, mutable.LinkedHashSet.empty))._2 += id)
+    val found = roots.values.map { (d, ids) =>
+      val before = session.statementCount
+      val byId   = session.findAll(d, ids.toSeq)
+      statementCount += session.statementCount - before
+      d.id.value -> byId
+    }.toMap
+    requests.map { r =>
+      r.held match
+        case Some(root: Root) => if policy.mayUse(root, r) then Resolution.Existing(root) else Resolution.Refused("not permitted")
+        case Some(held)       => Resolution.Existing(held)
+        case None if OrmJson.isRoot(r.actual) =>
+          OrmJson.uuid(r.id).flatMap(id => found.get(r.actual.id.value).flatMap(_.get(id))) match
+            case Some(root) if policy.mayUse(root, r) => Resolution.Existing(root)
+            case Some(_)                              => Resolution.Refused("not permitted")
+            case None if policy.mayCreate(r)          => Resolution.New
+            case None                                 => Resolution.Refused("unknown")
+        case None => if policy.mayCreate(r) then Resolution.New else Resolution.Refused("not a child of its owner")
+    }
+
+object OrmJson:
+  private val rootDescriptor = Reflection.of[Root]
+
+  private[json] def isRoot(d: ClassDescriptor[?]): Boolean = d.isSubclassOf(rootDescriptor)
+
+  private[json] def uuid(id: Any): Option[UUID] = id match
+    case u: UUID   => Some(u)
+    case s: String => scala.util.Try(UUID.fromString(s)).toOption
+    case _         => None
+
+  /** The ORM's identities for a mapper: `id` for every entity, root or owned (6.8, 4.3.1). */
+  def configure(builder: JsonMapper.Builder): JsonMapper.Builder = builder.identity[Entity](_.id)
+
+  /** A reference as its id (4.3.1): an empty one writes `null`, another its id; writing never loads. Reading takes an
+    * id only where `accept` permits it, since a reference read from a document bypasses the resolver: by default no
+    * document changes a reference, and the application changes them through an explicit input model with its own
+    * authorised lookups. Register one per referenced class: `builder.codec[Ref[Customer]](OrmJson.ref())`.
+    */
+  def ref[T <: Root](accept: Option[UUID] => Boolean = _ => false): JsonCodec[Ref[T]] = new JsonCodec[Ref[T]]:
+    def encode(value: Ref[T]): Json = value.id.fold(Json.Null)(id => Json.Str(id.toString))
+    def decode(json: Json): Either[String, Ref[T]] = json match
+      case Json.Null => if accept(None) then Right(Ref.empty[T]) else Left("reference-read-only")
+      case Json.Str(s) =>
+        uuid(s) match
+          case Some(id) if accept(Some(id)) => Right(Ref[T](id))
+          case Some(_)                => Left("reference-read-only")
+          case None                   => Left("not a UUID")
+      case _ => Left("a reference is an id or null")
+    override def schema: Json = Json.Obj("type" -> Json.Arr.of(Json.Str("string"), Json.Str("null")), "format" -> Json.Str("uuid"))
