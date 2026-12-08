@@ -8,6 +8,7 @@ import com.anjunar.scalaee.json.Json
 import com.anjunar.scalaee.orm.core.{CollectionMapping, Codec, ColumnMapping, Compiled, CountingCompiled, EntityMapping, Mapping, QueryCompiler, RefBinder, RowReader, Schema, SchemaDef, Statements, AggregateStatements, WriteCheck, WriteStep}
 import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, Dialect, FailureKind, SqlFailure, Validator}
 import com.anjunar.scalaee.property.{Observable, Property, ReadOnlyListProperty, ReadOnlySetProperty}
+import com.anjunar.scalaee.property.path.{PathStep, PropertyPath}
 import com.anjunar.scalaee.property.resolution.PropertyResolver
 import com.anjunar.scalaee.reflection.{ClassDescriptor, ClassKind, Reflection, TypeToken}
 
@@ -860,6 +861,42 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   /** `saveAll`, answering what it wrote (4.3). */
   def saveAllChanges[T <: Root](roots: Seq[T]): Vector[EntityChange] = write(roots)._2
+
+  /** What `saveChanges(root)` would write now, without a statement (1.1, A-O14): the same diff against the snapshot,
+    * so code that runs after a document was applied can ask what it changed before the save (the stack's
+    * `val prior = request.status; change(); …` frames). An aggregate never saved answers its insert. Unlike a save it
+    * neither validates nor checks owner pointers, and it changes nothing: the snapshot stays the state before. A
+    * collection the diff must compare is loaded, as the save would load it.
+    */
+  def pendingChanges[T <: Root](root: T): Vector[EntityChange] =
+    checkOpen("pendingChanges")
+    val m    = mappingOf(root).base
+    val diff = new Diff(db.statements(m))
+    snapshotOf(root) match
+      case null => planInsert(m, root, diff)
+      case snap => planUpdate(m, root, snap.nn, diff)
+    diff.resolveMoves()
+    diff.changes.toVector
+
+  /** The value `property` of `entity` (a root or an owned entity this session read or wrote) held when it was last
+    * read or written: the snapshot's, the state before a document was applied (1.1, A-O14). `None` for an entity
+    * without a snapshot (new, or not this session's) or one a read-only session loaded, which keeps no columns. A
+    * member that is no column (a collection, an owned to-one entity) is an `IllegalArgumentException`.
+    */
+  def loadedValue(entity: Entity, property: String): Option[Any] =
+    val m   = actual(mappingOf(entity), entity)
+    val col = m.columns.find(_.name == property).getOrElse(
+      throw new IllegalArgumentException(s"${m.descriptor.name}.$property is not a column of the snapshot (a scalar, a reference or an embedded value)"))
+    snapshotOf(entity) match
+      case null                                       => None
+      case snap if snap.nn.columns.contains(col)       => Some(snap.nn.columns.raw(col))
+      case _                                          => None
+
+  /** [[loadedValue]] by a path of one member: `session.loadedValue(order, PropertyPath[Order](_.status))`. */
+  def loadedValue[E <: Entity, V](entity: E, path: PropertyPath[E, V]): Option[V] =
+    path.steps match
+      case Seq(PathStep.Member(name)) => loadedValue(entity, name).asInstanceOf[Option[V]]
+      case _ => throw new IllegalArgumentException(s"${path.render}: a path of one member, a column of the entity")
 
   /** Observers hear of the changes after the statement, or after the commit of the transaction they were made in (8.4). */
   private val committedChanges = mutable.ArrayBuffer.empty[Vector[EntityChange]]

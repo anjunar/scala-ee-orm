@@ -32,7 +32,7 @@ SQLite.
 
 Decisions taken here (ordinary design): the check lives in `OrmJson` because the mapper offers no hook that sees the
 document's version (it is read-only, so `ObjectValidator` never sees it as a change); the mapper stays unchanged. A
-caller that uses `mapper.prepare` directly keeps 1.0's behaviour, so the stack must use `OrmJson.prepare`.
+caller that used `mapper.prepare` directly kept 1.0's behaviour (until the mapper's hook, below).
 
 `scala-ee-orm-rs`: `StaleAggregateMapper` (409, the message as text) and `VersionRequiredMapper` (428), to register
 with the application's providers. A stale save or commit (another writer between load and save) maps to 409 the same
@@ -49,3 +49,15 @@ way.
 | REST | `PUT /wp21/orders/{id}` through `OrmUnitOfWork`: a stale document 409 with the message, a missing required version 428, the current one 200 and saved |
 
 Run of the commit: `pocTests/testFull` 33 suites green (171 passed lines with the pilots), both pilots green, `apiCheck` PASS (`VersionRequired` and the `OrmJson` members are additions), `conformanceCheck` PASS.
+
+## Since draft 0.41: the mapper's version hook
+
+The JSON mapper built the hook this report found missing (json-mapper a6f467d, `Builder.version`), and
+`OrmJson.configure` registers it for every root. So a direct `mapper.prepare` with another version is refused too
+(problem `stale`, under every input rule), and a version is never written from a document: **direct `mapper.prepare`
+is safe once the mapper was built through `OrmJson.configure`**. `OrmJson.prepare` stays the ORM's way, for `Required`
+(a missing version, 428, which the hook does not check) and for `StaleAggregate` instead of a mapping problem;
+`OrmJson.refuseStale` turns the problem into `StaleAggregate`; in REST, `StaleProblemsMapper` (`scala-ee-orm-rs-json`,
+`docs/ao14/report.md`) answers it with 409. `Off` now turns off only the ORM's check; 1.0's behaviour is
+`OrmJson.configure(builder, versions = false)`. `Wp21Suite` shows the hooked direct `prepare` refused on PostgreSQL and
+SQLite.

@@ -4,7 +4,8 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.util.UUID
 
 import com.anjunar.scalaee.json.Json
-import com.anjunar.scalaee.json.mapper.View
+import com.anjunar.scalaee.json.mapper.{JsonMapper, View}
+import com.anjunar.scalaee.json.mapper.spi.{AccessControl, JsonCodec}
 import com.anjunar.scalaee.orm.*
 import com.anjunar.scalaee.orm.json.OrmJson
 import com.anjunar.scalaee.orm.json.OrmJson.VersionCheck
@@ -25,6 +26,14 @@ class Wp21Suite extends LabSuite:
   private val mapper = VersionedOrders.mapper
   private val view   = View[Order](_.note)
 
+  /** The mapper as 1.0 configured it, without the version hook (`OrmJson.configure(builder, versions = false)`). */
+  private val legacy = OrmJson.configure(JsonMapper.builder.access(AccessControl.permitAll), versions = false)
+    .codec[java.time.Instant](new JsonCodec[java.time.Instant]:
+      def encode(value: java.time.Instant): Json                = Json.Str(value.toString)
+      def decode(json: Json): Either[String, java.time.Instant] = Left("read-only")
+    ).build()
+
+
   private def doc(version: Option[Long], note: String): Json =
     Json.parse(version.fold(s"""{"note":"$note"}""")(v => s"""{"version":$v,"note":"$note"}"""))
 
@@ -34,21 +43,32 @@ class Wp21Suite extends LabSuite:
     on.session:
       val s = Session.current
       val o = s.get[Order](id)
-      o.note.set(Some("other writer"))
+      o.note.set(Some(s"other writer at $read"))
       s.save(o)
     read
 
   private def scenario(on: Database, id: UUID): Unit =
     val stale = readThenChangedElsewhere(on, id)
-    // 1.0's path, the mapper alone: the stale document goes through and overwrites the other writer's note (the gap)
+    // 1.0's path, the mapper alone without its version hook: the stale document goes through and overwrites the other
+    // writer's note (the gap)
     on.session:
       val s = Session.current
       val o = s.get[Order](id)
-      val c = mapper.prepare(doc(Some(stale), "stale, mapper only"), o, view)
+      val c = legacy.prepare(doc(Some(stale), "stale, mapper only"), o, view)
       assert(c.ok, c.problems.toString)
       c.apply()
       s.save(o)
     on.session(assertEquals(Session.current.get[Order](id).note.get, Some("stale, mapper only"), "the gap: nothing refused it"))
+    // the mapper with the hook (OrmJson.configure): a direct prepare refuses it as `stale`, under lenient rules too
+    val read = readThenChangedElsewhere(on, id)
+    on.session:
+      val s = Session.current
+      val o = s.get[Order](id)
+      val c = mapper.prepare(doc(Some(read), "stale, hooked"), o, view)
+      assertEquals(c.problems.all.map(_.code), Vector("stale"))
+      intercept[StaleAggregate](OrmJson.refuseStale(c, o))
+      assertEquals(o.note.get, Some(s"other writer at $read"))
+      assert(mapper.prepare(doc(Some(o.version.get), "x"), o, view).ok, "the current version asks nothing")
     // the ORM's path: refused before anything is planned or written
     val again = readThenChangedElsewhere(on, id)
     on.session:
@@ -57,7 +77,7 @@ class Wp21Suite extends LabSuite:
       val e = intercept[StaleAggregate](OrmJson.prepare(mapper, doc(Some(again), "stale"), o, view))
       assertEquals(e.expected, again)
       assert(e.getMessage.contains(s"the aggregate is at ${again + 1}"), e.getMessage)
-      assertEquals(o.note.get, Some("other writer"), "nothing applied")
+      assertEquals(o.note.get, Some(s"other writer at $again"), "nothing applied")
       intercept[StaleAggregate](OrmJson.prepare(mapper, mapper.patch[Order](doc(Some(again), "stale patch"), view), o, VersionCheck.IfPresent))
       // the current version passes, and the save commits
       val ok = OrmJson.prepare(mapper, doc(Some(o.version.get), "current"), o, view)
@@ -73,7 +93,8 @@ class Wp21Suite extends LabSuite:
       intercept[VersionRequired](OrmJson.prepare(mapper, doc(None, "no version"), o, view, VersionCheck.Required))
       intercept[VersionRequired](OrmJson.prepare(mapper, Json.parse("""{"version":"x","note":"n"}"""), o, view))
       assert(OrmJson.prepare(mapper, Json.parse(s"""{"version":"${o.version.get}","note":"n"}"""), o, view).ok, "a long as a string")
-      assert(OrmJson.prepare(mapper, doc(Some(0), "off"), o, view, VersionCheck.Off).ok, "Off: 1.0's behaviour")
+      assert(OrmJson.prepare(legacy, doc(Some(0), "off"), o, view, VersionCheck.Off).ok, "Off with the 1.0 mapper: 1.0's behaviour")
+      assertEquals(OrmJson.prepare(mapper, doc(Some(0), "off"), o, view, VersionCheck.Off).problems.all.map(_.code), Vector("stale"), "the hook still refuses")
       val fresh = Order()
       OrmJson.checkVersion(doc(Some(7), "new"), fresh, VersionCheck.Required) // a new root is not checked
 

@@ -8,7 +8,7 @@ import com.anjunar.scalaee.orm.cdi.{ReadOnly, Transactional}
 import com.anjunar.scalaee.orm.rs.ConsistentRead
 import com.anjunar.scalaee.orm.json.OrmJson
 import com.anjunar.scalaee.json.Json
-import com.anjunar.scalaee.json.mapper.{JsonMapper, View}
+import com.anjunar.scalaee.json.mapper.{JsonMapper, PreparedChange, View}
 import com.anjunar.scalaee.json.mapper.spi.{AccessControl, JsonCodec}
 import com.anjunar.scalaee.reflection.annotation.reflect
 import com.anjunar.scalaee.rs.*
@@ -127,3 +127,17 @@ object VersionedOrders:
     def decode(json: Json): Either[String, java.time.Instant] = Left("read-only")
 
   val mapper: JsonMapper = OrmJson.configure(JsonMapper.builder.access(AccessControl.permitAll)).codec[java.time.Instant](instants).build()
+
+/** A-O14: a prepared change of an order, its target loaded through the request's unit (`OrmEntityLoader`) and its
+  * version checked before the mapper plans (`OrmVersionCheck`); the method reads the state before the document
+  * (`loadedValue`, `pendingChanges`) and saves.
+  */
+@reflect @Path("ao14/orders")
+class ChangedOrders:
+  @PUT @Path("{id}") @Consumes("application/json")
+  def change(session: Session, @PathParam("id") change: PreparedChange[Order]): String =
+    val o       = change.apply().target
+    val prior   = session.loadedValue(o, "note")
+    val pending = session.pendingChanges(o).flatMap(_.properties.map(p => s"${p.property} ${p.before.render} -> ${p.after.render}"))
+    session.save(o)
+    s"same ${session.find[Order](o.id.get).exists(_ eq o)}; prior $prior; pending ${pending.mkString(", ")}; version ${o.version.get}"

@@ -83,8 +83,27 @@ object OrmJson:
     * an application that registers [[ref]] for a reference type keeps 1.0's form for it (the id as a string), since a
     * codec for the applied type wins (D-W1).
     */
-  def configure(builder: JsonMapper.Builder): JsonMapper.Builder =
-    builder.identity[Entity](_.id).reference(RefAdapter).ownerPointer[Owner]
+  def configure(builder: JsonMapper.Builder): JsonMapper.Builder = configure(builder, versions = true)
+
+  /** [[configure]], with the mapper's version hook (since 1.1, WP21, the mapper's `Builder.version`) where `versions`:
+    * `version` of every root is the mapper's version, so that even a direct `mapper.prepare` refuses a document read at
+    * another version (its problem `stale`, under every input rule) and never writes a version from a document. Without
+    * it the mapper treats `version` as any read-only member (1.0), and only [[prepare]] checks it.
+    */
+  def configure(builder: JsonMapper.Builder, versions: Boolean): JsonMapper.Builder =
+    val b = builder.identity[Entity](_.id).reference(RefAdapter).ownerPointer[Owner]
+    if versions then b.version[Root](_.version) else b
+
+  /** A change the mapper refused as `stale` (its version hook, [[configure]]) as the ORM's [[StaleAggregate]] for `root`,
+    * so that `orm-rs` answers 409; any other change as it is.
+    */
+  def refuseStale[T](change: PreparedChange[T], root: Root): PreparedChange[T] =
+    change.problems.all.find(_.code == "stale").foreach { p =>
+      val entity = Reflection.registry.forClass(root.getClass).fold(root.getClass.getName)(_.name)
+      val sent   = p.parameters.get("version").map(String.valueOf).flatMap(_.toLongOption).getOrElse(-1L)
+      throw new StaleAggregate(entity, root.id.get, sent, s"the document was read at version $sent, the aggregate is at ${root.version.get}")
+    }
+    change
 
   /** What a document's version asks of the root it changes (1.1, WP21, F-OV1). The mapper treats `version` as read-only
     * and, under lenient rules, only notes a version the document carries; the save checks the root's version in

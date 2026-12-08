@@ -265,6 +265,21 @@ lazy val rs = projectMatrix
   .jvmPlatform(scalaVersions = Seq(scalaV))
   .jsPlatform(scalaVersions = Seq(scalaV))
 
+// The ORM behind JAX-RS's JSON module (1.1, A-O14): the request's roots loaded through its unit of work
+// (`OrmEntityLoader`) and a client's version checked before the mapper plans (`OrmVersionCheck`).
+lazy val rsJson = projectMatrix
+  .in(file("rs-json"))
+  .withId("rsJson")
+  .dependsOn(rs, jsonMapper)
+  .enablePlugins(ScalaEeReflectionPlugin)
+  .settings(
+    name                := "scala-ee-orm-rs-json",
+    reflectionScope     := ReflectionScope.Annotated,
+    libraryDependencies += "com.anjunar" %% "scala-ee-jax-rs-json-mapper" % jaxRsV
+  )
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jsPlatform(scalaVersions = Seq(scalaV))
+
 // The adapter for Property Policy (policy 9.4, 11.3, XR-PP2; its phase PP4): a store of sharings, conditions as query
 // predicates, `Ref` as a reference wrapper. The policy stays independent of the ORM; 1.0.0-SNAPSHOT from the local Ivy
 // repository (Property's own module; when it is published is the policy's Q-PP6).
@@ -375,7 +390,7 @@ lazy val conformanceBrowserBundle = taskKey[File]("Links conformanceBrowser and 
 lazy val pocTests = projectMatrix
   .in(file("poc-tests"))
   .withId("pocTests")
-  .dependsOn(jdbc, schema, validator, validation, cdi, jsonMapper, servlet, policy, sqliteJdbc, rs)
+  .dependsOn(jdbc, schema, validator, validation, cdi, jsonMapper, servlet, policy, sqliteJdbc, rs, rsJson)
   .enablePlugins(ScalaEeReflectionPlugin, ScalaEeOrmPlugin)
   .settings(
     name                := "scala-ee-orm-poc-tests",
@@ -502,7 +517,7 @@ lazy val apiFixtureV2 = project.in(file("api-check/fixtures/v2")).settings(name 
 
 lazy val root = project
   .in(file("."))
-  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ ddl.projectRefs ++ sqlite.projectRefs ++ sqliteJdbc.projectRefs ++ sqliteNode.projectRefs ++ sqliteBrowser.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ jsonMapper.projectRefs ++ servlet.projectRefs ++ policy.projectRefs ++ rs.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
+  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ ddl.projectRefs ++ sqlite.projectRefs ++ sqliteJdbc.projectRefs ++ sqliteNode.projectRefs ++ sqliteBrowser.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ jsonMapper.projectRefs ++ servlet.projectRefs ++ policy.projectRefs ++ rs.projectRefs ++ rsJson.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
   .settings(name := "scala-ee-orm-root", publish / skip := true, conformanceCheck := Def.uncached(conformanceCheckImpl.value),
     // 1.1 (14.7, D1): MiMa and TASTy-MiMa: the self-test, each module of 1.0 against itself and against 1.0.
     ApiCheck.apiCheck := Def.uncached {
