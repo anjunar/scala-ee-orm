@@ -1,0 +1,131 @@
+package com.anjunar.scalaee.orm.poc
+
+import com.anjunar.scalaee.orm.*
+import com.anjunar.scalaee.orm.jdbc.JdbcSource
+import com.anjunar.scalaee.orm.spi.ConnectionSource
+import com.anjunar.scalaee.orm.sqlite.Sqlite
+import com.anjunar.scalaee.orm.sqlite.jdbc.SqliteJdbcSource
+import com.anjunar.scalaee.property.Property
+import com.anjunar.scalaee.reflection.Reflection
+
+/** WP6 of 1.1 (14.3, Q-O15): the owner pointer `@Owner` on PostgreSQL and SQLite. */
+abstract class Wp6Suite extends munit.FunSuite:
+  protected def open(): (ConnectionSource, Database)
+  private var source: ConnectionSource = null
+  protected var db: Database           = null
+
+  override def beforeAll(): Unit =
+    val (s, d) = open()
+    source = s; db = d
+    db.recreateSchema(Reflection.of[Album])
+
+  override def afterAll(): Unit = source.close()
+
+  private def track(n: String) = { val t = Track(); t.name.set(n); t }
+  private def credit(n: String) = { val c = Credit(); c.who.set(n); c }
+  private def same(a: Option[Any], b: AnyRef): Boolean = a.exists(_.asInstanceOf[AnyRef] eq b)
+
+  test("mapping: no column for the pointer; on a root, at the wrong class or as a Ref it is refused (ORM007)"):
+    val track = db.schema(Reflection.of[Album]).table("track").get
+    assert(!track.columns.exists(_.name == "album"), track.columns.map(_.name).mkString(", "))
+    assert(track.columns.exists(_.name == "album_id"))
+    import com.anjunar.scalaee.orm.validator.OrmValidator
+    assertEquals(OrmValidator.validate(Seq(Reflection.of[Album])), Vector.empty)
+    val found = OrmValidator.validate(Seq(Reflection.of[BadOwnerRoot], Reflection.of[BadOwnerHolder], Reflection.of[BadOwnerRefHolder]))
+    assertEquals(found.map(d => d.code -> d.subject).toSet,
+      Set("ORM007" -> "BadOwnerRoot", "ORM007" -> "BadOwnerHolder", "ORM007" -> "BadOwnerRefHolder"), found.mkString("\n"))
+    assert(found.exists(_.message.contains("never a Ref")), found.mkString("\n"))
+
+  test("a new aggregate gets its pointers at its first save; from then on at once, also inside a batch"):
+    db.session:
+      val s = Session.current
+      val a = Album(); a.title.set("first")
+      val t1 = track("one")
+      t1.credits.add(credit("c1"))
+      a.tracks.add(t1)
+      assertEquals(t1.album.get, None, "a new aggregate the ORM has not met")
+      val early = Album(); val e1 = track("early"); early.tracks.add(e1)
+      s.track(early)
+      assert(same(e1.album.get, early), "track sets them before the first save")
+      val e2 = track("later"); early.tracks.add(e2)
+      assert(same(e2.album.get, early), "and keeps them")
+      val changes = s.saveChanges(a)
+      assert(!changes.exists(_.properties.exists(p => p.property == "album" || p.property == "track")), changes.mkString("\n"))
+      assert(same(t1.album.get, a) && same(t1.credits.snapshot.head.track.get, t1), "set at the save")
+      val t2 = track("two")
+      val c2 = credit("c2")
+      t2.credits.add(c2)
+      var inside = (false, false)
+      Property.batch {
+        a.tracks.add(t2)
+        inside = (same(t2.album.get, a), same(c2.track.get, t2))
+      }
+      assertEquals(inside, (true, true), "at the add, inside the batch, the new track's credits too")
+      val c3 = credit("c3")
+      t2.credits.add(c3)
+      assert(same(c3.track.get, t2), "below an adopted track")
+      a.tracks.remove(t1)
+      assertEquals(t1.album.get, None, "unset on remove")
+      val tag = AlbumTag(); tag.label.set("x")
+      a.tags.add(tag)
+      assert(same(tag.album.get, a))
+      val cv1 = Cover(); cv1.url.set("u1")
+      a.cover.set(Some(cv1))
+      assert(same(cv1.album.get, a))
+      val cv2 = Cover(); cv2.url.set("u2")
+      a.cover.set(Some(cv2))
+      assert(cv1.album.get.isEmpty && same(cv2.album.get, a), "the replaced one is unset")
+      s.save(a)
+
+  test("loading sets the pointers: the owned to-one with its owner, a collection when it loads"):
+    val id = db.session:
+      val a = Album(); a.title.set("loaded")
+      val t = track("t"); t.credits.add(credit("c"))
+      a.tracks.add(t)
+      val cv = Cover(); a.cover.set(Some(cv))
+      Session.current.save(a)
+      a.id.get
+    db.session:
+      val a = Session.current.get[Album](id)
+      assert(same(a.cover.get.get.album.get, a), "the owned to-one, read with its owner")
+      val t = a.tracks.snapshot.head
+      assert(same(t.album.get, a), "set when the list loaded")
+      assert(same(t.credits.snapshot.head.track.get, t), "and one level down")
+      val t2 = track("t2")
+      a.tracks.add(t2)
+      assert(same(t2.album.get, a), "a loaded holder is hooked")
+      Session.current.save(a)
+    db.session:
+      val a = Session.current.get[Album](id)
+      assertEquals(a.tracks.snapshot.map(_.name.get).toList, List("t", "t2"))
+
+  test("a save refuses a pointer that contradicts containment, before any SQL"):
+    db.session:
+      val s     = Session.current
+      val a     = Album(); a.tracks.add(track("x"))
+      val other = Album()
+      s.save(a)
+      a.tracks.snapshot.head.album.set(Some(other))
+      val before = s.statementCount
+      intercept[IllegalStateException](s.save(a))
+      assertEquals(s.statementCount, before)
+
+class Wp6PostgresSuite extends Wp6Suite:
+  protected def open() =
+    val server = sys.env.getOrElse("SCALA_EE_ORM_SERVER", "jdbc:postgresql://127.0.0.1:54329/")
+    val admin  = new JdbcSource(server + "postgres?user=postgres")
+    val c      = admin.lease()
+    if c.query("select datname from pg_database where datname = 'orm_wp6'", Nil).isEmpty then c.query("create database orm_wp6", Nil)
+    c.release(false)
+    admin.close()
+    val s = new JdbcSource(server + "orm_wp6?user=postgres")
+    (s, new Database(s))
+
+class Wp6SqliteSuite extends Wp6Suite:
+  protected def open() =
+    val dir = java.nio.file.Paths.get("target", "sqlite")
+    java.nio.file.Files.createDirectories(dir)
+    val file = dir.resolve("orm_wp6.db")
+    for suffix <- Seq("", "-wal", "-shm") do java.nio.file.Files.deleteIfExists(java.nio.file.Paths.get(file.toString + suffix))
+    val s = SqliteJdbcSource.file(file)
+    (s, new Database(s, dialect = Sqlite.dialect))

@@ -314,6 +314,16 @@ final class CollectionMapping(val owner: EntityMapping, val property: LogicalPro
     case s: LogicalProperty.Scalar[Any] => s.writable(entity).get.set(xs.headOption)
     case p                              => throw new IllegalStateException(s"${p.name} is not a collection")
 
+  /** Registers the holder's containment hook (Property 7.10, XR-O5; 1.1, 14.3): for an owned to-one member the hook
+    * gets the `Option`s.
+    */
+  def containment(entity: Any, hook: com.anjunar.scalaee.property.Containment[Any]): Unit = property match
+    case l: LogicalProperty.ListOf[Any] => l.writable(entity).get.containment(hook)
+    case s: LogicalProperty.SetOf[Any]  => s.writable(entity).get.containment(hook)
+    case s: LogicalProperty.Scalar[Any] => s.writable(entity).get.containment(hook)
+    case p                              => throw new IllegalStateException(s"${p.name} is not a collection")
+
+
 /** The mapping of one entity class: its table, its columns (`id` first, then `version` for a root, then the rest in
   * Reflection's order), its owned collections. An owned entity type has exactly one owner type (3.1 rule 2), reached
   * through [[parent]]; owned entities may own entities (rule 4), every level guarded by the root's version.
@@ -351,6 +361,8 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
   private var cols: Vector[ColumnMapping]        = Vector.empty
   private var colls: Vector[CollectionMapping]   = Vector.empty
   private var owning: Option[CollectionMapping]  = None
+  private var pointer: LogicalProperty.Scalar[Any] | Null = null
+  private var pointerTarget: SymbolId | Null          = null
   private var own: Set[String]                   = Set.empty
   private var merged                             = false
   private var variantList: Vector[EntityMapping] = Vector.empty
@@ -429,11 +441,43 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
       c +: e.treeBelow(path :+ e)
     }
 
-  private[core] def ownedBy(c: CollectionMapping): Unit = owning match
-    case None                         => owning = Some(c)
-    case Some(o) if o.path == c.path  => ()
-    case Some(o) =>
-      throw new MappingException(s"${descriptor.name} is owned by ${o.path} and by ${c.path}; an owned entity type has one owner (3.1 rule 2)")
+  /** The `@Owner` member (1.1, 14.3), if the class has one; a variant has its base's. */
+  def ownerPointer: Option[LogicalProperty.Scalar[Any]] = if isVariant then base.ownerPointer else Option(pointer)
+
+  /** Whether an owned entity at any level below this one has `@Owner` (WP6): else the session spends nothing on it. */
+  def hasOwnerPointers: Boolean =
+    if ownersBelow == 0 then ownersBelow = if base.tree.exists(_.element.ownerPointer.isDefined) then 1 else 2
+    ownersBelow == 1
+  private var ownersBelow = 0
+
+  /** The owner `@Owner` names in `x`, if any (does not load). */
+  def ownerOf(x: Any): Option[Any] = ownerPointer.flatMap(p => p.get(x).asInstanceOf[Option[Any]])
+
+  /** Sets `x`'s `@Owner` member, if it has one: an ordinary write, its listeners told (XR-O5 point 4). */
+  def setOwner(x: Any, owner: Option[Any]): Unit =
+    ownerPointer.foreach { p =>
+      val h = p.writable(x).get
+      val now = h.get.asInstanceOf[Option[Any]]
+      val same = (now, owner) match
+        case (Some(a), Some(b)) => a.asInstanceOf[AnyRef] eq b.asInstanceOf[AnyRef]
+        case (None, None)       => true
+        case _                  => false
+      if !same then h.set(owner)
+    }
+
+  private[core] def ownedBy(c: CollectionMapping): Unit =
+    owning match
+      case None                         => owning = Some(c)
+      case Some(o) if o.path == c.path  => ()
+      case Some(o) =>
+        throw new MappingException(s"${descriptor.name} is owned by ${o.path} and by ${c.path}; an owned entity type has one owner (3.1 rule 2)")
+    if pointer != null then
+      val target = Reflection.registry.bySymbol(pointerTarget.nn)
+      val ok = target.exists(t => c.owner.descriptor.id.value == t.id.value || c.owner.descriptor.isSubclassOf(t))
+      if !ok then
+        throw new MappingException(s"${descriptor.name}.${pointer.nn.name}: @Owner points at ${target.fold(pointerTarget.nn.value)(_.name)}, " +
+          s"but ${c.path} holds it, so its owner is ${c.owner.descriptor.name} (14.3)")
+
 
   private def annotationOf[A](p: LogicalProperty[Any])(using ct: scala.reflect.ClassTag[A]): Option[A] =
     p.annotations.iterator.flatMap(_.instance).collectFirst { case a: A => a }
@@ -477,6 +521,8 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
     for d <- discriminatorColumn if own.contains(d) do
       throw new MappingException(s"${descriptor.name}: a member maps to the discriminator column $d (3.5)")
     colls = collections.result()
+    if isVariant && pointer != null && base.ownerPointer.isEmpty then
+      throw new MappingException(s"${descriptor.name}.${pointer.nn.name}: @Owner in a hierarchy is declared on its base (3.5, 14.3)")
 
   /** The columns and owned collections of a model: the entity's own, or an `@Embedded` member's (`prefix`, `via`). */
   private def members(model: PropertyModel[Any], prefix: String, via: Vector[LogicalProperty.Plain[Any]],
@@ -489,6 +535,23 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
       if embedded then throw new MappingException(s"${where(p)}: an @Embedded class holds values, not owned entities")
     for p <- model.properties do
       p match
+        case s: LogicalProperty.Scalar[Any] if annotationOf[Owner](s).isDefined =>
+          if embedded then throw new MappingException(s"${where(s)}: @Owner in an @Embedded class; it belongs to the owned entity (14.3)")
+          if isRoot then
+            throw new MappingException(s"${where(s)}: @Owner on a root; a root has no owner, and references between aggregates keep no other side (3.1 rule 3, 14.3)")
+          if !s.isWritable then throw new MappingException(s"${where(s)}: @Owner is a Property[Option[O]] (14.3)")
+          val target = s.valueType match
+            case Type.Applied(Type.Class(o), Seq(Type.Class(t))) if o.value == "scala/Option#" &&
+                Reflection.registry.bySymbol(t).exists(mapping.isEntity) => t
+            case Type.Applied(Type.Class(o), Seq(Type.Applied(Type.Class(r), _))) if o.value == "scala/Option#" &&
+                r.value == "com/anjunar/scalaee/orm/Ref#" =>
+              throw new MappingException(s"${where(s)}: @Owner is never a Ref; references between aggregates keep no other side (3.1 rule 3, 14.3)")
+            case other =>
+              throw new MappingException(s"${where(s)}: @Owner is a Property[Option[O]] of the owner's entity class, not ${other.show} (14.3)")
+          if pointer != null then throw new MappingException(s"${where(s)}: a second @Owner; ${descriptor.name} has one owner (3.1 rule 2)")
+          pointer = s
+          pointerTarget = target
+
         case s: LogicalProperty.Scalar[Any] if s.isWritable =>
           val one = s.valueType match
             case Type.Applied(Type.Class(o), Seq(arg)) if o.value == "scala/Option#" => ownedType(s.name, arg)

@@ -50,3 +50,11 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   * class's simple name). An abstract class without it is a mapped superclass: its members land in each subclass's table.
   */
 @reflect final class Discriminator(val value: String = "", val column: String = "type") extends StaticAnnotation
+
+/** The owner pointer of an owned entity (1.1, 14.3, Q-O15): a `Property[Option[O]]` of the class `O` whose collection
+  * (or owned to-one member) holds this one. The ORM keeps it: `Some(owner)` from the moment the entity is added, also
+  * inside `Property.batch`, `None` once it is removed, set on load and on a new aggregate's first save. It is no column
+  * (the row's parent column is the foreign key), never part of a diff, and a save refuses one that points elsewhere.
+  * Not on a root and never a `Ref`: references between aggregates keep no other side (3.1 rule 3).
+  */
+@reflect final class Owner() extends StaticAnnotation

@@ -372,6 +372,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     * each with the session's loader (Property 7.9). On a refresh a loaded collection is cleared first.
     */
   private def fill(rowM: EntityMapping, am: EntityMapping, e: Entity, values: Vector[Json], root: Root): Unit =
+    val fresh = rowM.hasOwnerPointers && !hooked(e)
     val at = am.rowPositions // a variant's columns are some of its base's row (3.5)
     val cols = am.columns
     var i    = 0
@@ -389,10 +390,12 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
           case _             => Vector.empty
         k += 1
         c.setElements(e, xs)
+        for x <- xs do actual(c.element, x).setOwner(x, Some(e))
         st.loaded = true
         st.elements = elementSnapshots(c.element, xs)
       else c.unload(e, () => loadCollection(e, st))
       states(c.name) = st
+    if fresh then hookHolders(rowM, e)
     e.ormSnapshot = new EntitySnapshot(columnsOf(am, e), states, readOnly)
     byMapping.getOrElseUpdate(rowM.table, mutable.ArrayBuffer.empty) += e
 
@@ -447,6 +450,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       else if !st.loaded then
         val elements = elementRows.toVector.map(ej => hydrateElement(e, ej.asInstanceOf[Json.Arr].elements, st.root))
         c.fill(o, elements)
+        for x <- elements do actual(e, x).setOwner(x, Some(o))
         st.loaded = true
         st.elements = elementSnapshots(e, elements)
     if !found then
@@ -817,6 +821,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         throw new IllegalArgumentException(s"saveAll takes roots of one type: ${m.descriptor.name} and ${r.getClass.getName}")
       if roots.map(_.id.get).distinct.size != roots.size then
         throw new IllegalArgumentException("saveAll was given a root twice")
+      if m.hasOwnerPointers then roots.foreach(r => checkOwners(mappingOf(r), r))
       roots.foreach(db.validator.validate)
       val stmts              = db.statements(m)
       val (fresh, known)     = roots.partition(r => snapshotOf(r) == null)
@@ -1128,6 +1133,58 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     if pinned != null && txOptions.nn.readOnly then
       throw new IllegalStateException(s"$what in a read-only transaction (design 2.3)")
 
+  // ---- owner pointers (1.1, WP6, 14.3) -----------------------------------------------------------------------------
+
+  /** New entities whose holders this session hooked (WP6); a loaded or saved one is hooked when it has a snapshot. */
+  private val adopted = mutable.HashSet.empty[Ident]
+
+  private def hooked(e: Entity): Boolean = snapshotOf(e) != null || adopted.contains(new Ident(e))
+
+  private[orm] def actualOf(m: EntityMapping, x: Any): EntityMapping = actual(m, x)
+
+  /** Hooks the holders of `e` whose elements have `@Owner` (Property 7.10); one registered by another session stays. */
+  private def hookHolders(m: EntityMapping, e: Entity): Unit =
+    for c <- m.base.collections if c.element.ownerPointer.isDefined do
+      try c.containment(e, new OwnerHook(this, e, c))
+      catch case _: com.anjunar.scalaee.property.PropertyException => () // hooked already, by an earlier session
+
+  /** A new entity the ORM meets (entering a hooked holder, or saved): its holders hooked, the pointers of what they
+    * hold now set, at every level.
+    */
+  private[orm] def adopt(m: EntityMapping, e: Entity): Unit =
+    if !hooked(e) then
+      adopted += new Ident(e)
+      hookHolders(m, e)
+      for c <- m.base.collections if c.isLoaded(e) do
+        for x <- c.elements(e) do
+          val xm = actual(c.element, x)
+          xm.setOwner(x, Some(e))
+          adopt(xm, x.asInstanceOf[Entity])
+
+  /** Sets the `@Owner` members of a new aggregate now and keeps them from now on (1.1, 14.3), before its first save,
+    * which does the same: the ORM meets a new aggregate only there. Refuses one that points elsewhere. Answers `root`.
+    */
+  def track[T <: Root](root: T): T =
+    val m = mappingOf(root)
+    if m.base.hasOwnerPointers then checkOwners(m, root)
+    root
+
+  /** Before a save (14.3): every `@Owner` in the aggregate's loaded holders points at the entity that holds it, or at
+    * nothing yet (a new aggregate's), which it then gets; one that points elsewhere is refused before any SQL.
+    */
+  private def checkOwners(m: EntityMapping, e: Entity): Unit =
+    for c <- m.base.collections if c.isLoaded(e) do
+      for x <- c.elements(e) do
+        val xm = actual(c.element, x)
+        xm.ownerOf(x) match
+          case Some(o) if !(o.asInstanceOf[AnyRef] eq e) =>
+            throw new IllegalStateException(s"${c.path}: the @Owner of ${xm.idOf(x)} points at another entity; the ORM keeps it from containment (14.3)")
+          case _ => xm.setOwner(x, Some(e))
+        checkOwners(xm, x.asInstanceOf[Entity])
+    if !hooked(e) then
+      adopted += new Ident(e)
+      hookHolders(m, e)
+
   // ---- end ---------------------------------------------------------------------------------------------------------
 
   /** Writes nothing (4.1 rule 2). Afterwards an unloaded collection or reference fails with `NotLoaded`. */
@@ -1145,3 +1202,31 @@ object Session:
 
 /** The signal of a rollback asked for without a failure (`Session.endTransaction`). */
 private[orm] object RollBack extends scala.util.control.ControlThrowable
+
+/** An entity by identity, for the session's set of adopted new entities (WP6): entities may define `equals`. */
+private[orm] final class Ident(val x: AnyRef):
+  override def hashCode: Int = System.identityHashCode(x)
+  override def equals(o: Any): Boolean = o match
+    case i: Ident => i.x eq x
+    case _        => false
+
+/** The containment hook of an owned holder whose elements have `@Owner` (1.1, WP6, 14.3; Property 7.10, XR-O5): sets an
+  * entering element's owner, adopting a new one, and clears a leaving one's if it still points at this owner and the
+  * holder does not hold it still (a list may hold an element twice for a moment).
+  */
+private[orm] final class OwnerHook(session: Session, owner: Entity, c: CollectionMapping)
+    extends com.anjunar.scalaee.property.Containment[Any]:
+  private def each(x: Any)(f: Any => Unit): Unit =
+    if c.holding == com.anjunar.scalaee.orm.core.Holding.One then x.asInstanceOf[Option[Any]].foreach(f) else f(x)
+
+  def left(x: Any): Unit = each(x) { y =>
+    val m = session.actualOf(c.element, y)
+    if m.ownerOf(y).exists(_.asInstanceOf[AnyRef] eq owner) &&
+        !(c.ordered && c.elements(owner).exists(_.asInstanceOf[AnyRef] eq y.asInstanceOf[AnyRef])) then m.setOwner(y, None)
+  }
+
+  def entered(x: Any): Unit = each(x) { y =>
+    val m = session.actualOf(c.element, y)
+    m.setOwner(y, Some(owner))
+    session.adopt(m, y.asInstanceOf[Entity])
+  }

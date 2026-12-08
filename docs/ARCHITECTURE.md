@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.31 · 8 December 2026**
+**Draft 0.32 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1477,6 +1477,9 @@ Validation's `PropertyPath` (Q-V21), WP9 the release.
 
 **[V]** WP10's core as built (draft 0.31, `docs/wp10/report.md`): `TransactionOptions` with `session.transactionWith(options)` (a name of its own: an overload of `transaction(body)` caught bodies of type `Nothing`), joining rules, `RequiresNew` in a new session, read-only refusals before any statement, hooks around the commit, `TransactionTimedOut`; SQLite's one-writer refusals of `RequiresNew` (design 7).
 
+**[V]** WP6's first part as built (draft 0.32, `docs/wp6/report.md`): `@Owner` (no column; ORM007 for a root, a `Ref`, the wrong class), the pointer kept by Property 1.1's containment hook at the mutation, also in a batch, set on load, checked and set by a save; a new aggregate gets its pointers at its first save or `session.track`. Moves between owners follow.
+
+
 
 
 
@@ -1621,6 +1624,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.29 | 2026-12-08 | The stack's packages WP10 to WP20 and the second pilot (A-O7, `pilot/user`, F-UP1 to F-UP17); D4 shadows every table of a declared aggregate (F-UP11, 14.7); header |
 | 0.30 | 2026-12-08 | WP1 as built: windows, `distinctOn`, D4 on both databases, late rows for joins; `pairRow`, `tableBehindCte` (14.7); header |
 | 0.31 | 2026-12-08 | WP10 core as built: transaction options, `transactionWith`, `RequiresNew`, hooks, time-out (14.7); header |
+| 0.32 | 2026-12-08 | WP6 first part: `@Owner`, ORM007, the containment hook, loading, the save's check, `track` (14.3, 14.7); master on Property 1.1; header |
 | 0.23 | 2026-12-08 | SQLite on Node.js, G2's SQLite row (14.4, E-O39); header |
 | 0.22 | 2026-12-08 | SQLite on the JVM built (14.4, E-O37); the ORM DDL manager decided for 1.1 (14.6, E-O38), 14.2 point 17, 14.5 point 6; header |
 | 0.21 | 2026-12-08 | Q-O17, the browser (14.5, E-O36), 14.2 point 16; a lost `@Localized` in 14.4; header |
