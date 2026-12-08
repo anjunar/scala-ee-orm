@@ -1,0 +1,94 @@
+package com.anjunar.scalaee.orm.node
+
+import scala.collection.mutable
+import scala.scalajs.LinkingInfo
+import scala.scalajs.js
+import scala.scalajs.js.annotation.JSImport
+import scala.scalajs.js.wasm.JSPI.allowOrphanJSAwait
+
+import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, SqlFailure}
+
+@js.native
+@JSImport("pg", JSImport.Default)
+private object Pg extends js.Object:
+  val Pool: js.Dynamic = js.native
+
+/** The connection source over node-postgres (docs/ARCHITECTURE.md 10.1, `scala-ee-orm-node`): the same direct-style
+  * `Session` as on the JVM, on Node.js linked to WebAssembly with JSPI (Q-O5). Every call waits for the driver's promise
+  * with an orphan `js.await`, which suspends the running turn (a `js.async` block below the request, Servlet 7.1) while
+  * the event loop goes on. A program linked to JavaScript cannot wait: there every call fails (10.1, fourth row).
+  *
+  * As `JdbcSource`: a pool of connections that use the generic plan of every statement from its first execution
+  * (5.5 point 3, E-O19), statements prepared once per connection (a name per text), parameters sent as text and cast in
+  * the statement, the first column of every row read as text (no type parsing: the ORM decodes the JSON itself).
+  *
+  * `config` is node-postgres's pool configuration (`connectionString`, `max`, …).
+  */
+final class NodePgSource(config: js.Dictionary[js.Any]) extends ConnectionSource:
+  if !config.contains("options") then config("options") = "-c plan_cache_mode=force_generic_plan"
+  private val pool  = js.Dynamic.newInstance(Pg.Pool)(config)
+  private val names = mutable.HashMap.empty[String, String]
+
+  /** No type parsing: every value as PostgreSQL's text. */
+  private val rawTypes = js.Dynamic.literal(getTypeParser = ((_: js.Any, _: js.Any) => ((v: js.Any) => v): js.Function1[js.Any, js.Any]): js.Function2[js.Any, js.Any, js.Function1[js.Any, js.Any]])
+
+  def lease(): DbConnection = new Leased(NodePgSource.await(pool.connect().asInstanceOf[js.Promise[js.Dynamic]]))
+
+  override def close(): Unit = NodePgSource.await(pool.end().asInstanceOf[js.Promise[Unit]])
+
+  private def nameOf(sql: String): js.UndefOr[String] =
+    val head = sql.dropWhile(_.isWhitespace).take(6).toLowerCase
+    if head == "select" || head == "insert" || head == "update" || head == "delete" || head.startsWith("with") then
+      names.getOrElseUpdate(sql, s"orm_${names.size}")
+    else js.undefined
+
+  private final class Leased(client: js.Dynamic) extends DbConnection:
+    private var released = false
+
+    private def run(sql: String, parameters: Seq[String]): js.Array[js.Array[js.Any]] =
+      val q = js.Dynamic.literal(text = sql, values = js.Array(parameters.map(p => p: js.Any)*), rowMode = "array",
+        types = rawTypes)
+      nameOf(sql).foreach(n => q.name = n)
+      try NodePgSource.await(client.query(q).asInstanceOf[js.Promise[js.Dynamic]]).rows.asInstanceOf[js.Array[js.Array[js.Any]]]
+      catch case e: js.JavaScriptException => throw NodePgSource.failure(e)
+
+    def query(sql: String, parameters: Seq[String]): Vector[String | Null] =
+      val rows = run(sql, parameters)
+      if js.isUndefined(rows) then Vector.empty
+      else rows.iterator.map(r => if r.length == 0 || r(0) == null then null else r(0).toString).toVector
+
+    def begin(): Unit = run("begin", Nil)
+    def commit(): Unit =
+      try run("commit", Nil)
+      catch case f: SqlFailure if f.sqlState.startsWith("08") => throw new SqlFailure(f.sqlState, f.constraint, f.getMessage, f, lostDuringCommit = true)
+    def rollback(): Unit = run("rollback", Nil)
+
+    def release(broken: Boolean): Unit =
+      if released then throw new IllegalStateException("released twice")
+      released = true
+      if broken then client.release(true) else client.release()
+
+object NodePgSource:
+  /** A pool for `connectionString` (`postgres://user@host:port/db`), at most `max` connections. */
+  def apply(connectionString: String, max: Int = 8): NodePgSource =
+    new NodePgSource(js.Dictionary[js.Any]("connectionString" -> connectionString, "max" -> max))
+
+  /** Whether this program can wait for the database: linked to WebAssembly with JSPI. */
+  def available: Boolean = LinkingInfo.isWebAssembly
+
+  private[node] def await[T](p: js.Promise[T]): T =
+    LinkingInfo.linkTimeIf[T](LinkingInfo.isWebAssembly) {
+      js.await(p)
+    } {
+      throw new IllegalStateException("the ORM on Node.js needs the WebAssembly backend with JSPI (docs/ARCHITECTURE.md 10.1)")
+    }
+
+  private def failure(e: js.JavaScriptException): Throwable =
+    val d = e.exception.asInstanceOf[js.Dynamic]
+    val code = d.selectDynamic("code")
+    if js.typeOf(code) == "string" && code.asInstanceOf[String].length == 5 then
+      val constraint = d.selectDynamic("constraint")
+      new SqlFailure(code.asInstanceOf[String],
+        if js.typeOf(constraint) == "string" then Some(constraint.asInstanceOf[String]) else None,
+        d.selectDynamic("message").toString, e)
+    else new SqlFailure("08006", None, s"node-postgres: ${d.selectDynamic("message")}", e) // the connection, not SQL

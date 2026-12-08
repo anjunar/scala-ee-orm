@@ -1,0 +1,8 @@
+{
+  "name": "scala-ee-orm-node",
+  "private": true,
+  "description": "node-postgres for the ORM on Node.js (docs/ARCHITECTURE.md 10.1; installed locally only, 14.2 decision 8)",
+  "dependencies": {
+    "pg": "^8.23.1"
+  }
+}

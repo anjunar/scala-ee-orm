@@ -16,6 +16,7 @@
 // build, as in the siblings. Default: 3.9.0 (LTS).
 
 import com.jsuereth.sbtpgp.PgpKeys.gpgCommand
+import org.scalajs.linker.interface.{ESVersion, ModuleKind, OutputPatterns}
 
 lazy val releaseScalaVersion = "3.9.0"
 
@@ -85,7 +86,10 @@ lazy val core = projectMatrix
     )
   )
   .jvmPlatform(scalaVersions = Seq(scalaV))
-  .jsPlatform(scalaVersions = Seq(scalaV))
+  .jsPlatform(scalaVersions = Seq(scalaV), settings = Seq(
+    // java.time on Scala.js (the codecs of timestamps and dates), as the family's time modules use it
+    libraryDependencies += "io.github.cquiroz" %% "scala-java-time" % "2.6.0"
+  ))
 
 // The connection source over pgJDBC (JVM).
 lazy val jdbc = projectMatrix
@@ -115,6 +119,60 @@ lazy val validator = projectMatrix
   .dependsOn(jdbc, schema)
   .settings(name := "scala-ee-orm-validator")
   .jvmPlatform(scalaVersions = Seq(scalaV))
+
+// The connection source over node-postgres (10.1): the same direct `Session` on Node.js linked to WebAssembly with
+// JSPI (Q-O5). node-postgres comes from this project's node_modules (`npm install`, 14.2 decision 8), not from sbt.
+lazy val node = projectMatrix
+  .in(file("node"))
+  .withId("node")
+  .dependsOn(core)
+  .settings(name := "scala-ee-orm-node")
+  .jsPlatform(scalaVersions = Seq(scalaV))
+
+// G2 (15, docs/phase4/report.md): the slice's conformance program, one model and one program for every runtime; the
+// runners below link it for HotSpot and for Node.js on WebAssembly. Not published.
+lazy val conformance = projectMatrix
+  .in(file("conformance"))
+  .withId("conformance")
+  .dependsOn(core)
+  .enablePlugins(ScalaEeReflectionPlugin)
+  .settings(
+    name            := "scala-ee-orm-conformance",
+    publish / skip  := true,
+    reflectionScope := ReflectionScope.Annotated
+  )
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jsPlatform(scalaVersions = Seq(scalaV))
+
+lazy val conformanceJvm = project
+  .in(file("conformance-jvm"))
+  .dependsOn(conformance.jvm(scalaV), jdbc.jvm(scalaV))
+  .enablePlugins(ScalaEeReflectionPlugin)
+  .settings(
+    name           := "scala-ee-orm-conformance-jvm",
+    scalaVersion   := scalaV,
+    publish / skip := true,
+    run / fork     := true,
+    run / javaOptions += "-Dstdout.encoding=UTF-8"
+  )
+
+/** Scala.js on WebAssembly with JSPI: an ES module, `.mjs`, as in Scala EE Servlet. */
+lazy val conformanceWasm = project
+  .in(file("conformance-wasm"))
+  .dependsOn(conformance.js(scalaV), node.js(scalaV))
+  .enablePlugins(ScalaJSPlugin, ScalaEeReflectionPlugin)
+  .settings(
+    name           := "scala-ee-orm-conformance-wasm",
+    scalaVersion   := scalaV,
+    publish / skip := true,
+    scalaJSUseMainModuleInitializer := true,
+    Compile / mainClass := Some("com.anjunar.scalaee.orm.conformance.WasmMain"),
+    scalaJSLinkerConfig ~= (_.withExperimentalUseWebAssembly(true)
+      .withModuleKind(ModuleKind.ESModule)
+      .withESFeatures(_.withESVersion(ESVersion.ES2022))
+      .withOutputPatterns(OutputPatterns.fromJSFile("%s.mjs"))
+      .withWasmFeatures(_.withUseJSPI(true)))
+  )
 
 // AP0 (15): the Order slice against PostgreSQL 19, the laboratory cluster on 127.0.0.1:54329 (docs/ap0/report.md).
 // SCALA_EE_ORM_URL overrides the JDBC URL. Not published.
@@ -180,5 +238,72 @@ lazy val sbtScalaEeOrm = project
 
 lazy val root = project
   .in(file("."))
-  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ pocTests.projectRefs*)
-  .settings(name := "scala-ee-orm-root", publish / skip := true)
+  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
+  .settings(name := "scala-ee-orm-root", publish / skip := true, conformanceCheck := Def.uncached(conformanceCheckImpl.value))
+
+// G2 (15, docs/phase4/report.md): the conformance program on HotSpot, in a native image and on Node.js linked to
+// WebAssembly with JSPI, each compared with conformance/golden.txt (lines a runtime adds for itself, `wasm:`, apart).
+// The laboratory must run; the database orm_conf is created anew by the program. Not aggregated.
+lazy val conformanceCheck = taskKey[Unit]("G2: the conformance program on HotSpot, a native image and Node.js on WebAssembly, compared with conformance/golden.txt.")
+lazy val conformanceNativeImage = settingKey[Boolean]("Whether conformanceCheck also builds and runs a native image (minutes).")
+
+ThisBuild / conformanceNativeImage := sys.env.get("SCALA_EE_ORM_NATIVE").forall(_ != "0")
+
+// Defined on the root only (below), so that the aggregate does not run it once per module.
+lazy val conformanceCheckImpl = Def.task {
+  import scala.sys.process.*
+  val log    = streams.value.log
+  val conv   = fileConverter.value
+  val cp     = (conformanceJvm / Runtime / fullClasspath).value.map(a => conv.toPath(a.data).toFile.getAbsolutePath).mkString(java.io.File.pathSeparator)
+  val _      = (conformanceWasm / Compile / fastLinkJS).value
+  val wasm   = (conformanceWasm / Compile / fastLinkJS / scalaJSLinkerOutputDirectory).value / "main.mjs"
+  val root   = (ThisBuild / baseDirectory).value
+  val out    = root / "target" / "conformance"
+  IO.createDirectory(out)
+  val golden = IO.readLines(root / "conformance" / "golden.txt").filter(_.nonEmpty)
+  val server = sys.env.getOrElse("SCALA_EE_ORM_HOST", "127.0.0.1:54329")
+  def q(a: String) = "\"" + a.replace("\\", "\\\\") + "\""
+  def exec(label: String, cmd: Seq[String]): Seq[String] = {
+    val lines = scala.collection.mutable.ArrayBuffer.empty[String]
+    val code  = Process(cmd, out).!(ProcessLogger(l => lines += l, l => lines += l))
+    IO.writeLines(out / s"$label.txt", lines.toSeq)
+    log.info(s"[conformance] $label: exit $code, ${lines.size} lines")
+    if (code != 0) lines += s"exit code $code"
+    lines.toSeq
+  }
+  val javaExe = file(sys.props("java.home")) / "bin" / "java"
+  val argFile = out / "java.args"
+  IO.write(argFile, Seq("-Dstdout.encoding=UTF-8", "-cp", cp, "com.anjunar.scalaee.orm.conformance.JvmMain",
+    s"jdbc:postgresql://$server/orm_conf?user=postgres").map(q).mkString("\n"))
+  val runs = scala.collection.mutable.ArrayBuffer.empty[(String, Seq[String])]
+  runs += "jvm" -> exec("jvm", Seq(javaExe.getAbsolutePath, "@" + argFile.getAbsolutePath))
+  runs += "wasm" -> exec("wasm", Seq("node", wasm.getAbsolutePath, s"postgres://postgres@$server/orm_conf"))
+  if (conformanceNativeImage.value) {
+    val ni     = file(sys.props("java.home")) / "bin" / (if (scala.util.Properties.isWin) "native-image.cmd" else "native-image")
+    val exe    = out / "orm-conformance"
+    val niArgs = out / "native-image.args"
+    IO.write(niArgs, Seq("--no-fallback", "-cp", cp, "com.anjunar.scalaee.orm.conformance.JvmMain", "-o", exe.getAbsolutePath).map(q).mkString("\n"))
+    val t0   = System.nanoTime()
+    val code = exec("native-image-build", Seq(ni.getAbsolutePath, "@" + niArgs.getAbsolutePath))
+    log.info(s"[conformance] native-image build in ${(System.nanoTime() - t0) / 1000000} ms")
+    val binary = if (scala.util.Properties.isWin) file(exe.getAbsolutePath + ".exe") else exe
+    if (!binary.exists) sys.error(s"conformance: native-image failed; see ${out / "native-image-build.txt"}")
+    runs += "native-image" -> exec("native-image", Seq(binary.getAbsolutePath, s"jdbc:postgresql://$server/orm_conf?user=postgres"))
+  }
+  var failures = 0
+  val summary  = scala.collection.mutable.ArrayBuffer.empty[String]
+  for ((label, lines) <- runs) {
+    val shared = lines.filterNot(_.startsWith("wasm:")).filter(l => golden.exists(g => l.takeWhile(_ != ':') == g.takeWhile(_ != ':')) || l.contains("FAILED") || l.startsWith("exit code"))
+    val diff   = (shared.diff(golden) ++ golden.diff(shared)).distinct
+    if (diff.isEmpty) summary += s"$label: ${shared.size} lines equal to golden.txt"
+    else { failures += 1; summary += s"$label: DIFFERS"; diff.foreach(d => summary += s"  $d") }
+    lines.filter(_.startsWith("wasm:")).foreach(l => summary += s"$label: $l")
+    if (label == "wasm" && !lines.exists(_.startsWith("wasm: two interleaved turns, results equal true, the second started before the first ended true"))) {
+      failures += 1; summary += "wasm: the interleaved turns did not both suspend"
+    }
+  }
+  summary += (if (failures == 0) "result: PASS" else s"result: FAIL ($failures)")
+  IO.writeLines(out / "summary.txt", summary.toSeq)
+  summary.foreach(l => log.info("[conformance] " + l))
+  if (failures > 0) sys.error(s"conformance check failed; see ${out / "summary.txt"}")
+}

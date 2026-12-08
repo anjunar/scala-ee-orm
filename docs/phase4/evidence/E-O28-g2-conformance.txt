@@ -1,0 +1,31 @@
+E-O28: G2, the conformance program (conformance/, golden conformance/golden.txt) on three runtimes against PostgreSQL 19.0 (the laboratory, orm_conf), 2026-12-08
+command: sbt --server -batch "conformanceCheck"
+runtimes: HotSpot (java 25.0.4.1, pgJDBC 42.7.13); native image (native-image 25.0.4.1 2026-08-18, --no-fallback, built in 39 s); Node.js v26.4.0 on Scala.js 1.23.0 linked to WebAssembly with JSPI, node-postgres 8.23.1
+
+jvm: 19 lines equal to golden.txt
+wasm: 19 lines equal to golden.txt
+wasm: wasm: two interleaved turns, results equal true, the second started before the first ended true
+native-image: 19 lines equal to golden.txt
+result: PASS
+
+== the output (identical on the three runtimes, apart from the wasm: line)
+insert: saveAll 2 roots in 1 statement(s); version 0; createdAt set true
+load: 2 roots in 2 statement(s); shipment Some(DHL); lines loaded false
+load: lines 1,2,3,4,5,6,7,8,9,10 after 3 statement(s); the other order's too: true
+load: holder identity true; element identity true; a second access sends 0
+load: products product 1,product 2,product 3,product 4,product 5,product 6,product 7,product 8,product 9,product 10 after 5 statement(s) (chunks of 8)
+load: discounts of line 0 A=5,B=10; customer phones +49 1|+49 2
+load: one instance per id true; statements 7
+save: changed true in 1 statement(s); version 1; again false
+save: read back 1,20,3,4,5,6,7,8,9,99; note Some(edited); discounts B
+stale: the second writer gets StaleAggregate; version 2
+transaction: locked the held instance true; version inside 3
+transaction: abort; version back to true
+transaction: committed; version 3
+query: paid 1; count 2; lines loaded false
+query: first page product 1,product 10,product 2,product 3; more true
+query: projection product 10,product 5,product 6,product 7,product 8,product 9
+rules: LoadInBatch inside Property.batch; still not loaded true
+rules: NotLoaded after close
+rules: deleted; find None
+wasm: two interleaved turns, results equal true, the second started before the first ended true

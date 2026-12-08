@@ -1,0 +1,182 @@
+package com.anjunar.scalaee.orm.conformance
+
+import java.time.Instant
+
+import com.anjunar.scalaee.orm.*
+import com.anjunar.scalaee.orm.spi.ConnectionSource
+import com.anjunar.scalaee.property.{ListProperty, Property, SetProperty}
+import com.anjunar.scalaee.reflection.Reflection
+import com.anjunar.scalaee.reflection.annotation.reflect
+
+// G2 (docs/ARCHITECTURE.md 15, docs/phase4/report.md): the Order slice's operations through the same direct-style
+// Session on every runtime: pgJDBC on HotSpot and in a native image, node-postgres on Node.js linked to WebAssembly
+// with JSPI. The program prints what it observes, never an id or a time; the outputs of all runtimes must be equal to
+// conformance/golden.txt (10.3: collection order, holder identity, statement counts, errors).
+
+@reflect
+enum CStatus:
+  case Open, Paid
+
+@BatchSize(8)
+@Table("c_maker")
+final class CMaker extends Root:
+  val name = Property("")
+
+@BatchSize(8)
+@Table("c_product")
+final class CProduct extends Root:
+  val name  = Property("")
+  val price = Property(BigDecimal(0))
+  val maker = Property(Ref.empty[CMaker])
+
+@Table("c_customer")
+final class CCustomer extends Root:
+  val name   = Property("")
+  val phones = ListProperty[String]()
+
+@Table("c_order")
+final class COrder extends Root:
+  val status   = Property(CStatus.Open)
+  val customer = Property(Ref.empty[CCustomer])
+  @BatchSize(16)
+  val lines    = ListProperty[CLine]()
+  val note     = Property(Option.empty[String])
+  @Generated val createdAt = Property(Instant.EPOCH)
+  val shipment = Property(Option.empty[CShipment])
+
+@Table("c_line")
+final class CLine extends Entity:
+  val product   = Property(Ref.empty[CProduct])
+  val quantity  = Property(1)
+  @BatchSize(32)
+  val discounts = SetProperty[CDiscount]()
+
+@Table("c_discount")
+final class CDiscount extends Entity:
+  val code    = Property("")
+  val percent = Property(0)
+
+@Table("c_shipment")
+final class CShipment extends Entity:
+  val carrier = Property("")
+
+object Conformance:
+
+  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder])
+
+  /** Runs the slice against `source`, in a freshly created schema, and reports each observation through `out`. */
+  def run(source: ConnectionSource, out: String => Unit): Unit =
+    val db = new Database(source)
+    db.recreateSchema(roots*)
+    def step(name: String)(body: => Unit): Unit =
+      try body
+      catch case t: Throwable => out(s"$name: FAILED ${t.getClass.getSimpleName}: ${t.getMessage}")
+
+    // 1. insert
+    var orderId: java.util.UUID = null
+    var otherId: java.util.UUID = null
+    step("insert"):
+      db.session:
+        val s      = Session.current
+        val makers = Seq("Acme", "Globex").map { n => val m = CMaker(); m.name.set(n); s.save(m); m }
+        val products = (1 to 10).map { i =>
+          val p = CProduct(); p.name.set(s"product $i"); p.price.set(BigDecimal(i) + BigDecimal("0.99"))
+          p.maker.set(Ref.of(makers(i % 2))); s.save(p); p
+        }
+        val c = CCustomer(); c.name.set("Ada"); c.phones.addAll(Seq("+49 1", "+49 2")); s.save(c)
+        def order(lines: Int): COrder =
+          val o = COrder(); o.customer.set(Ref.of(c))
+          for i <- 0 until lines do
+            val l = CLine(); l.product.set(Ref.of(products(i))); l.quantity.set(i + 1)
+            if i == 0 then for (code, pc) <- Seq("A" -> 5, "B" -> 10) do
+              val d = CDiscount(); d.code.set(code); d.percent.set(pc); l.discounts.add(d)
+            o.lines.add(l)
+          val sh = CShipment(); sh.carrier.set("DHL"); o.shipment.set(Some(sh))
+          o
+        val o = order(10); val p = order(2)
+        val before = s.statementCount
+        out(s"insert: saveAll ${s.saveAll(Seq(o, p))} roots in ${s.statementCount - before} statement(s); version ${o.version.get}; createdAt set ${o.createdAt.get.isAfter(Instant.EPOCH)}")
+        orderId = o.id.get; otherId = p.id.get
+
+    // 2. load on access, chunks, identity
+    step("load"):
+      db.session:
+        val s = Session.current
+        val o = s.get[COrder](orderId)
+        val p = s.get[COrder](otherId)
+        out(s"load: 2 roots in ${s.statementCount} statement(s); shipment ${o.shipment.get.map(_.carrier.get)}; lines loaded ${o.lines.isLoaded}")
+        out(s"load: lines ${o.lines.snapshot.map(_.quantity.get).mkString(",")} after ${s.statementCount} statement(s); the other order's too: ${p.lines.isLoaded}")
+        out(s"load: holder identity ${o.lines eq o.lines}; element identity ${o.lines(0) eq o.lines.snapshot.head}; a second access sends ${ { val n = s.statementCount; o.lines.size; s.statementCount - n } }")
+        val names = o.lines.snapshot.map(_.product.get.get.name.get)
+        out(s"load: products ${names.mkString(",")} after ${s.statementCount} statement(s) (chunks of 8)")
+        out(s"load: discounts of line 0 ${o.lines(0).discounts.snapshot.map(d => d.code.get + "=" + d.percent.get).sorted.mkString(",")}; customer phones ${o.customer.get.get.phones.snapshot.mkString("|")}")
+        out(s"load: one instance per id ${s.get[COrder](orderId) eq o}; statements ${s.statementCount}")
+
+    // 3. edit and save, no-op save
+    step("save"):
+      db.session:
+        val s = Session.current
+        val o = s.get[COrder](orderId)
+        o.lines(1).quantity.set(20)
+        o.lines.removeAt(9)
+        o.lines(0).discounts.remove(o.lines(0).discounts.snapshot.find(_.code.get == "A").get)
+        val l = CLine(); l.product.set(o.lines(2).product.get); l.quantity.set(99); o.lines.add(l)
+        o.note.set(Some("edited"))
+        val before = s.statementCount
+        out(s"save: changed ${s.save(o)} in ${s.statementCount - before} statement(s); version ${o.version.get}; again ${s.save(o)}")
+      db.session:
+        val s = Session.current
+        val o = s.get[COrder](orderId)
+        out(s"save: read back ${o.lines.snapshot.map(_.quantity.get).mkString(",")}; note ${o.note.get}; discounts ${o.lines(0).discounts.snapshot.map(_.code.get).mkString(",")}")
+
+    // 4. stale
+    step("stale"):
+      val a = db.openSession(); val b = db.openSession()
+      val oa = a.get[COrder](orderId); val ob = b.get[COrder](orderId)
+      oa.note.set(Some("a")); ob.note.set(Some("b"))
+      a.save(oa)
+      try { b.save(ob); out("stale: second writer saved (wrong)") }
+      catch case _: StaleAggregate => out(s"stale: the second writer gets StaleAggregate; version ${oa.version.get}")
+      a.close(); b.close()
+
+    // 5. a locking read in a transaction, rolled back
+    step("transaction"):
+      db.session:
+        val s = Session.current
+        val o = s.get[COrder](orderId)
+        val v = o.version.get
+        try
+          s.transaction:
+            val locked = s.get[COrder](orderId, lock = true)
+            o.note.set(Some("rolled back")); s.save(o)
+            out(s"transaction: locked the held instance ${locked eq o}; version inside ${o.version.get}")
+            throw new IllegalStateException("abort")
+        catch case e: IllegalStateException => out(s"transaction: ${e.getMessage}; version back to ${o.version.get == v}")
+        s.transaction(s.save(o))
+        out(s"transaction: committed; version ${o.version.get}")
+
+    // 6. queries
+    step("query"):
+      db.session:
+        val s = Session.current
+        s.update[COrder].set(o => o.status := CStatus.Paid).where(o => o.note.isDefined).execute()
+        val paid = s.query[COrder].where(o => o.status === CStatus.Paid).list
+        out(s"query: paid ${paid.size}; count ${s.query[COrder].count}; lines loaded ${paid.head.lines.isLoaded}")
+        val page = s.query[CProduct].orderBy(p => p.name.asc).page(4)
+        out(s"query: first page ${page.items.map(_.name.get).mkString(",")}; more ${page.next.isDefined}")
+        val n = s.query[CProduct].where(p => p.price > BigDecimal(5)).select(p => p.name.col).list
+        out(s"query: projection ${n.sorted.mkString(",")}")
+
+    // 7. rules: LoadInBatch, NotLoaded after close, delete
+    step("rules"):
+      val s = db.openSession()
+      val o = s.get[COrder](otherId)
+      try { Property.batch(o.lines.size); out("rules: loaded inside a batch (wrong)") }
+      catch case _: LoadInBatch => out(s"rules: LoadInBatch inside Property.batch; still not loaded ${!o.lines.isLoaded}")
+      s.close()
+      try { o.lines.size; out("rules: loaded after close (wrong)") }
+      catch case _: NotLoaded => out("rules: NotLoaded after close")
+      db.session:
+        val s2 = Session.current
+        s2.delete(s2.get[COrder](otherId))
+        out(s"rules: deleted; find ${s2.find[COrder](otherId)}")
