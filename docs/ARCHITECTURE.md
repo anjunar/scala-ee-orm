@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.15 · 8 December 2026**
+**Draft 0.16 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -21,7 +21,7 @@ of any fixed depth with owned lists, sets and to-one entities, value arrays, `js
 `retrying`, read-only sessions, validation before SQL, and `plan_cache_mode = force_generic_plan` for the ORM's
 connections (5.5 point 3). Draft 0.9 records phase 2 on the JVM (`docs/phase2/report.md`, E-O21, E-O22): the query language of 7 with
 joins, projections, keyset paging, `sql"…"` and bulk statements, G4 met for queries, and the owner's twelve decisions
-of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. Draft 0.12 records G3 on loopback (`docs/g3/report.md`, E-O23, E-O27). Draft 0.13 records phase 4 (`docs/phase4/report.md`, E-O28, E-O29): the same `Session` on Node.js linked to WebAssembly and in a native image (G2 for the runtimes), the changes `save` returns, save observers, and the validation, CDI, JSON mapper and servlet modules. Draft 0.14 records phase 5 (`docs/phase5/report.md`, E-O30): tenants (8.1), localized text (8.2), single-table inheritance (3.5) and the pilot, the application's gallery ported under `pilot/`. Draft 0.15 records Property Policy's PP4 on the ORM (`docs/pp4/report.md`, E-O31): the module `scala-ee-orm-policy` (XR-PP2), and `Ref.id` a stored value. The database experiments belong to draft 0.2. The new evidence comes from
+of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. Draft 0.12 records G3 on loopback (`docs/g3/report.md`, E-O23, E-O27). Draft 0.13 records phase 4 (`docs/phase4/report.md`, E-O28, E-O29): the same `Session` on Node.js linked to WebAssembly and in a native image (G2 for the runtimes), the changes `save` returns, save observers, and the validation, CDI, JSON mapper and servlet modules. Draft 0.14 records phase 5 (`docs/phase5/report.md`, E-O30): tenants (8.1), localized text (8.2), single-table inheritance (3.5) and the pilot, the application's gallery ported under `pilot/`. Draft 0.15 records Property Policy's PP4 on the ORM (`docs/pp4/report.md`, E-O31): the module `scala-ee-orm-policy` (XR-PP2), and `Ref.id` a stored value. Draft 0.16 records the owner's decision on XR-O4 (14.1, 14.2): the mapper's reference SPI comes after 1.0, in the mapper's 1.1. The database experiments belong to draft 0.2. The new evidence comes from
 the sibling projects (E-O11 to E-O13), and the integrated ORM still needs the tests in section 15.
 [Draft 0.1](Scala-EE-ORM-Architecture.md) is preserved for comparison in Appendix A.
 
@@ -1130,8 +1130,9 @@ needed for 1.0. Asked: close R-J13 as not occurring and record A-J10 as not need
 resolver may suspend between rounds but never in phase 2. Nothing in the mapper's code changes. Not sent; the
 coordinator passes it on.
 
-**XR-O4, to Scala EE JSON Mapper** (4.3.1, P4-F2): the reference SPI of the mapper's 16.4. **Proposed, not yet put to
-the owner.** A reference is a value that names another aggregate's root (`Ref[T]`); it is neither a nested object the
+**XR-O4, to Scala EE JSON Mapper** (4.3.1, P4-F2): the reference SPI of the mapper's 16.4. **[D] After 1.0, in the mapper's 1.1**
+(the owner, 2026-12-08, on a decision card: "Nach 1.0, im Mapper 1.1"; 14.2 point 13). The ORM's 1.0 writes references as
+ids and reads none; endpoints that set references wait for the mapper's 1.1. The request as written stands for that version. A reference is a value that names another aggregate's root (`Ref[T]`); it is neither a nested object the
 mapper merges into nor a leaf a codec decodes, because reading one must pass the resolver and its authorisation. Asked:
 
 1. **A reference adapter**, registered on the builder (`builder.reference(adapter)`), for a type constructor
@@ -1173,6 +1174,7 @@ On 8 December 2026 the coordinator put twelve points to the owner; he answered "
 | 10 | Version | No local 1.0.0; 1.0.0-SNAPSHOT until the joint release |
 | 11 | Stray folders `C:\tmp_bindings`, `C:\tmp_startup-errors` | To be deleted after a check; they did not exist (checked on C:, D:, under IdeaProjects and Git's root) |
 | 12 | Property Q-P54 | The ORM uses `PropertyPath` (7.1, 7.2) |
+| 13 | XR-O4, the mapper's reference SPI (14.1) | After 1.0, in the mapper's 1.1: the ORM's 1.0 writes `Ref`s as ids and reads none; endpoints that set references wait for it. Decided on a decision card the same day ("Nach 1.0, im Mapper 1.1"), not with the list above |
 
 ---
 
@@ -1294,6 +1296,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 
 | Draft | Date | What changed |
 |---|---|---|
+| 0.16 | 2026-12-08 | The owner's decision on XR-O4 (14.1; 14.2 point 13): after 1.0, in the mapper's 1.1; header |
 | 0.15 | 2026-12-08 | Property Policy PP4 (E-O31, `docs/pp4/report.md`): header; `Ref.id` in 3.2; 10.2; the state in 15; E-O31 |
 | 0.14 | 2026-12-08 | Phase 5 (E-O30, `docs/phase5/report.md`): header; 3.5, 8.1, 8.2 verified with what is built; the state in 15; E-O30 |
 | 0.13 | 2026-12-08 | Phase 4 (E-O28, E-O29, `docs/phase4/report.md`): header; 4.3 and 4.3.1 verified with what is built; 8.3 and 8.4 verified; 10.1.3; 10.2; G2 and the state in 15 |

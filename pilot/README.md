@@ -47,6 +47,7 @@ uses every feature phase 5 adds, and none of the application's features the ORM 
 * **The REST endpoints** (`GalleryProcess`'s create and update through the JSON mapper): the picture's `image` is a
   `Ref[Media]` in the document, which needs the mapper's reference SPI, **XR-O4** (ARCHITECTURE 14.1). Reading works
   with `OrmJson.ref` today (the id is written); writing a reference from a document waits for XR-O4. Not needed for
-  the ORM's 1.0.
+  the ORM's 1.0: the owner decided on 2026-12-08 that XR-O4 comes after 1.0, in the mapper's 1.1 (ARCHITECTURE 14.2
+  point 13), so these endpoints wait for the mapper's 1.1.
 * **The process engine** (`GalleryProcess`, `GalleryRules`, `GalleryEditing`) belongs to the application's platform,
   not to the ORM.
