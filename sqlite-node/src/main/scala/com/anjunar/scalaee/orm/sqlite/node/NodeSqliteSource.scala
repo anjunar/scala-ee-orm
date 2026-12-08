@@ -70,6 +70,7 @@ final class NodeSqliteSource(path: String, maxIdle: Int = 4) extends ConnectionS
       try c.db.exec(sql) catch case e: js.JavaScriptException => throw NodeSqliteSource.failure(e)
 
     def begin(): Unit    = exec("begin immediate")
+    override def beginReadOnly(): Unit = exec("begin deferred")
     def commit(): Unit   = exec("commit")
     def rollback(): Unit = exec("rollback")
 

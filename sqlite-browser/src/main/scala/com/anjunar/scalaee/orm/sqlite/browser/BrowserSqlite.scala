@@ -81,6 +81,7 @@ object BrowserSqlite:
   * one and so joins the transaction, which a single-threaded worker can only do from inside it.
   */
 final class BrowserSqliteSource(db: js.Dynamic) extends ConnectionSource:
+  override def singleConnection: Boolean = true
   private val cache = scala.collection.mutable.HashMap.empty[String, Int]
 
   private def exec(sql: String): Unit =
@@ -110,6 +111,7 @@ final class BrowserSqliteSource(db: js.Dynamic) extends ConnectionSource:
         }.toVector
       catch case e: js.JavaScriptException => throw BrowserSqliteSource.failure(e)
     def begin(): Unit    = exec("begin immediate")
+    override def beginReadOnly(): Unit = exec("begin deferred")
     def commit(): Unit   = exec("commit")
     def rollback(): Unit = exec("rollback")
     def release(broken: Boolean): Unit = ()

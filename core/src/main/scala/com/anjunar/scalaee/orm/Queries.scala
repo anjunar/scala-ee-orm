@@ -164,4 +164,6 @@ final class Update[T <: Root] private[orm] (
   def compiled: Compiled = session.compilerOf(mapping).update(assigns, preds)
 
   /** Runs it; answers how many roots it changed. */
-  def execute(): Int = session.queryCount(compiled).toInt
+  def execute(): Int =
+    session.checkWritable("update")
+    session.queryCount(compiled).toInt

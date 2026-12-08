@@ -35,6 +35,14 @@ trait Dialect:
     * `recursive` already reads the table, SQLite needs the schema (`main."t"`), or it finds a circular reference.
     */
   def tableBehindCte(table: String): String = com.anjunar.scalaee.orm.core.Mapping.quote(table)
+  /** The statements after `BEGIN` that set a transaction's options (1.1, WP10; docs/uow/design.md 2.3); none by default. */
+  def begin(options: com.anjunar.scalaee.orm.TransactionOptions): Vector[String] = Vector.empty
+  /** The statements after `COMMIT` or `ROLLBACK` that undo what `begin` set on the connection; none by default. */
+  def end(options: com.anjunar.scalaee.orm.TransactionOptions): Vector[String] = Vector.empty
+  /** Whether a `RequiresNew` transaction may begin while this session runs one (design 7): always on PostgreSQL; on a
+    * database with one writer only inside a read-only one, or the inner one would wait for the outer one's lock.
+    */
+  def requiresNewInside(outerReadOnly: Boolean): Boolean = true
 
 object Dialect:
   /** PostgreSQL 19 (11), the default. */

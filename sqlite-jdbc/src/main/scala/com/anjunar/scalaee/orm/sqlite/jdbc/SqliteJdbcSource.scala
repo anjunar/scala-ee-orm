@@ -75,19 +75,33 @@ final class SqliteJdbcSource(url: String, properties: Properties = new Propertie
         finally st.close()
       catch case e: SQLException => throw SqliteJdbcSource.failure(e)
 
+    // A read-only transaction is `BEGIN DEFERRED` sent by hand, outside the driver's own (immediate) transaction mode
+    // (1.1, docs/uow/design.md 7): no write lock, a snapshot in WAL mode.
+    private var manual = false
+    private def exec(sql: String): Unit =
+      try { val st = c.createStatement(); try st.execute(sql) finally st.close() }
+      catch case e: SQLException => throw SqliteJdbcSource.failure(e)
+
     def begin(): Unit =
       try c.setAutoCommit(false)
       catch case e: SQLException => throw SqliteJdbcSource.failure(e)
+    override def beginReadOnly(): Unit =
+      exec("begin deferred")
+      manual = true
     def commit(): Unit =
-      try
-        c.commit()
-        c.setAutoCommit(true)
-      catch case e: SQLException => throw SqliteJdbcSource.failure(e)
+      if manual then { manual = false; exec("commit") }
+      else
+        try
+          c.commit()
+          c.setAutoCommit(true)
+        catch case e: SQLException => throw SqliteJdbcSource.failure(e)
     def rollback(): Unit =
-      try
-        c.rollback()
-        c.setAutoCommit(true)
-      catch case e: SQLException => throw SqliteJdbcSource.failure(e)
+      if manual then { manual = false; exec("rollback") }
+      else
+        try
+          c.rollback()
+          c.setAutoCommit(true)
+        catch case e: SQLException => throw SqliteJdbcSource.failure(e)
 
     def release(broken: Boolean): Unit =
       if released then throw new IllegalStateException("released twice")

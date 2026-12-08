@@ -199,6 +199,10 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   private var pinned: DbConnection | Null = null
   private var rollbackOnly                 = false
   private val provisional                  = mutable.ArrayBuffer.empty[() => Unit]
+  private var txOptions: TransactionOptions | Null = null
+  private var deadline                     = Long.MaxValue
+  private val beforeHooks                  = mutable.ArrayBuffer.empty[() => Unit]
+  private val afterHooks                   = mutable.ArrayBuffer.empty[Outcome => Unit]
 
   /** Statements this session sent, for the tests of 4.2 (one per load step, none on a second access). */
   var statementCount: Int = 0
@@ -227,6 +231,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       (text, params ++ tenant ++ locale)
 
   private def run(sql: String, params: Seq[String], onError: SqlFailure => Throwable = defaultError): Vector[String | Null] =
+    checkDeadline()
     statementCount += 1
     log += sql.linesIterator.next()
     val (text, ps) = prepared(sql, params)
@@ -479,6 +484,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     * starts from the database's state.
     */
   def retrying[A](attempts: Int)(body: => A): A =
+    if pinned != null then
+      throw new IllegalStateException("retrying inside a running transaction cannot retry: put it around the transaction (design 2.5)")
     var left = attempts
     var result: Option[A] = None
     while result.isEmpty do
@@ -519,6 +526,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val m = db.mappingOf(Reflection.of[T])
     val c = compilerOf(m).delete(Seq(p))
     checkOpen(s"delete ${m.descriptor.name}")
+    checkWritable("deleteWhere")
     val rows = run(c.sql, c.params.asInstanceOf[Seq[String]], deleteError)
     if c.isInstanceOf[CountingCompiled] then rows.size else rows.head.nn.toInt
 
@@ -792,15 +800,16 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   def saveAllChanges[T <: Root](roots: Seq[T]): Vector[EntityChange] = write(roots)._2
 
   /** Observers hear of the changes after the statement, or after the commit of the transaction they were made in (8.4). */
-  private val afterCommit = mutable.ArrayBuffer.empty[Vector[EntityChange]]
+  private val committedChanges = mutable.ArrayBuffer.empty[Vector[EntityChange]]
 
   private def announce(changes: Vector[EntityChange]): Unit =
     if changes.nonEmpty && db.observers.nonEmpty then
-      if pinned != null then afterCommit += changes
+      if pinned != null then committedChanges += changes
       else db.observers.foreach(_.saved(this, changes))
 
   private def write[T <: Root](roots: Seq[T]): (Int, Vector[EntityChange]) =
     checkOpen("saveAll")
+    checkWritable("save")
     if roots.isEmpty then (0, Vector.empty)
     else
       val m = mappingOf(roots.head).base // a hierarchy's variants are saved together (3.5)
@@ -939,6 +948,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   def delete[T <: Root](root: T): Unit =
     checkOpen(s"delete ${root.id.get}")
+    checkWritable("delete")
     val m = mappingOf(root)
     val rows = run(db.statements(m).delete, Seq(root.id.get.toString, root.version.get.toString), deleteError)
     if rows.isEmpty then throw new StaleAggregate(m.descriptor.name, root.id.get, root.version.get, "another writer saved or deleted it")
@@ -952,53 +962,146 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     }
     announce(Vector(EntityChange(ChangeKind.Deleted, m.descriptor.name, root.id.get, m.descriptor.name, root, Some(root), Vector.empty)))
 
-  // ---- transactions (4.5) ------------------------------------------------------------------------------------------
+  // ---- transactions (4.5; 1.1, WP10: docs/uow/design.md 2) ---------------------------------------------------------
 
   /** Pins one connection from `BEGIN` to `COMMIT` or `ROLLBACK`; a failed statement makes the transaction
-    * rollback-only. Nested calls join the outer transaction.
+    * rollback-only. Nested calls join the outer transaction, whatever its options: the behaviour of 1.0.
     */
   def transaction[A](body: => A): A =
-    if pinned != null then body
-    else
-      checkOpen("transaction")
-      val c      = db.source.lease()
-      var broken = false
-      c.begin()
-      pinned = c
-      rollbackOnly = false
+    if pinned != null then body else begin(TransactionOptions(), body)
+
+  /** A transaction with options (design 2.1): `Required` joins a running one (refusing a read-write call inside a
+    * read-only one and another isolation level, tightening a shorter time-out) or begins one; `Mandatory` only joins;
+    * `RequiresNew` runs `body` in a new session of the same database and scope, its own transaction, closed afterwards
+    * (design 2.2). The body gets the session it runs in.
+    */
+  def transactionWith[A](options: TransactionOptions)(body: Session ?=> A): A =
+    checkOpen("transaction")
+    options.propagation match
+      case Propagation.RequiresNew =>
+        if pinned != null then
+          if db.source.singleConnection then
+            throw new IllegalStateException("RequiresNew inside a transaction: this source has one connection (design 7)")
+          if !db.dialect.requiresNewInside(txOptions.nn.readOnly) then
+            throw new IllegalStateException(
+              s"RequiresNew inside a write transaction on ${db.dialect.name}: the inner one would wait for the outer one's write lock (design 7)")
+        val inner = new Session(db, readOnly, scope)
+        inner.defaultBatchSize = defaultBatchSize
+        try inner.transactionWith(options.copy(propagation = Propagation.Required))(body)
+        finally inner.close()
+      case Propagation.Mandatory if pinned == null =>
+        throw new IllegalStateException("Mandatory: no transaction is running (design 2.1)")
+      case _ if pinned != null =>
+        if txOptions.nn.readOnly && !options.readOnly then
+          throw new IllegalStateException("a read-write transaction cannot join a read-only one (design 2.1)")
+        if options.isolation.isDefined && options.isolation != txOptions.nn.isolation then
+          throw new IllegalStateException(
+            s"isolation ${options.isolation.get} cannot join a transaction of ${txOptions.nn.isolation.fold("the default")(_.toString)} (design 2.1)")
+        options.timeout.foreach(t => deadline = math.min(deadline, System.nanoTime() + t.toNanos))
+        body(using this)
+      case _ =>
+        begin(options, body(using this))
+
+  private def begin[A](options: TransactionOptions, body: => A): A =
+    checkOpen("transaction")
+    val c       = db.source.lease()
+    var broken  = false
+    var outcome = Outcome.RolledBack
+    var failure: Throwable | Null = null
+    var result: A = null.asInstanceOf[A]
+    try
+      if options.readOnly then c.beginReadOnly() else c.begin()
+    catch
+      case t: Throwable =>
+        c.release(true)
+        throw t
+    pinned = c
+    txOptions = options
+    deadline = options.timeout.fold(Long.MaxValue)(t => System.nanoTime() + t.toNanos)
+    rollbackOnly = false
+    provisional.clear()
+    committedChanges.clear()
+    beforeHooks.clear()
+    afterHooks.clear()
+    try
+      for st <- db.dialect.begin(options) do c.query(st, Nil)
+      result = body
+      if rollbackOnly then throw new IllegalStateException("a statement of this transaction failed; it was rolled back (4.5)")
+      var i = 0
+      while i < beforeHooks.size do // a hook may add another
+        beforeHooks(i)()
+        i += 1
+      checkDeadline()
+      try c.commit()
+      catch
+        case f: SqlFailure if f.lostDuringCommit =>
+          broken = true
+          outcome = Outcome.Unknown
+          throw new CommitUnknown(f)
+      outcome = Outcome.Committed
       provisional.clear()
-      afterCommit.clear()
-      val result =
-        try
-          val result = body
-          if rollbackOnly then throw new IllegalStateException("a statement of this transaction failed; it was rolled back (4.5)")
-          try c.commit()
-          catch
-            case f: SqlFailure if f.lostDuringCommit =>
-              broken = true
-              throw new CommitUnknown(f)
-          provisional.clear()
-          result
-        catch
-          case t: Throwable =>
-            if !broken then
-              try c.rollback()
-              catch case _: Throwable => broken = true
-            provisional.reverseIterator.foreach(_())
-            provisional.clear()
-            afterCommit.clear()
-            throw t
-        finally
-          pinned = null
-          c.release(broken)
-      // committed: the observers hear of what it wrote, in order (8.4)
-      val committed = afterCommit.toVector
-      afterCommit.clear()
+    catch
+      case t: Throwable =>
+        failure = t
+        if !broken then
+          try c.rollback()
+          catch case _: Throwable => broken = true
+        provisional.reverseIterator.foreach(_())
+        provisional.clear()
+        committedChanges.clear()
+    finally
+      if !broken then
+        for st <- db.dialect.end(options) do
+          try c.query(st, Nil) catch case _: Throwable => broken = true
+      pinned = null
+      txOptions = null
+      deadline = Long.MaxValue
+      beforeHooks.clear()
+      c.release(broken)
+    // committed: the observers hear of what it wrote, in order (8.4), then the hooks (design 2.4)
+    if outcome == Outcome.Committed then
+      val committed = committedChanges.toVector
+      committedChanges.clear()
       for changes <- committed do db.observers.foreach(_.saved(this, changes))
-      result
+    val hooks = afterHooks.toVector
+    afterHooks.clear()
+    var hookFailure: Throwable | Null = null
+    for h <- hooks do
+      try h(outcome)
+      catch case t: Throwable => if hookFailure == null then hookFailure = t else hookFailure.nn.addSuppressed(t)
+    if failure != null then
+      if hookFailure != null then failure.nn.addSuppressed(hookFailure.nn)
+      throw failure.nn
+    if hookFailure != null then throw hookFailure.nn
+    result
 
   /** Whether a `transaction` of this session is running (4.5). */
   def inTransaction: Boolean = pinned != null
+
+  /** Runs `f` after the body of the outermost running transaction, before `COMMIT`; a failure rolls back and reaches
+    * the caller (design 2.4). Outside a transaction an `IllegalStateException`.
+    */
+  def beforeCommit(f: => Unit): Unit = { requireTransaction("beforeCommit"); beforeHooks += (() => f) }
+  /** Runs `f` after the running transaction committed, after the save observers (design 2.4). */
+  def afterCommit(f: => Unit): Unit = { requireTransaction("afterCommit"); afterHooks += (o => if o == Outcome.Committed then f) }
+  /** Runs `f` after the running transaction rolled back, also after a time-out or a failed commit (design 2.4). */
+  def afterRollback(f: => Unit): Unit = { requireTransaction("afterRollback"); afterHooks += (o => if o == Outcome.RolledBack then f) }
+  /** Runs `f` with the outcome after the running transaction ended, `Unknown` after a commit lost in flight. */
+  def afterCompletion(f: Outcome => Unit): Unit = { requireTransaction("afterCompletion"); afterHooks += f }
+
+  private def requireTransaction(what: String): Unit =
+    if pinned == null then throw new IllegalStateException(s"$what needs a running transaction (design 2.4)")
+
+  /** The deadline of a transaction with a time-out (design 2.3): before each statement and before `COMMIT`. */
+  private def checkDeadline(): Unit =
+    if pinned != null && System.nanoTime() > deadline then
+      rollbackOnly = true
+      throw new TransactionTimedOut(txOptions.nn.timeout.getOrElse(scala.concurrent.duration.Duration.Zero))
+
+  /** Saves and deletes are refused in a read-only transaction before any statement (design 2.3). */
+  private[orm] def checkWritable(what: => String): Unit =
+    if pinned != null && txOptions.nn.readOnly then
+      throw new IllegalStateException(s"$what in a read-only transaction (design 2.3)")
 
   // ---- end ---------------------------------------------------------------------------------------------------------
 

@@ -37,6 +37,12 @@ final class UniqueViolation(val constraint: String, cause: Throwable) extends Or
 /** The connection broke while `COMMIT` was in flight: the outcome is unknown (4.5). */
 final class CommitUnknown(cause: Throwable) extends OrmException("the commit's outcome is unknown", cause)
 
+/** A transaction ran past its `timeout` (1.1, WP10; docs/uow/design.md 2.3): checked before each statement and before
+  * `COMMIT`, on every runtime; the transaction was rolled back.
+  */
+final class TransactionTimedOut(val timeout: scala.concurrent.duration.FiniteDuration)
+    extends OrmException(s"the transaction ran past its time-out of $timeout; it was rolled back", null)
+
 /** Any other database error, with the database's own code: PostgreSQL's SQLSTATE; a dialect's code for another
   * database (Q-O16), so a value of `sqlState` is bound to the database by nature.
   */

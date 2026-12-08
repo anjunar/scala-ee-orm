@@ -85,6 +85,17 @@ trait QueryCompiler:
 private[orm] object PostgresDialect extends Dialect:
   def name: String = "postgresql"
 
+  // 1.1, WP10 (docs/uow/design.md 2.3): the isolation level first, then read-only, then PostgreSQL's own time-out
+  override def begin(options: com.anjunar.scalaee.orm.TransactionOptions): Vector[String] =
+    import com.anjunar.scalaee.orm.Isolation
+    options.isolation.map {
+      case Isolation.ReadCommitted  => "set transaction isolation level read committed"
+      case Isolation.RepeatableRead => "set transaction isolation level repeatable read"
+      case Isolation.Serializable   => "set transaction isolation level serializable"
+    }.toVector ++
+      (if options.readOnly then Vector("set transaction read only") else Vector.empty) ++
+      options.timeout.map(t => s"set local transaction_timeout = '${math.max(1L, t.toMillis)}ms'").toVector
+
   def statements(root: EntityMapping, locales: Seq[String]): AggregateStatements = new PostgresStatements(root, locales)
 
   def compiler(root: EntityMapping, locales: Seq[String]): QueryCompiler = new PostgresQueryCompiler(root, locales)

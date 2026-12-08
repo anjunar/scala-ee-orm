@@ -58,9 +58,14 @@ final case class TransactionOptions(
 )
 
 session.transaction(body)                                  // as in 1.0: Required, read-write
-session.transaction(TransactionOptions(readOnly = true, isolation = Some(Isolation.RepeatableRead)))(body)
-session.transaction(TransactionOptions(propagation = Propagation.RequiresNew)) { s ?=> … }
+session.transactionWith(TransactionOptions(readOnly = true, isolation = Some(Isolation.RepeatableRead)))(body)
+session.transactionWith(TransactionOptions(propagation = Propagation.RequiresNew)) { s ?=> … }
 ```
+
+**The name `transactionWith`** (decided during WP10, by recommendation): an overload `transaction(options)(body)` beside
+1.0's `transaction(body: => A)` is a trap. A body of type `Nothing` (one that ends in `throw`, or `???`) conforms to
+`TransactionOptions`, so Scala picks the overload with options, evaluates the body as its argument, outside any
+transaction, and drops the rest. WP10's first test run met exactly this. A name of its own has no such case.
 
 **Joining** (`Required` or `Mandatory` inside a transaction) checks the options against the running transaction:
 * A read-write call inside a read-only transaction is an `IllegalStateException`, before any statement.
@@ -144,7 +149,7 @@ trait SessionScopes:
 * Under CDI the application declares a `SessionScopes` bean, usually request-scoped, over its tenant resolution and
   `Accept-Language`.
 * Work outside a request keeps `db.sessionIn(SessionScope(tenant = …)) { … }` with
-  `transaction(TransactionOptions(timeout = …))`. This replaces `TenantTransaction`.
+  `transactionWith(TransactionOptions(timeout = …))`. This replaces `TenantTransaction`.
 
 ## 4. The unit of work of a request
 

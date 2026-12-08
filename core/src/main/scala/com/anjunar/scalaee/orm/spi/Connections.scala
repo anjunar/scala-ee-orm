@@ -8,6 +8,10 @@ trait ConnectionSource:
   /** A connection for one statement, or for a transaction from `BEGIN` to its end (4.1). */
   def lease(): DbConnection
   def close(): Unit = ()
+  /** Whether every lease is the same connection (a browser worker's): then no second transaction can begin beside a running
+    * one (1.1, docs/uow/design.md 7).
+    */
+  def singleConnection: Boolean = false
 
 trait DbConnection:
   /** Runs `sql` with text parameters and returns the first column of every row as text (NULL as `null`). A database
@@ -15,6 +19,10 @@ trait DbConnection:
     */
   def query(sql: String, parameters: Seq[String]): Vector[String | Null]
   def begin(): Unit
+  /** `BEGIN` for a read-only transaction (1.1, docs/uow/design.md 2.3); a source that begins differently for one (SQLite's
+    * `BEGIN DEFERRED`, no write lock) overrides it.
+    */
+  def beginReadOnly(): Unit = begin()
   def commit(): Unit
   def rollback(): Unit
   /** Back to the source; `broken` discards it. Called exactly once. */

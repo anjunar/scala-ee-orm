@@ -93,6 +93,13 @@ private[orm] object SqliteDialect extends Dialect:
 
   override def tableBehindCte(table: String): String = "main." + com.anjunar.scalaee.orm.core.Mapping.quote(table)
 
+  // 1.1, WP10 (docs/uow/design.md 2.3, 7): one writer, every transaction serialisable; read-only by `query_only`
+  override def begin(options: com.anjunar.scalaee.orm.TransactionOptions): Vector[String] =
+    if options.readOnly then Vector("pragma query_only = on") else Vector.empty
+  override def end(options: com.anjunar.scalaee.orm.TransactionOptions): Vector[String] =
+    if options.readOnly then Vector("pragma query_only = off") else Vector.empty
+  override def requiresNewInside(outerReadOnly: Boolean): Boolean = outerReadOnly
+
   /** A JSON array of the ids' text, read with `json_each`. */
   def ids(ids: Iterable[java.util.UUID]): String =
     val b  = new java.lang.StringBuilder(2 + 39 * ids.size)
