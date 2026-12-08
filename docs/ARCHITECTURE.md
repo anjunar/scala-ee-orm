@@ -1106,6 +1106,31 @@ needed for 1.0. Asked: close R-J13 as not occurring and record A-J10 as not need
 resolver may suspend between rounds but never in phase 2. Nothing in the mapper's code changes. Not sent; the
 coordinator passes it on.
 
+**XR-O4, to Scala EE JSON Mapper** (4.3.1, P4-F2): the reference SPI of the mapper's 16.4. **Proposed, not yet put to
+the owner.** A reference is a value that names another aggregate's root (`Ref[T]`); it is neither a nested object the
+mapper merges into nor a leaf a codec decodes, because reading one must pass the resolver and its authorisation. Asked:
+
+1. **A reference adapter**, registered on the builder (`builder.reference(adapter)`), for a type constructor
+   (`Ref[_]`), with: the declared target class of a position (`Ref[Customer]` → `Customer`); `id(ref): Option[Any]`
+   (`None` for an empty reference); `loaded(ref): Option[AnyRef]`, the target only if it is in memory (`Ref.isLoaded`),
+   never loading; `empty`, `of(target)` and `unresolved(id)` to build one.
+2. **Writing**: an empty reference writes `null`; one whose target is not in memory writes `{"id": …}` (the identity's
+   form, 6.8); a loaded one writes its target through the view's subview at that position, and the identity only where
+   the view selects nothing below it. Writing never loads (8.1).
+3. **Reading**: `null` gives `empty`; an object with an identity becomes a `ReferenceRequest` at the reference's position
+   (`declared` the target class, `held` the current target if loaded, `owner` and `property` as for an object) in the same
+   rounds as objects; `Existing(root)` gives `of(root)`; `Refused` is the problem `reference-refused`; `New` is the
+   problem `reference-not-found`, never a created target. A document never merges into the target through a reference:
+   fields beside the identity are ignored with a note, or refused under strict input rules.
+4. **Change tracking and planning**: a reference's change is one planned write of the reference value, compared by
+   identity (`id`), so that `{"id": same}` is no change.
+5. **Schema export**: a reference is `oneOf [null, {id}]`, or the target's schema at a position the view expands.
+
+Needed for the ORM's 1.0: **no**. It is additive in the mapper (a new builder method and a new position kind); until it
+exists `OrmJson.ref` writes ids and reads none, and applications change references through explicit input models. It is
+needed before the application's JSON endpoints that set references (most of its 156 `@ManyToOne`, E-O8) move over, so
+the pilot (phase 5) records which of its endpoints wait for it.
+
 ### 14.2 The owner's decisions on the ORM's open points (E-O22)
 
 On 8 December 2026 the coordinator put twelve points to the owner; he answered "alles wie empfohlen":

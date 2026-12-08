@@ -51,7 +51,7 @@ the driver, the second starts before the first ends, and their results are equal
 * **P4-F1 (open).** G2 asks for suspension *through the servlet, CDI and the resolver* with two interleaved
   requests. The interleaving is shown below the `Session` (2.1); the same through Servlet's `DirectStyle`, a
   request-scoped `CurrentSession` and `SessionResolver` on WebAssembly is not built yet. It belongs with G5.
-* **P4-F2.** References in documents: the mapper's reference SPI (JSON Mapper 16.4) does not exist, so the adapter
+* **P4-F2.** References in documents: the mapper's reference SPI (JSON Mapper 16.4, asked as XR-O4) does not exist, so the adapter
   writes a `Ref` as its id and reads one only where the application's `accept` permits it. A view used for input
   should leave references out; the default refuses them as `reference-read-only`.
 * **P4-F3.** The integration modules link on Scala.js but run only on the JVM in this phase. The conformance program
