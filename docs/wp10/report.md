@@ -30,6 +30,25 @@ The dialect SPI gains `begin(options)`, `end(options)` and `requiresNewInside(ou
 `ConnectionSource.singleConnection` and `DbConnection.beginReadOnly()`. All are concrete, so 1.0's implementors keep
 working.
 
+## The unit of work (design 3, 4)
+
+| Item | API |
+|---|---|
+| Scopes | `trait SessionScopes { def current: SessionScope }`, `SessionScopes.fixed(scope)` |
+| Modes | `WorkMode.Read` (read-only session), `ConsistentRead(isolation)` (read-only transaction until the end), `Write(options)` (transaction until `beforeBody`); `WorkMode.byMethod("GET")` |
+| The unit | `new UnitOfWork(db, scope, mode)`: the session opens at once; `beforeBody(failed)` commits a write or rolls it back; `end()` ends a read's transaction, rolls back a write that never reached `beforeBody`, closes the session |
+| The servlet filter | `OrmFilter(db, scopeOf, modeOf = OrmFilter.byMethod)` opens a unit per request: a write commits after the chain when the status is below 400, else rolls back; `OrmRequest.unit(request)`. `new OrmFilter(db, transactional)` of 1.0 is unchanged |
+
+The session gained `openTransaction(options)` and `endTransaction(commit, failure)` (both `private[orm]`), which the
+body-bound `transaction` now uses too, so a unit can hold a transaction across calls.
+
+**Decided on the way** (by recommendation): the default time-out of 30 s for a request that suspends (design 8) is the
+REST provider's business, not a `Database` parameter: only `scala-ee-orm-rs` sees a suspension, and it can tighten
+the deadline then by joining with a `timeout`. `Database`'s constructor stays as in 1.0.
+
+**Still open in WP10:** `CurrentSession` with `SessionScopes` and the request's unit (6.1), the interceptor bindings
+(6.2) and `TransactionServices` (6.3): the CDI step, after CDI's 1.1.0-SNAPSHOT. `scala-ee-orm-rs` after JAX-RS's stages.
+
 ## Decided on the way
 
 **The name `transactionWith`** (design 2.1, by recommendation under the owner's delegation): the first test run had
@@ -43,7 +62,8 @@ that trap.
 | Run | Result |
 |---|---|
 | `Wp10PostgresSuite`, `Wp10SqliteSuite` (one abstract suite, six cases on both databases) | 12 passed |
-| `pocTests/testFull` | 116 passed |
+| `Wp10ServletSuite` (the unit filter; a unit by itself) | 2 passed |
+| `pocTests/testFull` | 118 passed |
 | `pilotUser/testFull`, `pilotGallery/testFull` | 6 and 3 passed |
 | `apiCheck` (MiMa and TASTy-MiMa against `1.0.x`) | PASS |
 | `conformanceCheck` (JVM, native image, Node.js, SQLite rows) | PASS |

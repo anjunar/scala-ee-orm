@@ -1003,12 +1003,21 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         begin(options, body(using this))
 
   private def begin[A](options: TransactionOptions, body: => A): A =
+    openTransaction(options)
+    val result =
+      try body
+      catch
+        case t: Throwable =>
+          endTransaction(commit = false, t)
+          throw t
+    endTransaction(commit = true, null)
+    result
+
+  /** Begins a transaction that is not bound to a body: the unit of work's (design 4), ended by [[endTransaction]]. */
+  private[orm] def openTransaction(options: TransactionOptions): Unit =
     checkOpen("transaction")
-    val c       = db.source.lease()
-    var broken  = false
-    var outcome = Outcome.RolledBack
-    var failure: Throwable | Null = null
-    var result: A = null.asInstanceOf[A]
+    if pinned != null then throw new IllegalStateException("a transaction is running already (design 4)")
+    val c = db.source.lease()
     try
       if options.readOnly then c.beginReadOnly() else c.begin()
     catch
@@ -1023,26 +1032,43 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     committedChanges.clear()
     beforeHooks.clear()
     afterHooks.clear()
-    try
-      for st <- db.dialect.begin(options) do c.query(st, Nil)
-      result = body
-      if rollbackOnly then throw new IllegalStateException("a statement of this transaction failed; it was rolled back (4.5)")
-      var i = 0
-      while i < beforeHooks.size do // a hook may add another
-        beforeHooks(i)()
-        i += 1
-      checkDeadline()
-      try c.commit()
-      catch
-        case f: SqlFailure if f.lostDuringCommit =>
-          broken = true
-          outcome = Outcome.Unknown
-          throw new CommitUnknown(f)
-      outcome = Outcome.Committed
-      provisional.clear()
+    try for st <- db.dialect.begin(options) do c.query(st, Nil)
     catch
       case t: Throwable =>
-        failure = t
+        endTransaction(commit = false, t)
+        throw t
+
+  /** Ends the running transaction: commits it when `commit` and no `failure` (the before hooks, the deadline and a
+    * rollback-only state may still turn it into a rollback), else rolls it back; then the observers and the after
+    * hooks. Throws `failure`, or what made the commit fail, or the first failing after hook; a rollback asked for
+    * without a failure throws only a failing hook.
+    */
+  private[orm] def endTransaction(commit: Boolean, failure0: Throwable | Null): Unit =
+    val c       = pinned.nn
+    val options = txOptions.nn
+    var broken  = false
+    var outcome = Outcome.RolledBack
+    var failure = failure0
+    try
+      if commit && failure == null then
+        if rollbackOnly then throw new IllegalStateException("a statement of this transaction failed; it was rolled back (4.5)")
+        var i = 0
+        while i < beforeHooks.size do // a hook may add another
+          beforeHooks(i)()
+          i += 1
+        checkDeadline()
+        try c.commit()
+        catch
+          case f: SqlFailure if f.lostDuringCommit =>
+            broken = true
+            outcome = Outcome.Unknown
+            throw new CommitUnknown(f)
+        outcome = Outcome.Committed
+        provisional.clear()
+      else throw RollBack
+    catch
+      case t: Throwable =>
+        if !(t eq RollBack) && !(t eq failure0) then failure = t
         if !broken then
           try c.rollback()
           catch case _: Throwable => broken = true
@@ -1073,7 +1099,6 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       if hookFailure != null then failure.nn.addSuppressed(hookFailure.nn)
       throw failure.nn
     if hookFailure != null then throw hookFailure.nn
-    result
 
   /** Whether a `transaction` of this session is running (4.5). */
   def inTransaction: Boolean = pinned != null
@@ -1117,3 +1142,6 @@ object Session:
 
   /** A quoted or a plain SQL identifier (`checkTenantTables`). */
   private[orm] val Identifier: scala.util.matching.Regex = """"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$]*)""".r
+
+/** The signal of a rollback asked for without a failure (`Session.endTransaction`). */
+private[orm] object RollBack extends scala.util.control.ControlThrowable

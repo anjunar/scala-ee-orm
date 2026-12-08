@@ -1,0 +1,83 @@
+package com.anjunar.scalaee.orm
+
+/** Where the tenant and the locale of the current request or job come from (docs/uow/design.md 3): the application
+  * supplies one, and every integration that opens a session asks it, once per unit of work.
+  */
+trait SessionScopes:
+  /** The tenant and locale of the current request or job. */
+  def current: SessionScope
+
+object SessionScopes:
+  /** Always `scope`: an application without tenants, or a job. */
+  def fixed(scope: SessionScope = SessionScope()): SessionScopes = new SessionScopes:
+    def current: SessionScope = scope
+
+/** How a request's unit of work uses its session (design 4). */
+enum WorkMode:
+  /** A read-only session, no transaction: each load one atomic statement (GET, HEAD). */
+  case Read
+
+  /** A read-only transaction at `isolation` until the unit ends: one snapshot for every read. */
+  case ConsistentRead(isolation: Isolation = Isolation.RepeatableRead)
+
+  /** A transaction until [[UnitOfWork.beforeBody]] (POST, PUT, PATCH, DELETE). `RequiresNew` means the same here. */
+  case Write(options: TransactionOptions = TransactionOptions())
+
+object WorkMode:
+  /** By the HTTP method (design 4): `GET`, `HEAD` and `OPTIONS` read, every other writes. */
+  def byMethod(method: String): WorkMode = method.toUpperCase(java.util.Locale.ROOT) match
+    case "GET" | "HEAD" | "OPTIONS" => Read
+    case _                          => Write()
+
+/** The unit of work of one request or job (design 4), shared by the integrations (the servlet filter, the REST
+  * provider, CDI): the session opens at once, read-only unless the mode writes, with the mode's transaction.
+  *
+  * {{{
+  * val unit = new UnitOfWork(db, scopes.current, WorkMode.byMethod(method))
+  * try
+  *   val result = handle(unit.session)
+  *   unit.beforeBody(failed = status >= 400)   // a write commits here, or rolls back
+  *   writeBody(result)                          // lazy loads still run through the session
+  * finally unit.end()
+  * }}}
+  *
+  * A unit belongs to one request: it may move between threads with the request, never be used by two at once.
+  */
+final class UnitOfWork(val db: Database, val scope: SessionScope, val mode: WorkMode):
+  private val writes = mode.isInstanceOf[WorkMode.Write]
+
+  /** The unit's session: read-only unless the mode is `Write`. */
+  val session: Session = db.openSession(readOnly = !writes, scope = scope)
+
+  private var phase = 0 // 0 the method runs, 1 before the body done, 2 ended
+
+  try
+    mode match
+      case WorkMode.Read                  => ()
+      case WorkMode.ConsistentRead(level) => session.openTransaction(TransactionOptions(readOnly = true, isolation = Some(level)))
+      case WorkMode.Write(options)        => session.openTransaction(options.copy(propagation = Propagation.Required))
+  catch
+    case t: Throwable =>
+      session.close()
+      throw t
+
+  /** The method returned (or failed, or answered an error status): a `Write` commits, or rolls back when `failed`.
+    * A failing commit throws (`CommitUnknown` when its outcome is unknown); the caller turns it into the response.
+    * Other modes do nothing. Called once; a second call is an `IllegalStateException`.
+    */
+  def beforeBody(failed: Boolean): Unit =
+    if phase != 0 then throw new IllegalStateException(if phase == 1 then "beforeBody ran already" else "the unit of work has ended")
+    phase = 1
+    if writes && session.inTransaction then session.endTransaction(commit = !failed, null)
+
+  /** After the body, also when writing it failed: ends a read's transaction (rolled back, it wrote nothing), rolls back
+    * a `Write` whose `beforeBody` never ran, and closes the session. Idempotent.
+    */
+  def end(): Unit =
+    if phase != 2 then
+      phase = 2
+      try if session.inTransaction then session.endTransaction(commit = false, null)
+      finally session.close()
+
+  /** Whether [[end]] ran. */
+  def ended: Boolean = phase == 2
