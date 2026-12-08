@@ -219,9 +219,9 @@ An `EntityLoader` for path parameters (XR-RS6, first row) goes in the same modul
 is not part of this design's gate.
 **As built** (`docs/orm-rs/report.md`, draft 0.35): `OrmUnitOfWork` in `scala-ee-orm-rs`, registered as an instance
 with priority 500; the mode's annotations are the CDI module's `@Transactional` and `@ReadOnly` with its options, and
-`@ConsistentRead` of `orm-rs`; `OrmSessionBinder` gives a resource method its `Session`. A request's properties are not
-the servlet request's attributes on JAX-RS's Servlet floor (F-ORS-1), so a unit is not yet shared with the servlet
-filter: map one of them.
+`@ConsistentRead` of `orm-rs`; `OrmSessionBinder` gives a resource method its `Session`. Since JAX-RS 1.1 fixed F-ORS-1 (draft 0.39), a request's properties are the servlet request's attributes behind the
+REST servlet: the provider joins a unit the servlet filter opened, and only the opener commits and ends it; a method
+that asks for more than the open unit gives is refused (`OrmRest.refusal`), never downgraded.
 
 
 ## 6. CDI (A-C2)

@@ -7,11 +7,12 @@ import com.anjunar.scalaee.cdi.context.ContextNotActiveException
 import com.anjunar.scalaee.cdi.testkit.CdiTestKit
 import com.anjunar.scalaee.orm.*
 import com.anjunar.scalaee.orm.cdi.{CurrentSession, OrmExtension}
-import com.anjunar.scalaee.orm.rs.{OrmSessionBinder, OrmUnitOfWork}
+import com.anjunar.scalaee.orm.rs.{OrmRest, OrmSessionBinder, OrmUnitOfWork}
 import com.anjunar.scalaee.orm.servlet.{OrmFilter, OrmRequest}
 import com.anjunar.scalaee.reflection.Reflection
 import com.anjunar.scalaee.rs.runtime.RestApplication
 import com.anjunar.scalaee.rs.runtime.memory.{InMemoryFloor, MemoryRequest}
+import com.anjunar.scalaee.rs.servlet.RestServlet
 import com.anjunar.scalaee.servlet.DispatcherType
 import com.anjunar.scalaee.servlet.container.Servlets
 import com.anjunar.scalaee.servlet.http.{HttpServlet, HttpServletRequest, HttpServletResponse}
@@ -113,7 +114,59 @@ class Wp10CurrentSuite extends LabSuite:
       job.end()
     }
 
-  test("two units in one request (the servlet filter and the REST provider both mapped) are refused"):
+  test("both mapped (F-ORS-1 fixed in JAX-RS 1.1): the REST provider joins the servlet filter's unit, which commits and ends it"):
+    val (ids, _) = fixture(1, 1)
+    val id       = ids.head
+    val db       = new Database(source)
+    var units    = Vector.empty[UnitOfWork]
+    db.onUnitOfWork(u => units :+= u)
+    val app = RestApplication.builder
+      .resources(Reflection.of[NotesResource])
+      .register(OrmUnitOfWork(db, _ => SessionScope()))
+      .register(new OrmSessionBinder)
+      .providers(Reflection.of[CommitRefusedMapper])
+      .build()
+    val server = ServletTestKit.deploy(
+      Servlets.deployment
+        .addFilter(Servlets.filter("orm", OrmFilter(db, _ => SessionScope())))
+        .addFilterUrlMapping("orm", "/*", DispatcherType.Request)
+        .addServlet(RestServlet.info(app))
+    )
+    RestProbe.onWrite = () => sql("select coalesce(note, '-') from orders where id = $1::uuid", id.toString).head.nn
+    try
+      val v = version("orders", id)
+      val read = server.get(s"/wp10/notes/$id")
+      assertEquals((read.status, read.text), (200, "read-only true; transaction false; note -"))
+      assertEquals(units.size, 1, "one unit, the filter's")
+      assert(RestProbe.seen eq units.last.session, "the resource got the filter's session")
+      assert(units.last.ended, "ended by the filter")
+      val written = server.post(s"/wp10/notes/$id?note=joined", "", "text/plain")
+      assertEquals(written.status, 200)
+      assertEquals(units.size, 2)
+      assert(RestProbe.seen eq units.last.session)
+      assertEquals(RestProbe.atWrite, "transaction true; -", "the filter commits after the body, not the provider before it")
+      assertEquals(version("orders", id), v + 1, "committed once, by the filter")
+      val peek = server.post(s"/wp10/notes/$id/peek", "", "text/plain")
+      assertEquals(peek.status, 200, "@ReadOnly joins a write")
+      val conflict = server.post(s"/wp10/notes/$id/conflict", "", "text/plain")
+      assertEquals(conflict.status, 409)
+      assertEquals(version("orders", id), v + 1, "a 409: the filter rolled back")
+      val stronger = server.get(s"/wp10/notes/$id/callback")
+      assertEquals(stronger.status, 500, "@Transactional on a GET behind a read unit: refused, not downgraded")
+      assertEquals(version("orders", id), v + 1)
+      val consistent = server.get(s"/wp10/notes/$id/consistent")
+      assertEquals(consistent.status, 500, "@ConsistentRead needs a transaction the read unit has not")
+      assert(units.forall(_.ended), "every unit ended")
+      assert(OrmRest.refusal(WorkMode.Read, WorkMode.Write()).exists(_.contains("a write in a unit that only reads")))
+      assertEquals(OrmRest.refusal(WorkMode.Write(), WorkMode.Read), None)
+      assertEquals(OrmRest.refusal(WorkMode.Write(TransactionOptions(isolation = Some(Isolation.RepeatableRead))), WorkMode.ConsistentRead()), None)
+      assert(OrmRest.refusal(WorkMode.Write(TransactionOptions(readOnly = true)), WorkMode.Write()).isDefined)
+      assert(OrmRest.refusal(WorkMode.Write(), WorkMode.Write(TransactionOptions(isolation = Some(Isolation.Serializable)))).isDefined)
+    finally
+      server.stop()
+      RestProbe.onWrite = () => ""
+
+  test("two units in one request (the CDI request opens a second, unjoined) are refused"):
     OrmDatabases.source = source
     kit().run { c =>
       val db = c.select[Database].get

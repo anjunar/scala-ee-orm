@@ -27,14 +27,20 @@ The provider of `docs/uow/design.md` section 5, on the stages Scala EE JAX-RS bu
   session.
 * **No apiCheck baseline**: the module is new in 1.1, like `sqlite` and `ddl`, so `apiCheck` does not list it.
 
-## For JAX-RS (reported, not changed)
+## For JAX-RS
 
-* **F-ORS-1.** A request's properties are not the servlet request's attributes on Servlet's floor
-  (`Pipeline` keeps its own map). Jakarta REST says that in a servlet container they are; RESTEasy and Jersey do so.
-  So the REST provider cannot find a unit the servlet filter opened, and the servlet filter cannot find the REST
-  provider's; the module's documentation says to map one of them. Design 4's "one unit per request, shared with the
-  servlet filter" needs this on JAX-RS's side, or the stack maps only the REST provider (which this report
-  recommends anyway: only it commits before the body).
+* **F-ORS-1, fixed in JAX-RS 1.1** (jax-rs master 8975986, C153; draft 0.39 here): behind the REST servlet a
+  request's properties are now the servlet request's attributes, and a property set to `null` is removed. So the "map
+  one of them" rule is gone: behind `OrmFilter(database, scopeOf)` the REST provider finds the filter's unit under the
+  shared name `com.anjunar.scalaee.orm.unit` and joins it. Only the opener commits and ends a unit: the provider marks
+  the units it opened itself (`…unit.opened-by-rest`) and leaves the filter's alone, so behind the filter a write
+  commits after the body (the filter's rule), not before it. A resource method that asks for more than the open unit
+  gives is refused with an `IllegalStateException` (a 500) before it runs, never quietly downgraded
+  (`OrmRest.refusal`: a write in a read, a consistent read without the same isolation, a writable transaction in a
+  read-only one, another isolation level; `@ReadOnly` and plain reads join anything; the open unit's time-out stays).
+  CDI's "a second unit of work in one request" stays for a unit that cannot join (one opened beside the request's,
+  `Wp10CurrentSuite`). The recommendation stands: the stack maps only the REST provider where it can, since only it
+  commits before the body; both mapped is now correct, not an error.
 * `beforeWrite` running a second time and `afterCompletion` without the mapped exception worked as JAX-RS's 12.7 says.
 
 ## Verification
@@ -64,3 +70,11 @@ The provider of `docs/uow/design.md` section 5, on the stages Scala EE JAX-RS bu
 * The `EntityLoader` for path parameters (XR-RS6, first row), outside this design's gate.
 * A REST program on Node.js (design 10's row): the provider is synchronous and compiles for Scala.js; the run on Node.js
   follows with the conformance program.
+
+## F-ORS-1 joined (draft 0.39)
+
+`Wp10CurrentSuite`, "both mapped": `OrmFilter` in front of `RestServlet` with `OrmUnitOfWork` registered. One unit per
+request (counted by `Database.onUnitOfWork`), the resource's session is the filter's; a GET reads; a POST commits once,
+after the body (the body's writer sees the transaction open); `@ReadOnly` on a POST joins; a 409 is rolled back by the
+filter; `@Transactional` on a GET and `@ConsistentRead` behind a read unit are refused with a 500 and write nothing;
+every unit ended. `OrmRest.refusal`'s table is checked in the same case.

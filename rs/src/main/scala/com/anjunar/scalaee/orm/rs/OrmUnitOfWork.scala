@@ -41,8 +41,13 @@ import com.anjunar.scalaee.rs.ext.{BindingContext, ParameterBinder}
   *   .register(new OrmSessionBinder)    // `session: Session` as a resource method's parameter
   * }}}
   *
-  * A unit opened by the servlet filter of `scala-ee-orm-servlet` is not seen here, since a request's properties are
-  * not the servlet request's attributes; map one or the other.
+  * Behind the servlet filter of `scala-ee-orm-servlet` (`OrmFilter(database, scopeOf)`, mapped in front of the REST
+  * servlet), the request already has a unit: a request's properties are the servlet request's attributes there (JAX-RS
+  * 1.1, F-ORS-1), so the provider finds it and joins it. The filter opened it, so the filter commits and ends it; the
+  * provider neither commits nor ends a unit it did not open. A resource method that asks for more than the open unit
+  * gives (a write in a read, a consistent read without the same isolation, a writable transaction in a read-only one,
+  * another isolation level) is refused with an `IllegalStateException` before it runs, never quietly downgraded; the
+  * open unit's time-out stays. See [[OrmRest.refusal]].
   */
 @reflect @Priority(OrmRest.Priority)
 final class OrmUnitOfWork private (database: Database, scopeOf: ContainerRequestContext => SessionScope,
@@ -52,19 +57,25 @@ final class OrmUnitOfWork private (database: Database, scopeOf: ContainerRequest
   def this(database: Database, scopes: SessionScopes) = this(database, _ => scopes.current, OrmRest.modeOf)
 
   def filter(requestContext: ContainerRequestContext): Unit =
-    if OrmRest.unit(requestContext).isEmpty then
-      val unit = new UnitOfWork(database, scopeOf(requestContext), modeOf(requestContext))
-      requestContext.setProperty(OrmRest.UnitProperty, unit)
+    OrmRest.unit(requestContext) match
+      case None =>
+        val unit = new UnitOfWork(database, scopeOf(requestContext), modeOf(requestContext))
+        requestContext.setProperty(OrmRest.UnitProperty, unit)
+        requestContext.setProperty(OrmRest.OpenedProperty, unit)
+      case Some(open) if requestContext.property(OrmRest.OpenedProperty).isEmpty =>
+        // another integration's unit (the servlet filter's, F-ORS-1 fixed in JAX-RS 1.1): joined, never ended here
+        OrmRest.refusal(open.mode, modeOf(requestContext)).foreach(reason => throw new IllegalStateException(reason))
+      case Some(_) => ()
 
   override def beforeWrite(requestContext: ContainerRequestContext, responseContext: ContainerResponseContext): Unit =
-    OrmRest.unit(requestContext) match
+    OrmRest.opened(requestContext) match
       case Some(unit) if requestContext.property(OrmRest.DoneProperty).isEmpty =>
         requestContext.setProperty(OrmRest.DoneProperty, true)
         unit.beforeBody(failed = responseContext.status >= 400)
       case _ => ()
 
   override def afterCompletion(requestContext: ContainerRequestContext, failure: Option[Throwable]): Unit =
-    OrmRest.unit(requestContext).foreach(_.end())
+    OrmRest.opened(requestContext).foreach(_.end())
 
 object OrmUnitOfWork:
   /** A provider whose scope comes from the request (`scopeOf`) and whose mode from `modeOf`, by default
@@ -92,13 +103,42 @@ object OrmRest:
     */
   final val Priority = 500
 
-  private[rs] final val DoneProperty = "com.anjunar.scalaee.orm.unit.before-write"
+  private[rs] final val DoneProperty   = "com.anjunar.scalaee.orm.unit.before-write"
+  private[rs] final val OpenedProperty = "com.anjunar.scalaee.orm.unit.opened-by-rest"
   private[rs] final val NoUnit       = "no unit of work on this request: register OrmUnitOfWork (scala-ee-orm-rs)"
   private[rs] val SessionSymbol      = SymbolId("com/anjunar/scalaee/orm/Session#")
 
   def unit(requestContext: ContainerRequestContext): Option[UnitOfWork] = requestContext.property(UnitProperty) match
     case Some(u: UnitOfWork) => Some(u)
     case _                   => None
+
+  /** The unit this provider opened for the request; `None` where it joined another integration's. */
+  private[rs] def opened(requestContext: ContainerRequestContext): Option[UnitOfWork] =
+    requestContext.property(OpenedProperty) match
+      case Some(u: UnitOfWork) => Some(u)
+      case _                   => None
+
+  /** Why a resource method that asks for `wanted` cannot join a unit in mode `open` (design 4), or `None` where it can:
+    *  - `Read` joins any unit;
+    *  - `ConsistentRead(i)` joins a consistent read at `i`, or a write whose isolation is `i`;
+    *  - `Write(o)` joins only a write: not a read-only one where `o` writes, and not another isolation where `o` names
+    *    one. `RequiresNew` joins as `Required` does (it means the same in a unit); the open unit's time-out stays.
+    */
+  def refusal(open: WorkMode, wanted: WorkMode): Option[String] =
+    def no(why: String) = Some(s"the request's unit of work, opened by another integration (the servlet filter), is $open; " +
+      s"this resource method asks for $wanted: $why. Give the filter a mode that covers it (OrmFilter's modeOf), or map only one integration")
+    (open, wanted) match
+      case (_, WorkMode.Read) => None
+      case (WorkMode.ConsistentRead(j), WorkMode.ConsistentRead(i)) =>
+        if i == j then None else no("another isolation level")
+      case (WorkMode.Write(p), WorkMode.ConsistentRead(i)) =>
+        if p.isolation.contains(i) then None else no("the write's isolation is not the one asked for")
+      case (WorkMode.Write(p), WorkMode.Write(o)) =>
+        if p.readOnly && !o.readOnly then no("a writable transaction inside a read-only one")
+        else if o.isolation.exists(i => !p.isolation.contains(i)) then no("another isolation level")
+        else None
+      case (_, WorkMode.Write(_))          => no("a write in a unit that only reads")
+      case (_, WorkMode.ConsistentRead(_)) => no("one snapshot in a unit without a transaction")
 
   def session(requestContext: ContainerRequestContext): Session =
     unit(requestContext).fold(throw new IllegalStateException(NoUnit))(_.session)
