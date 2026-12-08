@@ -1,0 +1,29 @@
+E-O25: the sbt plugin sbt-scala-ee-orm (10.4) in this build's metabuild, on pocTests, against PostgreSQL 19.0 (the laboratory, 127.0.0.1:54329, orm_ap0).
+Date 2026-12-08. sbt 2.1.2, Java 25. Lines are sbt's log, filtered to the tasks' output.
+
+== 1. ormRoots = Order, Customer, Product, Manufacturer, MemoV1: ormValidate passes; ormVerify finds that the test database
+==    no longer has MemoV1's table (Phase3Suite renamed memo to memo_v3 by @SchemaId), a real finding
+[info] ormValidate[scala-ee-orm-poc-tests]: forked JVM in 567 ms, exit 0
+[info] [orm] 5 root class(es), no findings
+[info] ormVerify[scala-ee-orm-poc-tests]: forked JVM in 737 ms, exit 1
+[error] [ORM101] MemoV1 load: 42P01 ERROR: relation "memo" does not exist
+[error] [ORM101] MemoV1 insert: 42P01 ERROR: relation "memo" does not exist
+[error] [ORM101] MemoV1 save: 42P01 ERROR: relation "memo" does not exist
+[error] [ORM101] MemoV1 delete: 42P01 ERROR: relation "memo" does not exist
+[error] [ORM101] MemoV1 lock: 42P01 ERROR: relation "memo" does not exist
+[error] ormVerify failed for scala-ee-orm-poc-tests: 5 finding(s)
+[error] (pocTests / ormVerify) ormVerify failed for scala-ee-orm-poc-tests: 5 finding(s)
+
+== 2. ormRoots without MemoV1: both pass
+[info] ormValidate[scala-ee-orm-poc-tests]: forked JVM in 487 ms, exit 0
+[info] [orm] 4 root class(es), no findings
+[info] ormVerify[scala-ee-orm-poc-tests]: forked JVM in 599 ms, exit 0
+[info] [orm] 4 root class(es), no findings
+
+== 3. ormRoots := Nil: every root the registry describes, BadModel.scala's broken classes among them
+[info] ormValidate[scala-ee-orm-poc-tests]: forked JVM in 471 ms, exit 1
+[error] [ORM003] BadBatch.parts: @BatchSize(0): at least 1 (Q-O14)
+[error] [ORM001] BadType: [scala-ee-orm] BadType.when: no column type for Date
+[error] [ORM004] BadVar.name: a persistent member is a val (Property 13.6); this var is not mapped
+[error] [ORM005] BadBatch, BadVar, Customer, Manufacturer, MemoV1, MemoV2, MemoV3, Order, Product: [scala-ee-orm] two classes map to the table memo
+[error] ormValidate failed for scala-ee-orm-poc-tests: 4 finding(s)

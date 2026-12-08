@@ -106,18 +106,22 @@ object OrmValidator:
         out.toVector
       finally source.close()
 
-/** The forked entry point of the sbt tasks: `validate`, or `verify <jdbc url>`. Prints the diagnostics; exits with 1
-  * if there are any.
+/** The forked entry point of the sbt tasks: `validate [root class …]`, or `verify <jdbc url> [root class …]`; without
+  * root classes every concrete root the registry describes. Prints the diagnostics; exits with 1 if there are any, with
+  * 2 on a wrong call.
   */
 object Main:
   def main(args: Array[String]): Unit =
-    val found = args.toList match
-      case "validate" :: Nil      => OrmValidator.validate()
-      case "verify" :: url :: Nil => OrmValidator.verify(url)
-      case _ =>
-        System.err.println("usage: validate | verify <jdbc url>")
-        sys.exit(2)
-    val mapping = new Mapping(new PropertyResolver)
+    def usage(msg: String): Nothing =
+      System.err.println(s"$msg\nusage: validate [root class …] | verify <jdbc url> [root class …]")
+      sys.exit(2)
+    def rootsOf(names: List[String]): Vector[ClassDescriptor[?]] =
+      names.toVector.map(n => Reflection.registry.classes.find(_.fullName == n).getOrElse(usage(s"$n: not described by Reflection")))
+    val (found, chosen) = args.toList match
+      case "validate" :: names      => val r = rootsOf(names); (OrmValidator.validate(r), r)
+      case "verify" :: url :: names => val r = rootsOf(names); (OrmValidator.verify(url, r), r)
+      case _                        => usage("no command")
     found.foreach(d => println(d))
-    if found.isEmpty then println(s"[orm] ${OrmValidator.roots(mapping).size} root class(es), no findings")
+    val n = if chosen.nonEmpty then chosen.size else OrmValidator.roots(new Mapping(new PropertyResolver)).size
+    if found.isEmpty then println(s"[orm] $n root class(es), no findings")
     else sys.exit(1)

@@ -6,7 +6,7 @@ The ORM of the Scala EE family: aggregates of property-based Scala 3 classes (Sc
 PostgreSQL 19, one atomic SQL statement and one round trip per ordinary operation, on the JVM, in a native image and on
 Node.js (WebAssembly with JSPI).
 
-State (2026-12-08): architecture draft 0.10 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,
+State (2026-12-08): architecture draft 0.11 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,
 Q-O3 to Q-O6 and Q-O8 to Q-O11 as recommended, Q-O5 as WebAssembly with JSPI (one direct-style `Session`, no
 `AsyncSession`; XR-O1 to the JSON mapper, approved); Q-O7 and Q-O12: collections and references load on access, in
 chunks set by `@BatchSize` like Hibernate's, fetch plans withdrawn (Q-O2; XR-O2 to Property, XR-O3 to the mapper,
@@ -18,7 +18,9 @@ entities), value arrays, `jsonb`, `@Embedded`, `saveAll`, `refresh`, `retrying`,
 (`Query`, `Query2` joins, projections, keyset `page`, `sql"…"`, `Session.rows`, bulk `update` and `deleteWhere`), G4 met
 for queries; the owner's twelve decisions of 2026-12-08 are in section 14.2 (pilot as a copy under `pilot/`, npm `pg`
 local only, no local 1.0.0, G3 against Hibernate 7.4 from the Coursier cache). 48 tests in `pocTests`
-(`sbt --server "pocTests/testFull"`; sbt 2 replays passed tests otherwise). Phase 3 so far: the schema module (`schema`) and `ormValidate`/`ormVerify` (`validator`); next the sbt plugin, G3's report, phase 4.
+(`sbt --server "pocTests/testFull"`; sbt 2 replays passed tests otherwise). Phase 3 on the JVM is done (`docs/phase3/report.md`, draft 0.11): the schema module (`schema`), `ormValidate`/`ormVerify`
+(`validator`) and the sbt plugin `sbt-scala-ee-orm` (compiled into the metabuild too; `pocTests/ormValidate`). Next: G3's
+report, phase 4.
 
 The laboratory: a throwaway cluster from PostgreSQL 19's binaries in `target/pg19lab` on 127.0.0.1:54329 (trust; the
 service `postgresql-x64-19` on 5432 and PostgreSQL 18 stay untouched). Start it with

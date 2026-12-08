@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.10 · 8 December 2026**
+**Draft 0.11 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -21,7 +21,7 @@ of any fixed depth with owned lists, sets and to-one entities, value arrays, `js
 `retrying`, read-only sessions, validation before SQL, and `plan_cache_mode = force_generic_plan` for the ORM's
 connections (5.5 point 3). Draft 0.9 records phase 2 on the JVM (`docs/phase2/report.md`, E-O21, E-O22): the query language of 7 with
 joins, projections, keyset paging, `sql"…"` and bulk statements, G4 met for queries, and the owner's twelve decisions
-of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. The database experiments belong to draft 0.2. The new evidence comes from
+of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. The database experiments belong to draft 0.2. The new evidence comes from
 the sibling projects (E-O11 to E-O13), and the integrated ORM still needs the tests in section 15.
 [Draft 0.1](Scala-EE-ORM-Architecture.md) is preserved for comparison in Appendix A.
 
@@ -870,6 +870,11 @@ successor of today's DDL manager:
 Hand-written migration files, which draft 0.1 chose, remain possible beside it: `validate` then checks that they
 produced what the mapping expects (Q-O9).
 
+**[V]** (E-O26, `docs/phase3/report.md`) Built as proposed: `Schema.derive` in the core, `Catalog`, `SchemaDiff` and
+`SchemaManager` in the module `scala-ee-orm-schema`, with all three modes, renames of tables and columns by `@SchemaId`
+(kept as `scala-ee-orm id=…` comments) and of constraints and indexes by identical definition. Composite tenant keys
+come with phase 5 (8.1).
+
 ---
 
 ## 10. Platforms, modules, build
@@ -956,6 +961,11 @@ constructed without arguments; a type without a column mapping; a hierarchy that
 is derived; a unique constraint inside an aggregate that is not deferrable. With a database at hand, `ormVerify`
 additionally prepares every statement the mapper can emit for every root type (load, insert, save, delete) against
 the real schema, so a mapping that does not fit the schema fails the build and not a request.
+
+**[V]** (E-O25, E-O26) Built: `scala-ee-orm-validator` (`OrmValidator`, codes ORM001 to ORM006, ORM101, ORM102) and the
+sbt plugin `sbt-scala-ee-orm` (`ormValidate`, `ormVerify`, a forked JVM as in CDI). A `Ref` to a class that is no
+`Root` is a compile error (`Ref[T <: Root]`), not a finding; findings name class and member, not yet a source position
+(after 1.0). `ormVerify` also prepares every load step.
 
 **[P]** Also resolve the applied `Ref[T].get` member and verify its result type for each mapped reference.
 Validate `@BatchSize` values and named queries at build time where available. Resolve dynamically
@@ -1130,8 +1140,9 @@ the required entry point and reference SPI.
 **State (2026-12-08, `docs/ap0/report.md`).** G1 met. G2's JVM part (pgJDBC on HotSpot) and G4's loading half met
 with the stand-in for XR-O2 (E-O17). G2 on native image and Node.js, G3, G4's queries and G5 are open. Phase 1 on the
 JVM is done (`docs/phase1/report.md`, E-O19, E-O20); phase 2 too (`docs/phase2/report.md`, E-O21, E-O22):
-G4 is met for queries on the JVM except the application's own query shapes, which come with the pilot (P2-F8). Next:
-phase 3 and G3.
+G4 is met for queries on the JVM except the application's own query shapes, which come with the pilot (P2-F8). XR-O2
+is used since draft 0.10 (E-O24). Phase 3 is done on the JVM (`docs/phase3/report.md`, E-O25, E-O26). Next: G3's report,
+phase 4.
 
 ### Implementation phases
 
@@ -1176,6 +1187,8 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O21 | exp | Building and compiling a query against executing it, four shapes (E-O7's (a) and (b) among them) on 2,000 orders, before and after late rows (P2-F1); pinned under LOADRUN.lock | `phase2/evidence/E-O21-query-cost-pg19.txt`, `poc-tests/…/QueryBench.scala` |
 | E-O22 | code, test, decision | Phase 2 on the JVM: the query language (7.3), 11 tests against 19.0 (41 in all); the owner's twelve decisions of 2026-12-08, "alles wie empfohlen", passed on by the coordinator | `phase2/report.md`, section 14.2 |
 | E-O24 | code, test | XR-O2 used: hydration unloads, any access loads through the session (Property 7.9), `Property.inPropagation` for Q-O13, the stand-in removed; writes before a load now load first; the refresh caveat tested; 48 tests against 19.0 | `core/…/Session.scala`, `poc-tests` |
+| E-O25 | exp | The sbt plugin in the metabuild on `pocTests`: `ormValidate` and `ormVerify` pass for the slice, find a missing table, and report `BadModel.scala`'s classes | `phase3/evidence/E-O25-orm-plugin.txt` |
+| E-O26 | code, test | Phase 3 on the JVM: the derived schema, catalogue, comparison and three modes; `ormValidate` and `ormVerify`; 6 tests against 19.0 (48 in all) | `docs/phase3/report.md` |
 | E-O15 | decision | The owner's answers of 2026-12-08: Q-O7 ("Eine Collection sollte immer 0 sein, bis man drauf zugreift …"), Q-O12 "B", Q-O13 and Q-O14 "ja passt" (as recommended), passed on by the coordinator | This document, 4.2 and 14 |
 | E-O13 | doc, report | Servlet Q-S1, contracts A–C, request setup, XR-S3 and XR-S7. S0 experiment 1 exercised the shared core on four targets. It included no ORM driver | [Decisions](../../scala-ee-servlet/docs/evidence/E-S3-owner-decisions.md), [Servlet 7.3 and 12.5–12.6](../../scala-ee-servlet/docs/ARCHITECTURE.md), [S0 results](../../scala-ee-servlet/docs/s0/evidence/exp1/summary.txt) |
 
@@ -1204,6 +1217,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 
 | Draft | Date | What changed |
 |---|---|---|
+| 0.11 | 2026-12-08 | Phase 3 on the JVM (E-O25, E-O26, `docs/phase3/report.md`): header; 9 and 10.4 verified; the state in 15 |
 | 0.10 | 2026-12-08 | XR-O2 delivered and used (E-O24): header; 4.2 (loading through Property 7.9, the refresh caveat of Q-O13); 14.1; 14.2 decision 1 |
 | 0.9 | 2026-12-08 | Phase 2 on the JVM (E-O21, E-O22, `docs/phase2/report.md`): header; 7.1 verified (Q-P54 decided); 7.3 verified with what is built; 14.1 XR-O1 to XR-O3 approved; new 14.2 with the owner's twelve decisions; the state in 15 |
 | 0.8 | 2026-12-08 | Phase 1 on the JVM (E-O19, E-O20, `docs/phase1/report.md`): header; 3.1 rule 4, 3.4, 4.2, 4.3, 5.5 point 3, 5.6 and 8.3 verified or settled; the state in 15 |
