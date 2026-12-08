@@ -1,0 +1,123 @@
+package com.anjunar.scalaee.orm.validator
+
+import java.sql.{DriverManager, SQLException}
+
+import scala.collection.mutable
+import scala.util.control.NonFatal
+
+import com.anjunar.scalaee.orm.{Database, MappingException, Root}
+import com.anjunar.scalaee.orm.core.{Codec, EntityMapping, Mapping, Schema, Statements}
+import com.anjunar.scalaee.orm.schema.SchemaManager
+import com.anjunar.scalaee.orm.jdbc.JdbcSource
+import com.anjunar.scalaee.property.resolution.{LogicalProperty, PropertyResolver}
+import com.anjunar.scalaee.reflection.{ClassDescriptor, ClassKind, PropertyKind, Reflection}
+
+/** A finding of the build-time checks (docs/ARCHITECTURE.md 10.4), with a stable code. */
+final case class Diagnostic(code: String, subject: String, message: String):
+  override def toString: String = s"[$code] $subject: $message"
+
+/** `ormValidate` and `ormVerify` (10.4). `validate` needs no database: it builds the mapping of every root class the
+  * registry describes, derives the schema and renders every statement. `verify` also prepares every statement the
+  * ORM can send for every root type against a real database (`PREPARE`, nothing runs) and compares the schema, so that
+  * a mapping that does not fit the schema fails the build and not a request.
+  *
+  * Codes: ORM001 a mapping error; ORM002 (a reference to a class that is no root) is a compile error, `Ref[T <: Root]`; ORM003 a `@BatchSize` below 1;
+  * ORM004 a persistent member that is not a stable `val`; ORM005 the schema cannot be derived; ORM006 a statement
+  * cannot be rendered; ORM101 a statement the database refuses; ORM102 the schema differs.
+  */
+object OrmValidator:
+
+  /** The concrete classes the registry describes that extend `Root`. */
+  def roots(mapping: Mapping): Vector[ClassDescriptor[?]] =
+    Reflection.registry.classes.iterator
+      .filter(d => d.kind == ClassKind.Class && !d.modifiers.isAbstract && mapping.isRoot(d))
+      .toVector.sortBy(_.fullName)
+
+  def validate(roots: Seq[ClassDescriptor[?]] = Vector.empty): Vector[Diagnostic] =
+    val mapping = new Mapping(new PropertyResolver)
+    val chosen  = if roots.isEmpty then this.roots(mapping) else roots.toVector
+    val out     = mutable.ArrayBuffer.empty[Diagnostic]
+    val good    = Vector.newBuilder[ClassDescriptor[?]]
+    for d <- chosen do
+      try
+        val m = mapping.of(d)
+        checkTree(mapping, m, out)
+        try new Statements(m).loadRoots
+        catch case NonFatal(e) => out += Diagnostic("ORM006", d.name, e.getMessage)
+        good += d
+      catch
+        case e: MappingException => out += Diagnostic("ORM001", d.name, e.getMessage)
+        case NonFatal(e)         => out += Diagnostic("ORM001", d.name, s"${e.getClass.getSimpleName}: ${e.getMessage}")
+    val ok = good.result()
+    if ok.nonEmpty then
+      try Schema.derive(mapping, ok)
+      catch case NonFatal(e) => out += Diagnostic("ORM005", ok.map(_.name).mkString(", "), e.getMessage)
+    out.toVector
+
+  private def checkTree(mapping: Mapping, root: EntityMapping, out: collection.mutable.Growable[Diagnostic]): Unit =
+    for m <- root +: root.tree.map(_.element) do
+      // a `var` holding a property is not a logical property, so the mapping would leave it out without a word
+      for p <- m.descriptor.properties if p.kind == PropertyKind.Var && p.runtimeClass.getName.startsWith("com.anjunar.scalaee.property.") do
+        out += Diagnostic("ORM004", s"${m.descriptor.name}.${p.name}", "a persistent member is a val (Property 13.6); this var is not mapped")
+      for c <- m.columns do
+        if !stable(c.property) then
+          out += Diagnostic("ORM004", s"${m.descriptor.name}.${c.name}", "a persistent member is a val (Property 13.6)")
+      for c <- m.collections do
+        if c.batchSize.exists(_ < 1) then
+          out += Diagnostic("ORM003", c.path, s"@BatchSize(${c.batchSize.get}): at least 1 (Q-O14)")
+        if !stable(c.property) then out += Diagnostic("ORM004", c.path, "a persistent member is a val (Property 13.6)")
+    if root.batchSize.exists(_ < 1) then
+      out += Diagnostic("ORM003", root.descriptor.name, s"@BatchSize(${root.batchSize.get}): at least 1 (Q-O14)")
+
+  private def stable(p: LogicalProperty[Any]): Boolean = p.isStable
+
+  /** `ormVerify`: `validate`, then every statement of every root prepared against the database at `url` (pgJDBC), then
+    * the schema compared.
+    */
+  def verify(url: String, roots: Seq[ClassDescriptor[?]] = Vector.empty): Vector[Diagnostic] =
+    val first = validate(roots)
+    if first.nonEmpty then first
+    else
+      val source = new JdbcSource(url)
+      try
+        val db     = new Database(source)
+        val chosen = if roots.isEmpty then this.roots(db.mapping) else roots.toVector
+        val out    = mutable.ArrayBuffer.empty[Diagnostic]
+        val con    = DriverManager.getConnection(url)
+        var n      = 0
+        try
+          val st = con.createStatement()
+          for d <- chosen do
+            val m = db.mappingOf(d)
+            val s = db.statements(m)
+            val texts = Vector("load" -> s.loadRoots, "insert" -> s.insert, "save" -> s.update, "delete" -> s.delete,
+              "lock" -> s.lock) ++ s.tree.filterNot(_.eager).map(x => s"load step ${x.path}" -> s.loadCollection(x))
+            for (what, sql) <- texts do
+              n += 1
+              // a plain statement: pgJDBC leaves the text alone, PostgreSQL types the $n parameters from their casts
+              try
+                st.execute(s"prepare orm_verify_$n as $sql")
+                st.execute(s"deallocate orm_verify_$n")
+              catch case e: SQLException => out += Diagnostic("ORM101", s"${d.name} $what", s"${e.getSQLState} ${e.getMessage}")
+          st.close()
+        finally con.close()
+        if out.isEmpty then
+          for ch <- SchemaManager.differences(db, chosen*) do out += Diagnostic("ORM102", ch.subject, ch.toString.trim)
+        out.toVector
+      finally source.close()
+
+/** The forked entry point of the sbt tasks: `validate`, or `verify <jdbc url>`. Prints the diagnostics; exits with 1
+  * if there are any.
+  */
+object Main:
+  def main(args: Array[String]): Unit =
+    val found = args.toList match
+      case "validate" :: Nil      => OrmValidator.validate()
+      case "verify" :: url :: Nil => OrmValidator.verify(url)
+      case _ =>
+        System.err.println("usage: validate | verify <jdbc url>")
+        sys.exit(2)
+    val mapping = new Mapping(new PropertyResolver)
+    found.foreach(d => println(d))
+    if found.isEmpty then println(s"[orm] ${OrmValidator.roots(mapping).size} root class(es), no findings")
+    else sys.exit(1)

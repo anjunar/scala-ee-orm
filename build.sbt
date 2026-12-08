@@ -107,12 +107,21 @@ lazy val schema = projectMatrix
   .settings(name := "scala-ee-orm-schema")
   .jvmPlatform(scalaVersions = Seq(scalaV))
 
+// The build-time checks (10.4): `ormValidate` without a database, `ormVerify` with one. The sbt plugin runs its `Main` in a
+// forked JVM over the application's class path.
+lazy val validator = projectMatrix
+  .in(file("validator"))
+  .withId("validator")
+  .dependsOn(jdbc, schema)
+  .settings(name := "scala-ee-orm-validator")
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+
 // AP0 (15): the Order slice against PostgreSQL 19, the laboratory cluster on 127.0.0.1:54329 (docs/ap0/report.md).
 // SCALA_EE_ORM_URL overrides the JDBC URL. Not published.
 lazy val pocTests = projectMatrix
   .in(file("poc-tests"))
   .withId("pocTests")
-  .dependsOn(jdbc, schema)
+  .dependsOn(jdbc, schema, validator)
   .enablePlugins(ScalaEeReflectionPlugin)
   .settings(
     name                := "scala-ee-orm-poc-tests",
@@ -141,5 +150,5 @@ lazy val g3Bench = projectMatrix
 
 lazy val root = project
   .in(file("."))
-  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ schema.projectRefs ++ pocTests.projectRefs*)
+  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ pocTests.projectRefs*)
   .settings(name := "scala-ee-orm-root", publish / skip := true)

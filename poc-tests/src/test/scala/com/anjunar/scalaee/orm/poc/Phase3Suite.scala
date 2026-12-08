@@ -60,3 +60,25 @@ class Phase3Suite extends LabSuite:
     assertEquals(db.session(Session.current.get[MemoV3](id).stamp.get), 7)
     // the old class no longer fits: its member's id is the column body now, its table memo_v3
     assertEquals(SchemaManager.differences(db, Reflection.of[MemoV1]).map(_.kind).take(2), Vector("rename table", "rename column"))
+
+  test("ormValidate: stable codes for what cannot be mapped; the Order slice passes"):
+    import com.anjunar.scalaee.orm.validator.OrmValidator
+    assertEquals(OrmValidator.validate(roots), Vector.empty)
+    val found = OrmValidator.validate(Seq(Reflection.of[BadBatch], Reflection.of[BadVar], Reflection.of[BadType]))
+    assertEquals(found.map(d => d.code -> d.subject).toSet, Set(
+      "ORM003" -> "BadBatch.parts", "ORM004" -> "BadVar.name", "ORM001" -> "BadType"), found.mkString("\n"))
+    // two versions of one table in one schema
+    assertEquals(OrmValidator.validate(Seq(Reflection.of[MemoV1], Reflection.of[MemoV2])).map(_.code), Vector("ORM005"))
+    // every root of the registry: the Memo versions share a table, the Bad classes fail; nothing else
+    val all = OrmValidator.validate()
+    assert(all.forall(d => d.subject.startsWith("Bad") || d.code == "ORM005"), all.mkString("\n"))
+
+  test("ormVerify: every statement of every root prepared against the database; the schema compared"):
+    import com.anjunar.scalaee.orm.validator.OrmValidator
+    assertEquals(OrmValidator.verify(url, roots), Vector.empty)
+    sql("alter table order_line rename column quantity to qty")
+    try
+      val found = OrmValidator.verify(url, roots)
+      assert(found.nonEmpty && found.forall(_.code == "ORM101"), found.mkString("\n"))
+      assert(found.exists(_.subject == "Order load step Order.lines"), found.mkString("\n"))
+    finally sql("alter table order_line rename column qty to quantity")

@@ -106,7 +106,7 @@ object Schema:
   def derive(mapping: Mapping, roots: Seq[ClassDescriptor[?]]): SchemaDef =
     val ms = roots.map(mapping.of).toVector
     for m <- ms if !m.isRoot do throw new MappingException(s"${m.descriptor.name} is not a Root; the schema is derived from roots")
-    val tables = ms.flatMap(m => m +: m.tree.map(_.element)).distinctBy(_.table)
+    val tables = ms.flatMap(m => m +: m.tree.map(_.element)).distinctBy(_.descriptor.id.value)
     val dup    = tables.groupBy(_.table).collect { case (t, xs) if xs.size > 1 => t }
     if dup.nonEmpty then throw new MappingException(s"two classes map to the table ${dup.head}")
     val schema = SchemaDef(tables.map(table(mapping, _)))
