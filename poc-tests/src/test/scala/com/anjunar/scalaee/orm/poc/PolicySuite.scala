@@ -51,33 +51,7 @@ final class OrmKitAdapter(db: Database) extends ConditionAdapter:
     def load(questions: Set[SharingKey[UUID]]): Map[SharingKey[UUID], Sharing[UUID]] =
       db.session(PolicySharings.loader.load(questions))
 
-/** A policy over the ORM's own classes, with `Ref` as its reference wrapper (5.8). */
-object RowAccess extends PolicyDsl[KitCaller, UUID]:
-  def principal(caller: KitCaller): Option[UUID] = caller.member
-  val administrator = caller("administrator")(_.administrator)
-
-object RowPolicy:
-  import RowAccess.*
-  val nickName = Managed("nickName", public = true)
-
-  val members = rules[KitMemberRow] { m =>
-    ownedBy(m.id)
-    readable(m.id); readable(m.version)
-    readable(m.nickName, managed(nickName)); writable(m.nickName, owner)
-    readable(m.birthDate, owner); readable(m.email, owner || administrator)
-    readable(m.profile)
-  }
-  val profiles = rules[KitProfileRow] { p => readable(p.id); readable(p.firstName, owner); readable(p.motto) }
-  val groups = rules[KitGroupRow] { g =>
-    ownedBy(g.leader.get.id)                       // the reference's own id: no load (5.8, A-PP9)
-    readable(g.id); readable(g.version)
-    readable(g.leader); readable(g.name, owner || administrator); readable(g.budget, owner)
-  }
-
-  def build(): Policy[KitCaller, UUID] =
-    Policy.build(PropertyResolver(), RowAccess, OrmReferences)(members, profiles, groups)
-
-/** Property Policy's PP4 on the ORM (docs/policy/report.md): the adapter passes the conformance kit against PostgreSQL
+/** Property Policy's PP4 on the ORM (docs/pp4/report.md): the adapter passes the conformance kit against PostgreSQL
   * 19 (A-PP7), the owner through a `Ref` is read without a load (A-PP9), and the store answers in one statement.
   */
 class PolicySuite extends LabSuite:

@@ -273,13 +273,15 @@ lazy val pocTests = projectMatrix
       "com.anjunar"   %% "scala-ee-cdi-testkit" % cdiV   % Test,
       "com.anjunar"   %% "scala-ee-servlet"         % servletV % Test,
       "com.anjunar"   %% "scala-ee-servlet-testkit" % servletV % Test,
-      "com.anjunar"   %% "scala-ee-property-policy-testkit" % propertyV % Test
+      "com.anjunar"   %% "scala-ee-property-policy-testkit" % propertyV
     ),
     Test / fork         := true,
     run / fork          := true,      // the benchmarks run in a JVM of their own, which can be pinned
     Test / parallelExecution := false,
     // the plugin as it is developed (project/plugins.sbt), over this build's validator, which pocTests depends on; the
     // deliberately broken classes of BadModel.scala are left out, Phase3Suite checks them
+    // Property Policy's A-PP3 (policy 11.4; docs/pp4/report.md): a request-scoped PolicySession behind its trait's client proxy
+    reflectionProxyShapes ++= Seq(Seq("com.anjunar.scalaee.property.policy.PolicySession")),
     ormManagedDependencies := false,
     ormRoots := Seq("Order", "Customer", "Product", "Manufacturer").map("com.anjunar.scalaee.orm.poc." + _),
     // ormVerify against the laboratory's test database, which the suites create

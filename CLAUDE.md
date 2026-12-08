@@ -25,7 +25,7 @@ local only, no local 1.0.0, G3 against Hibernate 7.4 from the Coursier cache). 6
 native image), `saveChanges`, save observers, and the modules `validation`, `cdi`, `json-mapper`, `servlet`. Phase 5 is done (`docs/phase5/report.md`, draft 0.14): tenants (`@TenantScoped`, `db.sessionIn(SessionScope(…))`),
 `@Localized` text (jsonb by locale), single-table inheritance (`@Discriminator`), and the pilot `pilot/gallery` (a copy of
 the application's gallery, `sbt --server "pilotGallery/testFull"`, database `orm_pilot`; the application stays untouched).
-The phases of 1.0 are done. Property Policy PP4 is done here (`docs/pp4/report.md`, draft 0.15): the module `policy` (`scala-ee-orm-policy`), its kit in `PolicySuite` (68 tests in `pocTests`).
+The phases of 1.0 are done. Property Policy PP4 is done here (`docs/pp4/report.md`, draft 0.15): the module `policy` (`scala-ee-orm-policy`), its kit in `PolicySuite`, A-PP3 in `PolicyCdiSuite` (69 tests in `pocTests`).
 
 The laboratory: a throwaway cluster from PostgreSQL 19's binaries in `target/pg19lab` on 127.0.0.1:54329 (trust; the
 service `postgresql-x64-19` on 5432 and PostgreSQL 18 stay untouched). Start it with

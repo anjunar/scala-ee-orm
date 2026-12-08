@@ -1,0 +1,133 @@
+# E-O31, second run: after A-PP3's test (PolicyCdiSuite) and with the policy that describes its two traits, 2026-12-08
+# sbt --server -batch "Test/compile; pocTests/testFull; pilotGallery/testFull; conformanceCheck" (69 + 3 tests)
+
+[info] welcome to sbt 2.1.2 (Oracle Corporation Java 25.0.4.1)
+[info] loading project definition from C:\Users\Patrick\IdeaProjects\scala-ee-orm\project
+[info] resolving key references (53500 settings) ...
+[info] set current project to scala-ee-orm-root (in build file:/C:/Users/Patrick/IdeaProjects/scala-ee-orm/)
+[info] [policyJS] compiling 3 Scala sources to C:\Users\Patrick\IdeaProjects\scala-ee-orm\target\out\sjs1\scala-3.9.0\scala-ee-orm-policy\classes ...
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy_test]: classes=0 written=0 unchanged=0 deleted=0 warnings=0 infos=0 encoded-bytes=31 generator-ms=51 type-infos=0 type-bytes=0 in 158 ms (class loader, new, layout ${OUT}/jvm/scala-3.9.0/scala-ee-orm-policy/src_managed/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-policy/resource_managed/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-policy/reflect-diagnostics/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-policy/reflect-archive/com_anjunar_scala_ee_orm_policy_test.zip)
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy_test]: first read of 0 written files (0 bytes) in 4 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy_test]: declared the output archive (220 bytes) in 1 ms; body 170 ms
+[info] [policyJS] done compiling
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy]: classes=1 written=0 unchanged=5 deleted=0 warnings=0 infos=1 encoded-bytes=1105 generator-ms=1093 type-infos=12 type-bytes=1656 in 1094 ms (class loader, cached, layout ${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/src_managed/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/resource_managed/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/reflect-diagnostics/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/reflect-archive/com_anjunar_scala_ee_orm_policy.zip)
+[info] [reflection] info R122 com/anjunar/scalaee/orm/policy/OrmReferences.tasty: 3 classes are outside the selection and not described (reflectionScope Annotated, reflectionInclude, reflectionExclude, @unreflected): com.anjunar.scalaee.orm.policy.OrmReferences, com.anjunar.scalaee.orm.policy.PolicyConditions, com.anjunar.scalaee.orm.policy.PolicySharings
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy]: first read of 0 written files (0 bytes) in 1 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy]: declared the output archive (3799 bytes) in 0 ms; body 1097 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy_test]: classes=0 written=0 unchanged=0 deleted=0 warnings=0 infos=0 encoded-bytes=31 generator-ms=0 type-infos=0 type-bytes=0 in 1 ms (class loader, cached, layout ${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/src_managed/reflect-test;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/resource_managed/reflect-test;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/reflect-diagnostics/reflect-test;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/reflect-archive/com_anjunar_scala_ee_orm_policy_test.zip)
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy_test]: first read of 0 written files (0 bytes) in 0 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy_test]: declared the output archive (220 bytes) in 0 ms; body 2 ms
+[success] elapsed time: 7 s, cache 91%, 135 disk cache hits, 13 onsite tasks
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by scala.runtime.LazyVals$ (file:/C:/Users/Patrick/.sbt/boot/scala-3.9.0/lib/scala-library.jar)
+WARNING: Please consider reporting this to the maintainers of class scala.runtime.LazyVals$
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+com.anjunar.scalaee.orm.poc.ValidationSuite:
+  + a violation in the root or in an owned element is thrown before any SQL; a valid aggregate is saved 0.092s
+  + validating loads nothing: a collection that is not loaded is skipped, a Ref is not followed 0.02s
+com.anjunar.scalaee.orm.poc.Phase4ServletSuite:
+  + a session per request, closed after it; transactional: committed, or rolled back when the servlet throws 0.095s
+  + an asynchronous request keeps its session until it completes 0.016s
+com.anjunar.scalaee.orm.poc.Phase5Suite:
+  + tenants: the session's tenant is written and constrains loads, collections, queries and deletes 0.036s
+  + tenants: no tenant, no statement; another tenant's root is stale; a reference across tenants is refused 0.011s
+  + localized text: written in the session's locale, read with fallback, queried and bulk-updated per locale 0.011s
+  + inheritance: variants of a root share a table, load as their class, and save together 0.014s
+  + inheritance: an owned hierarchy, references to a base and to a variant, and localized labels 0.017s
+  + inheritance: the schema has the discriminator, its check, and the variants' columns nullable 0.028s
+com.anjunar.scalaee.orm.poc.Phase2Suite:
+  + where and orderBy: one statement, roots in the identity map, collections unloaded 0.026s
+  + navigation: a reference's get is a left join, reused for the same route 0.012s
+  + Option, the owned to-one entity, isIn, like and the boolean operators 0.016s
+  + exists over owned collections, two levels deep and through a reference 0.016s
+  + a collection outside exists, and ill-typed or misused paths, are refused 0.004s
+  + projections: tuples, grouping, aggregates, a single column 0.016s
+  + explicit joins: along a reference, on any condition, a self-join; projections over both 0.015s
+  + sql fragments: arguments bound, never spliced, as condition, expression and statement 0.017s
+  + G4: building and compiling queries constructs no entity and sends nothing; wrong joins and rows do not compile 0.003s
+  + keyset paging: a total order, no row twice, none left out 0.037s
+  + bulk update bumps the version: an instance loaded before is stale; bulk delete cascades 0.017s
+com.anjunar.scalaee.orm.poc.Phase4Suite:
+  + saveChanges: the root and its elements, inserted, changed, moved and deleted, with old and new values 0.029s
+  + observers: after the statement, after the commit, never after a rollback; a delete too 0.018s
+[policy kit] passed: 30 worlds, 3780 conditions (3540 exact, 240 strict), 14877 decisions compared
+com.anjunar.scalaee.orm.poc.PolicySuite:
+  + A-PP7: the ORM's adapter passes the policy's conformance kit against PostgreSQL 19 1.09s
+  + the store: one statement per prepare, share, unshare, a principal removed 0.011s
+  + A-PP9 and 5.8: the owner through a Ref is read without a load; a search finds by what the caller may read 0.012s
+com.anjunar.scalaee.orm.poc.Phase4CdiSuite:
+  + the request's session: one per request, opened on use, closed with the request 0.094s
+  + @Transactional: commit after the method, rollback when it throws; Saved events after the commit only 0.033s
+com.anjunar.scalaee.orm.poc.PolicyCdiSuite:
+  + A-PP3: a request-scoped PolicySession through its client proxy, generic methods and default arguments included 0.017s
+com.anjunar.scalaee.orm.poc.Ap0Suite:
+  + the mapping: columns from the types, the snapshot slot is not a property 0.001s
+  + insert a new aggregate: one statement, version 0, the database's values read back 0.014s
+  + load on access: the root alone, the collection on first access, nothing on the second 0.006s
+  + @BatchSize(16): one statement loads the lines of up to 16 orders of the session 0.018s
+  + Ref.get loads on access with the target class's @BatchSize(8) 0.007s
+  + save: the diff in one statement; a second save writes nothing 0.012s
+  + an unloaded collection is not part of the diff; a write to it loads it first 0.007s
+  + stale version: the second writer gets StaleAggregate and writes nothing 0.008s
+  + StaleAggregate between load steps: the root changed before the collection loaded 0.007s
+  + the assertion (5.4): children changed without the root make the save fail as AggregateDamaged, undone 0.007s
+  + NotLoaded after close; LoadInBatch inside Property.batch 0.004s
+  + XR-O2: a listener that reads during the refresh delivery gets LoadInBatch; the next access loads 0.014s
+  + delete: the guard; a referenced root is StillReferenced 0.022s
+  + transaction: a locking load, rollback puts snapshot and version back 0.015s
+  + saveAll: three new orders in one statement, three changed ones in another 0.015s
+  + saveAll is all or nothing: one stale root, StaleAggregate names it, nothing written 0.047s
+  + values: a set as text[], a map as jsonb, a list as text[]; masked updates touch only what changed 0.026s
+  + refresh: the database's state overwrites the instance; collections unloaded again 0.026s
+  + retrying: a stale attempt runs the block again from the database's state 0.016s
+com.anjunar.scalaee.orm.poc.Phase1Suite:
+  + insert: three levels, a set and a to-one entity in one statement 0.017s
+  + load: the to-one entity with its owner; deeper collections on access, chunked by @BatchSize 0.012s
+  + save: changes at every level, a removed line with its discounts, in one statement 0.02s
+  + the to-one entity: None deletes it with its parcels, a new one is inserted 0.021s
+  + unloaded deeper collections are not part of the diff; a write to one loads it first 0.009s
+  + the assertion below the first level: a discount gone behind the version's back is AggregateDamaged 0.008s
+  + StaleAggregate on a deeper load step: the root changed after the owner was loaded 0.006s
+  + an owned entity does not move between owners (3.1 rule 2) 0.011s
+  + readOnly: loads on access as usual, save refuses the aggregate 0.005s
+  + validation runs before any SQL (8.3) 0.005s
+  + Uuid7: version 7, RFC variant, ascending within a millisecond 0.008s
+  + @Embedded: prefixed columns of the owner, merged into, masked like the owner's own 0.005s
+com.anjunar.scalaee.orm.poc.Phase3Suite:
+  + the derived schema, created, reads back from the catalogue without a difference 0.026s
+  + constraints: deferrable positions, an enum check, cascading ownership, foreign keys, their names 0.01s
+  + drift: safe changes applied in one transaction, unsafe ones left to plan 0.036s
+  + renames by stable id: a member, then the class's table; the data stays 0.049s
+  + ormValidate: stable codes for what cannot be mapped; the Order slice passes 0.016s
+  + ormVerify: every statement of every root prepared against the database; the schema compared 0.109s
+com.anjunar.scalaee.orm.poc.Phase4JsonSuite:
+  + write: what the view selects, references as ids 0.036s
+  + merge: held children by id, a new child where permitted, a foreign child refused; resolver rounds counted 0.031s
+  + references are read-only by default; the resolver finds roots in one statement per class and round 0.007s
+[info] passed: total 12, failed 0, errors 0, passed 12, cached 0
+[info] passed: total 12, failed 0, errors 0, passed 12, cached 0
+[success] elapsed time: 20 s, cache 53%, 44 disk cache hits, 38 onsite tasks, 12 errors
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by scala.runtime.LazyVals$ (file:/C:/Users/Patrick/.sbt/boot/scala-3.9.0/lib/scala-library.jar)
+WARNING: Please consider reporting this to the maintainers of class scala.runtime.LazyVals$
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+com.anjunar.scalaee.orm.pilot.gallery.GalleryPilotSuite:
+  + the application's queries, per tenant 0.116s
+  + a picture with its fields of three kinds, in two locales 0.023s
+  + the schema keeps the application's names and stable ids 0.022s
+[info] passed: total 1, failed 0, errors 0, passed 1, cached 0
+[info] passed: total 1, failed 0, errors 0, passed 1, cached 0
+[success] elapsed time: 8 s, cache 74%, 26 disk cache hits, 9 onsite tasks, 4 errors
+[info] reflectionModuleList[conformanceWasm/compile]: modules=3 written=0 problems=0 ids=com_anjunar_scala_ee_orm_api,com_anjunar_scala_ee_orm_conformance,com_anjunar_scala_ee_orm_conformance_wasm
+[info] Fast optimizing C:\Users\Patrick\IdeaProjects\scala-ee-orm\target\out\sjs1\scala-3.9.0\scala-ee-orm-conformance-wasm\scala-ee-orm-conformance-wasm-fastopt
+[info] [conformance] jvm: exit 0, 19 lines
+[info] [conformance] wasm: exit 0, 20 lines
+[info] [conformance] native-image-build: exit 0, 73 lines
+[info] [conformance] native-image build in 49630 ms
+[info] [conformance] native-image: exit 0, 19 lines
+[info] [conformance] jvm: 19 lines equal to golden.txt
+[info] [conformance] wasm: 19 lines equal to golden.txt
+[info] [conformance] wasm: wasm: two interleaved turns, results equal true, the second started before the first ended true
+[info] [conformance] native-image: 19 lines equal to golden.txt
+[info] [conformance] result: PASS
+[success] elapsed time: 58 s, cache 83%, 61 disk cache hits, 12 onsite tasks, 4 errors

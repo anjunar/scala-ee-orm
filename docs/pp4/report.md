@@ -6,7 +6,7 @@ Property Policy's phase PP4 asks the ORM for what its request XR-PP2 lists (poli
 loader, the operator that turns a policy's condition into a predicate and a masked expression of a query, owner paths
 through `Ref` without a load or a join, a `ReferenceSupport` for `Ref` (policy 5.8), the removal of a deleted principal,
 and the policy's conformance kit passed against PostgreSQL. This report records what was built in the module
-`scala-ee-orm-policy` and what the kit and the suite show. Evidence: E-O31 (`evidence/E-O31-pp4-tests.txt`).
+`scala-ee-orm-policy` and what the kit and the suite show. Evidence: E-O31 (`evidence/E-O31-pp4-tests.txt`, and `evidence/E-O31-pp4-tests-2.txt` after A-PP3's test).
 
 The property core was not changed. The policy module of Property was used as published locally
 (`scala-ee-property-policy` and its testkit, 1.0.0-SNAPSHOT).
@@ -49,7 +49,8 @@ Owner paths are resolved over the ORM's mapping of the query's root by member na
 | A-PP9 (policy): reading the owner on entering an object triggers no load | **Met** for `Ref`: a group whose owner path is `leader.get.id` is decided with no statement and its leader stays unloaded; the owner condition compiles to the foreign key with no join |
 | The store answers a `prepare` in one statement | **Met**, by `statementCount` |
 | A search by what the caller may read | An anonymous caller's condition for `nickName` (managed, public) finds exactly the members with no sharing or a sharing for everyone, as one query |
-| The rest | `pocTests` 68 tests (65 before), `pilotGallery` 3, the conformance program on HotSpot, WebAssembly and in a native image equal to its golden file |
+| A-PP3 (policy): a request-scoped `PolicySession` behind CDI's client proxy | **Failed, then met.** With the policy as first published, Reflection registered no proxy for `PolicySession` (no descriptor) and CDI refused the deployment; the policy now describes its two traits (its PP5). `PolicyCdiSuite` reaches a session through the proxy, default arguments and a generic method included (policy E-PP10) |
+| The rest | `pocTests` 69 tests (65 before; `PolicyCdiSuite` added after the commit of PP4), `pilotGallery` 3, the conformance program on HotSpot, WebAssembly and in a native image equal to its golden file |
 
 ## 3. Findings
 
