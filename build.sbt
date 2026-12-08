@@ -198,9 +198,9 @@ lazy val validation = projectMatrix
   .jvmPlatform(scalaVersions = Seq(scalaV), settings = apiBaselineSettings)
   .jsPlatform(scalaVersions = Seq(scalaV))
 
-// The CDI integration (8.3, 10.4): the request's session, @Transactional, save events, on Scala EE CDI 1.0.0-SNAPSHOT
+// The CDI integration (8.3, 10.4): the request's session, @Transactional, save events; master (1.1) on Scala EE CDI 1.1.0-SNAPSHOT for its TransactionServices SPI (WP10)
 // from the local Ivy repository until the family is published together.
-lazy val cdiV = "1.0.0-SNAPSHOT"
+lazy val cdiV = "1.1.0-SNAPSHOT"
 
 lazy val cdi = projectMatrix
   .in(file("cdi"))

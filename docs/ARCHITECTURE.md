@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.32 · 8 December 2026**
+**Draft 0.33 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1625,6 +1625,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.30 | 2026-12-08 | WP1 as built: windows, `distinctOn`, D4 on both databases, late rows for joins; `pairRow`, `tableBehindCte` (14.7); header |
 | 0.31 | 2026-12-08 | WP10 core as built: transaction options, `transactionWith`, `RequiresNew`, hooks, time-out (14.7); header |
 | 0.32 | 2026-12-08 | WP6 first part: `@Owner`, ORM007, the containment hook, loading, the save's check, `track` (14.3, 14.7); master on Property 1.1; header |
+| 0.33 | 2026-12-08 | WP10 CDI step: `OrmTransactionServices`, `@RequiresNew`, `@ReadOnly`, `@TransactionTimeout`, `@IsolationLevel`, `CurrentSession.swap` (14.7); header |
 | 0.23 | 2026-12-08 | SQLite on Node.js, G2's SQLite row (14.4, E-O39); header |
 | 0.22 | 2026-12-08 | SQLite on the JVM built (14.4, E-O37); the ORM DDL manager decided for 1.1 (14.6, E-O38), 14.2 point 17, 14.5 point 6; header |
 | 0.21 | 2026-12-08 | Q-O17, the browser (14.5, E-O36), 14.2 point 16; a lost `@Localized` in 14.4; header |

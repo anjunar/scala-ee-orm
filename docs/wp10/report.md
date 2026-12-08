@@ -46,8 +46,21 @@ body-bound `transaction` now uses too, so a unit can hold a transaction across c
 REST provider's business, not a `Database` parameter: only `scala-ee-orm-rs` sees a suspension, and it can tighten
 the deadline then by joining with a `timeout`. `Database`'s constructor stays as in 1.0.
 
-**Still open in WP10:** `CurrentSession` with `SessionScopes` and the request's unit (6.1), the interceptor bindings
-(6.2) and `TransactionServices` (6.3): the CDI step, after CDI's 1.1.0-SNAPSHOT. `scala-ee-orm-rs` after JAX-RS's stages.
+## CDI (design 6.2, 6.3; on CDI 1.1.0-SNAPSHOT, 0c35f14)
+
+| Item | API |
+|---|---|
+| Options | `@RequiresNew`, `@ReadOnly`, `@TransactionTimeout(seconds)`, `@IsolationLevel(Isolation.…)` beside the unchanged `@Transactional`, on the method or its class; interceptor bindings, so the one interceptor reads them from the call's bindings |
+| `@RequiresNew` | the call runs in a new session and transaction; `CurrentSession.get` answers it during the call (`CurrentSession.swap`, a concrete trait member the client proxy forwards), then the request's again |
+| Transactional observers | `OrmTransactionServices`, the one `TransactionServices` bean (`@Singleton`, added by `OrmExtension`): `BeforeCompletion` from `beforeCommit` without a veto, `AfterSuccess` from `afterCommit`, `AfterFailure` from `afterRollback`, `AfterCompletion` from `afterCompletion`, which alone hears an unknown outcome; active while the request's session (or a `@RequiresNew` call's) is in a transaction, without opening one to ask |
+
+An application that declares a `TransactionServices` bean of its own beside the ORM's meets CDI's C209.
+
+`Wp10CdiSuite` (4 cases): the phases' order on commit and rollback and at once without a transaction; a failing
+`BeforeCompletion` and `AfterSuccess` observer break no commit; an unknown outcome reaches `AfterCompletion` only; a
+`@RequiresNew` call's own session, kept when the caller rolls back, and `@ReadOnly` refusing a save.
+
+**Still open in WP10:** `CurrentSession` taking `SessionScopes` and the request's unit of work (6.1), and `scala-ee-orm-rs` after JAX-RS's stages.
 
 ## Decided on the way
 
@@ -63,7 +76,8 @@ that trap.
 |---|---|
 | `Wp10PostgresSuite`, `Wp10SqliteSuite` (one abstract suite, six cases on both databases) | 12 passed |
 | `Wp10ServletSuite` (the unit filter; a unit by itself) | 2 passed |
-| `pocTests/testFull` | 118 passed |
+| `Wp10CdiSuite` (observers and options) | 4 passed |
+| `pocTests/testFull` (with WP6) | 131 passed |
 | `pilotUser/testFull`, `pilotGallery/testFull` | 6 and 3 passed |
 | `apiCheck` (MiMa and TASTy-MiMa against `1.0.x`) | PASS |
 | `conformanceCheck` (JVM, native image, Node.js, SQLite rows) | PASS |
