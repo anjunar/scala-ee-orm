@@ -1,6 +1,6 @@
 package com.anjunar.scalaee.orm.sqlite
 
-import com.anjunar.scalaee.orm.core.{AggregateStatements, ConstraintKind, EntityMapping, QueryCompiler, Schema, SchemaDef, Statements}
+import com.anjunar.scalaee.orm.core.{AggregateStatements, ConstraintKind, EntityMapping, QueryCompiler, Schema, SchemaDef, Statements, TableDef}
 import com.anjunar.scalaee.orm.core.Mapping.quote
 import com.anjunar.scalaee.orm.spi.{Dialect, FailureKind, SqlFailure}
 
@@ -52,16 +52,21 @@ object Sqlite:
     * diff keeps positions distinct) and the comments of the stable ids (SQLite has none).
     */
   def create(schema: SchemaDef): Vector[String] =
-    val tables = schema.tables.map { t =>
-      val cols = t.columns.map { c =>
-        val default = c.default.map(d => if d == "now()" then now else d)
-        s"${quote(c.name)} ${columnType(c.sqlType)}${if c.nullable then "" else " not null"}${default.fold("")(d => s" default $d")}"
-      }
-      val cons = t.constraints.filterNot(c => c.kind == ConstraintKind.Unique && c.deferrable && c.columns.contains("position"))
-        .map(c => if c.kind == ConstraintKind.Unique then c.copy(deferrable = false).clause else c.clause)
-      s"create table ${quote(t.name)} (${(cols ++ cons).mkString(", ")}) strict"
-    }
+    val tables = schema.tables.map(t => createTable(t, t.name))
     tables ++ (for t <- schema.tables; i <- t.indexes yield Schema.createIndex(t.name, i))
+
+  /** The `create table` of `t` under the name `name` (a rebuild's new table, 14.6), without its indexes. */
+  def createTable(t: TableDef, name: String): String =
+    val cols = t.columns.map { c =>
+      val default = c.default.map(d => if d == "now()" then now else d)
+      s"${quote(c.name)} ${columnType(c.sqlType)}${if c.nullable then "" else " not null"}${default.fold("")(d => s" default $d")}"
+    }
+    val cons = t.constraints.filterNot(c => c.kind == ConstraintKind.Unique && c.deferrable && c.columns.contains("position"))
+      .map(c => if c.kind == ConstraintKind.Unique then c.copy(deferrable = false).clause else c.clause)
+    s"create table ${quote(name)} (${(cols ++ cons).mkString(", ")}) strict"
+
+  /** The ORM DDL manager's backend for SQLite (14.6). */
+  val ddl: com.anjunar.scalaee.orm.ddl.DdlBackend = SqliteDdl
 
 private[orm] object SqliteDialect extends Dialect:
   def name: String = "sqlite"

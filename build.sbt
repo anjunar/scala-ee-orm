@@ -104,12 +104,22 @@ lazy val jdbc = projectMatrix
   )
   .jvmPlatform(scalaVersions = Seq(scalaV))
 
+// The ORM DDL manager (14.6; 1.1): the schema migrated from the last applied model, kept in a history table; after the
+// application's hibernate-ddl-manager. JVM and Scala.js (it runs over the ConnectionSource); PostgreSQL's backend here.
+lazy val ddl = projectMatrix
+  .in(file("ddl"))
+  .withId("ddl")
+  .dependsOn(core)
+  .settings(name := "scala-ee-orm-ddl")
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jsPlatform(scalaVersions = Seq(scalaV))
+
 // SQLite beside PostgreSQL (Q-O16, 14.4; 1.1): the dialect, its statements and its query leaves. JVM and Scala.js; no
 // driver.
 lazy val sqlite = projectMatrix
   .in(file("sqlite"))
   .withId("sqlite")
-  .dependsOn(core)
+  .dependsOn(ddl)
   .settings(name := "scala-ee-orm-sqlite")
   .jvmPlatform(scalaVersions = Seq(scalaV))
   .jsPlatform(scalaVersions = Seq(scalaV))
@@ -390,7 +400,7 @@ lazy val sbtScalaEeOrm = project
 
 lazy val root = project
   .in(file("."))
-  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ sqlite.projectRefs ++ sqliteJdbc.projectRefs ++ sqliteNode.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ jsonMapper.projectRefs ++ servlet.projectRefs ++ policy.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
+  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ ddl.projectRefs ++ sqlite.projectRefs ++ sqliteJdbc.projectRefs ++ sqliteNode.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ jsonMapper.projectRefs ++ servlet.projectRefs ++ policy.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
   .settings(name := "scala-ee-orm-root", publish / skip := true, conformanceCheck := Def.uncached(conformanceCheckImpl.value))
 
 // G2 (15, docs/phase4/report.md): the conformance program on HotSpot, in a native image and on Node.js linked to

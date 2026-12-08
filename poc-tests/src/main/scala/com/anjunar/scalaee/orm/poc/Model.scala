@@ -96,3 +96,36 @@ final class MemoV3 extends Root:
   @SchemaId("memo.text") val body = Property("")
   val stamp = Property(0)
   @Index val extra = Property(Option.empty[String])
+
+// The ORM DDL manager (14.6): one table in four versions of its class. Version 2 renames a member (its stable id kept),
+// widens one, makes one required, drops one and adds an indexed one; version 3 adds a required member; version 4
+// changes a type the manager refuses.
+
+@Table("ddl_note") @SchemaId("note")
+final class NoteV1 extends Root:
+  @SchemaId("note.text") val text = Property("")
+  val stamp = Property(0)
+  val extra = Property(Option.empty[String])
+  val gone  = Property(Option.empty[String])
+
+@Table("ddl_note") @SchemaId("note")
+final class NoteV2 extends Root:
+  @SchemaId("note.text") val body = Property("")
+  val stamp = Property(0L)
+  val extra = Property("")
+  @Index val tag = Property(Option.empty[String])
+
+@Table("ddl_note") @SchemaId("note")
+final class NoteV3 extends Root:
+  @SchemaId("note.text") val body = Property("")
+  val stamp = Property(0L)
+  val extra = Property("")
+  @Index val tag = Property(Option.empty[String])
+  val level = Property(0)
+
+@Table("ddl_note") @SchemaId("note")
+final class NoteV4 extends Root:
+  @SchemaId("note.text") val body = Property("")
+  val stamp = Property("")
+  val extra = Property("")
+  @Index val tag = Property(Option.empty[String])
