@@ -634,6 +634,67 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   private def obj(fields: Iterable[(String, Json)]): Json = new Json.Obj(fields.toVector)
 
+  // ---- the exact-locale editor (WP2) ------------------------------------------------------------------------------------
+
+  private val editors = new java.util.IdentityHashMap[Entity, Translations]()
+
+  /** The locale this session reads and writes localized members in: its scope's, else the database's first (8.2). */
+  def activeLocale: String = scope.locale.orElse(db.locales.headOption).getOrElse(throw new IllegalStateException(
+    "a localized member needs the session's locale or the database's locales (8.2)"))
+
+  /** The exact-locale editor of `entity`'s localized members (WP2): every language, not only the session's; written by
+    * the next save of its aggregate, in the same statement. One per entity in this session.
+    */
+  def translations(entity: Entity): Translations =
+    checkOpen("translations")
+    editors.get(entity) match
+      case null =>
+        val t = new Translations(this, entity, mappingOf(entity), snapshotOf(entity) != null)
+        editors.put(entity, t)
+        t
+      case t => t
+
+  /** Every stored language of `entity`'s localized `columns`, by member name (one statement). */
+  private[orm] def storedTranslations(m: EntityMapping, entity: Entity, columns: Vector[ColumnMapping]): Map[String, Map[String, Json]] =
+    if columns.isEmpty then Map.empty
+    else
+      val text = s"select ${columns.map(c => s"${c.quoted} as ${Mapping.quote(c.name)}").mkString(", ")} from ${m.quotedTable} " +
+        s"where ${m.id.quoted} = ${db.dialect.placeholder(1)}"
+      runQuery(Compiled(db.dialect.rowsAsJson(text), Vector(entity.id.get.toString)), "translations").headOption match
+        case None => Map.empty
+        case Some(row) =>
+          val fields = Json.parse(row.nn).asInstanceOf[Json.Obj].fields.toMap
+          columns.map { c =>
+            val map = fields.getOrElse(c.name, Json.Null) match
+              case o: Json.Obj => o.fields.toMap
+              case Json.Str(s) => Json.parse(s) match // SQLite keeps JSON as text
+                case o: Json.Obj => o.fields.toMap
+                case _           => Map.empty[String, Json]
+              case _ => Map.empty[String, Json]
+            c.name -> map
+          }.toMap
+
+
+  /** Whether `entity`'s column `c` differs from what it was loaded or last saved with (a new entity: always). */
+  private[orm] def memberChanged(c: ColumnMapping, entity: Entity): Boolean =
+    snapshotOf(entity) match
+      case null => true
+      case snap => !snap.nn.columns.same(c, entity)
+
+  /** What the save writes for `col` of `x`: a localized column with the editor's edits as every language's values. */
+  private def written(col: ColumnMapping, x: Any): Json =
+    if col.localized && !editors.isEmpty then
+      editors.get(x.asInstanceOf[AnyRef]) match
+        case null => col.read(x)
+        case t    => if t.dirty(col) then t.written(col) else col.read(x)
+    else col.read(x)
+
+  /** Whether the editor changed `col` of `x` since the last save. */
+  private def edited(col: ColumnMapping, x: Any): Boolean =
+    col.localized && !editors.isEmpty && (editors.get(x.asInstanceOf[AnyRef]) match
+      case null => false
+      case t    => t.dirty(col))
+
   /** The diff of one write statement over all its roots: per collection of the aggregate's tree the deleted, updated
     * and inserted rows, and the snapshots every touched entity gets if the statement succeeds.
     */
@@ -712,7 +773,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
                      diff: Diff): Unit =
     val ys = snapshotOf(ye).nn
     if ys.readOnly then throw new IllegalStateException(s"${c.path}: $yid was loaded read-only (4.2); save refuses it")
-    diff.moves += new Move(k, c, ea, ye, yid, owner, i, ea.written.filter(col => !ys.columns.same(col, ye)), root)
+    diff.moves += new Move(k, c, ea, ye, yid, owner, i, ea.written.filter(col => !ys.columns.same(col, ye) || edited(col, ye)), root)
     val sub = diffBelow(ea, ye, ys, root, diff)
     diff.after += ((ye, ys, new EntitySnapshot(columnsOf(ea, ye), sub)))
 
@@ -722,7 +783,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     obj(Seq(e.id.column -> e.id.read(x), "__owner" -> Json.Str(owner.toString)) ++ from.map(f => "__from" -> Json.Str(f)).toSeq ++
       (if c.ordered then Seq("position" -> Json.Num(position)) else Nil) ++
       mask.map(m => "m" -> obj(m.map(_ -> Json.True))).toSeq ++
-      discriminated(e) ++ e.written.map(col => col.column -> col.read(x)))
+      discriminated(e) ++ e.written.map(col => col.column -> written(col, x)))
 
   private def loadedState(c: CollectionMapping, root: Root, xs: Vector[Any]): CollectionState =
     val st = new CollectionState(c, this, root)
@@ -789,7 +850,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
               val sub = insertBelow(ea, ye, root, diff)
               diff.after += ((ye, snapshotOf(ye), new EntitySnapshot(columnsOf(ea, ye), sub)))
             case Some(old) =>
-              val changedCols = ea.written.filter(col => !old.columns.same(col, y))
+              val changedCols = ea.written.filter(col => !old.columns.same(col, y) || edited(col, y))
               val cols = changedCols.map(_.column)
               val moved = c.ordered && old.position != i
               val mask = if moved then cols :+ "position" else cols
@@ -818,7 +879,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       throw new IllegalStateException(s"${m.descriptor.name} ${root.id.get} has a version but no snapshot; 1.0 does not save it (Q-O3)")
     diff.record(ChangeKind.Inserted, m, root.id.get, m.descriptor.name, root, Some(root), inserted(m, root))
     val states = insertBelow(m, root, root, diff)
-    new Planned(root, null, obj(Seq(m.id.column -> m.id.read(root)) ++ discriminated(m) ++ m.written.map(c => c.column -> c.read(root))), states)
+    new Planned(root, null, obj(Seq(m.id.column -> m.id.read(root)) ++ discriminated(m) ++ m.written.map(c => c.column -> written(c, root))), states)
 
   /** `None` when nothing changed (4.3 step 3). */
   private def planUpdate(base: EntityMapping, root: Root, snap: EntitySnapshot, diff: Diff): Option[Planned] =
@@ -826,7 +887,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     if snap.readOnly then
       throw new IllegalStateException(s"${m.descriptor.name} ${root.id.get} was loaded read-only (4.2); save refuses it")
     val (rows, after) = (diff.rows, diff.after.size)
-    val changed  = m.written.filter(c => !snap.columns.same(c, root))
+    val changed  = m.written.filter(c => !snap.columns.same(c, root) || edited(c, root))
     val expected = root.version.get
     val first    = diff.changes.size
     val states   = diffBelow(m, root, snap, root, diff)
@@ -838,7 +899,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         diff.changes.insert(first, EntityChange(ChangeKind.Updated, m.descriptor.name, root.id.get, m.descriptor.name, root,
           Some(root), changed.map(c => PropertyChange(c.name, snap.columns.json(c), c.read(root)))))
       val rootJson = obj(Seq(m.id.column -> m.id.read(root), "expected" -> Json.Num(expected),
-        "m" -> obj(changed.map(_.column -> Json.True))) ++ m.written.map(c => c.column -> c.read(root)))
+        "m" -> obj(changed.map(_.column -> Json.True))) ++ m.written.map(c => c.column -> written(c, root)))
       Some(new Planned(root, snap, rootJson, states))
 
   /** Saves `root` (4.3): an insert for a new aggregate, else the diff against its snapshot at every level in one
@@ -1013,10 +1074,15 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     * rollback (4.3 step 5).
     */
   private def commitSnapshots(changes: Vector[(Entity, EntitySnapshot | Null, EntitySnapshot)], versions: Vector[(Root, Long)]): Unit =
+    // the editors first: what they wrote depends on the snapshots before this save
+    if !editors.isEmpty then for (e, _, _) <- changes do editors.get(e) match
+      case null => ()
+      case t    => t.saved()
     for (e, before, after) <- changes do
       if !(before eq after) then e.ormSnapshot = after
     if pinned != null then
       provisional += { () =>
+        if !editors.isEmpty then for (e, _, _) <- changes do editors.remove(e) // rolled back: read the stored languages again
         for (e, before, _) <- changes.reverseIterator do
           e.ormSnapshot = before
         for (r, v) <- versions do r.version.set(v)

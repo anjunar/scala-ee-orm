@@ -82,7 +82,7 @@ class Phase5Suite extends LabSuite:
     assertEquals(sql("select title::text from article where id = $1::uuid", id.toString).head.nn.replace(" ", ""), """{"de":"Hallo","en":"Hello"}""")
     assertEquals(sql("select summary::text from article where id = $1::uuid", id.toString).head.nn.replace(" ", ""), """{"de":"kurz"}""")
     ldb.sessionIn(locale("de"))(assertEquals(Session.current.get[Article](id).title.get, "Hallo"))
-    ldb.sessionIn(locale("fr"))(assertEquals(Session.current.get[Article](id).title.get, "Hallo", "fr falls back to de"))
+    ldb.sessionIn(locale("fr"))(assertEquals(Session.current.get[Article](id).title.get, "Hello", "fr falls back to en (D-I3; 1.0 read de, the first locale)"))
     ldb.sessionIn(locale("en")):
       val s = Session.current
       assertEquals(s.get[Article](id).summary.get, Some("kurz"), "a removed key falls back too")

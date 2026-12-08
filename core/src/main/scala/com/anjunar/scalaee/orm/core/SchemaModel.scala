@@ -178,7 +178,7 @@ object Schema:
     }
     val checks = e.data.flatMap { c =>
       base(c.codec) match
-        case en: Codec.EnumText =>
+        case en: Codec.EnumText if !c.localized => // a localized enum's jsonb holds its names by locale (D-I4)
           Some(ConstraintDef(name(t, c.column, "check"), ConstraintKind.Check, Vector(c.column), values = en.caseNames,
             source = s"$cls.${c.name}"))
         case _ => None

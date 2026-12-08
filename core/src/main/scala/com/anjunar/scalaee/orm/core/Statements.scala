@@ -20,17 +20,20 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
 
   /** A column's value in a row: a localized one in the session's locale, falling back through the database's (8.2). */
   private def value(alias: String, c: ColumnMapping): String =
-    if c.localized then Statements.localizedRead(s"$alias.${c.quoted}", locales) else s"$alias.${c.quoted}"
+    if c.localized then Statements.localizedRead(s"$alias.${c.quoted}", Statements.languages(c, locales)) else s"$alias.${c.quoted}"
 
-  /** A column's new value from a recordset `x`, for an insert. */
+  /** A column's new value from a recordset `x`, for an insert. A localized column's field is `jsonb`: a string is the
+    * session's locale's value, an object every locale's (the editor, WP2). */
   private def inserted(c: ColumnMapping): String =
-    if c.localized then s"case when x.${c.quoted} is null then null else jsonb_build_object($Locale, x.${c.quoted}) end"
+    if c.localized then
+      s"case when x.${c.quoted} is null then null when jsonb_typeof(x.${c.quoted}) = 'object' then x.${c.quoted} else jsonb_build_object($Locale, x.${c.quoted}) end"
     else s"x.${c.quoted}"
 
-  /** A column's new value from a recordset `x` over the row `o`, for an update: a localized one changes its locale only. */
+  /** A column's new value from a recordset `x` over the row `o`, for an update: a localized one changes its locale only,
+    * or is replaced by every locale's values where the editor wrote it (WP2; the version guard protects the rest). */
   private def updated(o: String, c: ColumnMapping): String =
     if c.localized then
-      s"case when x.${c.quoted} is null then coalesce($o.${c.quoted}, '{}'::jsonb) - $Locale else coalesce($o.${c.quoted}, '{}'::jsonb) || jsonb_build_object($Locale, x.${c.quoted}) end"
+      s"case when jsonb_typeof(x.${c.quoted}) = 'object' then x.${c.quoted} when x.${c.quoted} is null then coalesce($o.${c.quoted}, '{}'::jsonb) - $Locale else coalesce($o.${c.quoted}, '{}'::jsonb) || jsonb_build_object($Locale, x.${c.quoted}) end"
     else s"x.${c.quoted}"
 
   /** The discriminator column of a hierarchy, as a recordset column (3.5). */
@@ -51,7 +54,7 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
     (cols ++ eager).mkString("json_build_array(", ", ", ")")
 
   private def recordset(extra: Seq[String], columns: Seq[ColumnMapping]): String =
-    (extra ++ columns.map(c => s"${c.quoted} ${c.codec.sqlType}")).mkString("(", ", ", ")")
+    (extra ++ columns.map(c => s"${c.quoted} ${if c.localized then "jsonb" else c.codec.sqlType}")).mkString("(", ", ", ")")
 
   /** The JSON row of a root at alias `r`, as `loadRoots` answers it (for queries, 7.3). */
   val rootRow: String = row("r", root)
@@ -223,9 +226,14 @@ object Statements:
   /** The tenant column of a tenant-scoped table (8.1). */
   final val TenantColumn = "tenant"
 
-  /** A localized column read in the session's locale, then in each of the database's locales in turn (8.2). */
-  def localizedRead(column: String, locales: Seq[String]): String =
-    (s"$column ->> $Locale" +: locales.map(l => s"$column ->> '${l.replace("'", "''")}'")).mkString("coalesce(", ", ", ")")
+  /** A localized column read in the session's exact locale, then in `languages` in turn, then in the first language
+    * the value has in key order (8.2, D-I3). */
+  def localizedRead(column: String, languages: Seq[String]): String =
+    ((s"$column ->> $Locale" +: languages.map(l => s"$column ->> '${l.replace("'", "''")}'")) :+
+      s"(select e.value from jsonb_each_text($column) e order by e.key limit 1)").mkString("coalesce(", ", ", ")")
+
+  /** The languages a localized column is read in after the session's exact locale (D-I3). */
+  def languages(c: ColumnMapping, locales: Seq[String]): Seq[String] = (c.localeChain ++ locales).distinct
 
   /** The text a session sends: the tokens replaced by parameters after the `params` given ones, cast to text; and
     * whether the tenant and the locale are used.

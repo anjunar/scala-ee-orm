@@ -41,10 +41,12 @@ object Sqlite:
   /** The instant now, as stored. */
   val now: String = "(strftime('%Y-%m-%dT%H:%M:%f', 'now') || '000000Z')"
 
-  /** A localized column read in the session's locale, then in each of the database's locales in turn (8.2). */
-  def localizedRead(column: String, locales: Seq[String]): String =
-    (s"($column ->> ('$$.\"' || ${Statements.Locale} || '\"'))" +:
-      locales.map(l => s"($column ->> '$$.${SqliteStatements.label(l)}')")).mkString("coalesce(", ", ", ")")
+  /** A localized column read in the session's exact locale, then in `languages` in turn, then in the first language
+    * the value has in key order (8.2, D-I3). */
+  def localizedRead(column: String, languages: Seq[String]): String =
+    ((s"($column ->> ('$$.\"' || ${Statements.Locale} || '\"'))" +:
+      languages.map(l => s"($column ->> '$$.${SqliteStatements.label(l)}')")) :+
+      s"(select j.value from json_each($column) j order by j.key limit 1)").mkString("coalesce(", ", ", ")")
 
   /** The statements that create `schema` in an empty database: each table with its keys, its foreign keys (SQLite adds
     * none later) and its checks, then the indexes. Left out, and so stated: the deferrable unique key of a list's

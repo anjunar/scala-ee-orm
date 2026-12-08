@@ -82,8 +82,19 @@ object OrmJson:
     * identity. A reference without a codec is written as `null` or `{"id": …}` and read through the resolver's rounds;
     * an application that registers [[ref]] for a reference type keeps 1.0's form for it (the id as a string), since a
     * codec for the applied type wins (D-W1).
+    *
+    * This is the server's mapper: it registers the version hook, so a version is never taken from a document. A client
+    * (a frontend sharing the model, a JAX-RS client) that reads objects from the server's answers must take their
+    * versions, and uses [[configureClient]].
     */
   def configure(builder: JsonMapper.Builder): JsonMapper.Builder = configure(builder, versions = true)
+
+  /** The mapper of a client of the ORM's server (1.1, A-O14; the audit thread's run of 2026-12-08): the identities, the
+    * reference adapter and the owner pointers of [[configure]], without the version hook, so that an object read from
+    * the server's answer carries the server's version and its next save is not refused as stale. The same as
+    * `configure(builder, versions = false)`.
+    */
+  def configureClient(builder: JsonMapper.Builder): JsonMapper.Builder = configure(builder, versions = false)
 
   /** [[configure]], with the mapper's version hook (since 1.1, WP21, the mapper's `Builder.version`) where `versions`:
     * `version` of every root is the mapper's version, so that even a direct `mapper.prepare` refuses a document read at

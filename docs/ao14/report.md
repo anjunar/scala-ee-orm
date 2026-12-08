@@ -80,3 +80,26 @@ and new (`priorStatus`) can use (2).
 ## Run
 
 `pocTests/testFull` with both pilots: no failure, 175 passed lines (171 before, plus `Ao14Suite`'s 4); `apiCheck` PASS (every 1.0 module MiMa 0 and TASTy-MiMa 0 against 1.0.x; the additions to `Session` and `OrmJson` are compatible); `conformanceCheck` PASS.
+
+## Follow-ups (JAX-RS, 2026-12-08)
+
+* JAX-RS answers the mapper's problem `stale` with 409 itself (its 1.1, after jax-rs f1df976), also for
+  `PreparedChange`; `StaleProblemsMapper` stays, documented as optional, for a JAX-RS that does not. The case without
+  it in `Ao14Suite` still asserts 400, the answer of the JAX-RS snapshot in `~/.ivy2/local` today (the change is not
+  committed there yet); it becomes a 409 case once that snapshot is published.
+* `EntityLoader.load` gets no request context (a path parameter goes through a `ParamConverter`, as in Jakarta). With
+  CDI, `OrmEntityLoader.cdi(currentSession)`; without CDI, `OrmEntityLoader.onThread(db)`: the session of the unit of
+  work this thread opened for `db`, `UnitOfWork.current(db)` (new in core). The thread holds a cell that the unit
+  empties when it ends, so an ended session is never kept alive, and a unit opened inside another hands the thread
+  back to the outer one. JAX-RS converts path parameters on the request's thread, so `OrmUnitOfWork` or `OrmFilter`'s
+  unit is found; no request-aware converter seam is needed. Tested without CDI in `Ao14Suite` (a PUT through
+  `OrmUnitOfWork` and `onThread`, 200 and 409; the thread holds nothing afterwards) and `UnitOfWork.current` itself
+  (nesting, another database, another thread).
+* The client's baseline: D (the whole document with its version) is decided and built in JAX-RS; A (a slot in the
+  object) is the later option for change-only documents (`ORM-1.1-PLAN.md`, A-O14).
+* A client's mapper (the audit thread's run of 2026-12-08, `run-client-with-version-hook.log`): `OrmJson.configure`
+  is the server's mapper and registers the version hook, so it never takes a version from a document; a client built
+  the same way kept version -1 on every object it read from the server's answers, and every save was 409.
+  `OrmJson.configureClient(builder)` (the identities, the reference adapter and the owner pointers, no version hook;
+  the same as `configure(builder, versions = false)`) is the client's entry, and `configure`'s documentation says so.
+  `Wp21Suite` shows the client taking the server's version and the server's mapper not taking it.

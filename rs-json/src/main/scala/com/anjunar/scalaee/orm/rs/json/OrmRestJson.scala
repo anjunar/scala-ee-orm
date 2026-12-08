@@ -3,7 +3,7 @@ package com.anjunar.scalaee.orm.rs.json
 import java.util.UUID
 
 import com.anjunar.scalaee.json.Json
-import com.anjunar.scalaee.orm.{Root, Session}
+import com.anjunar.scalaee.orm.{Database, Root, Session, UnitOfWork}
 import com.anjunar.scalaee.orm.cdi.CurrentSession
 import com.anjunar.scalaee.orm.json.OrmJson
 import com.anjunar.scalaee.orm.json.OrmJson.VersionCheck
@@ -43,6 +43,14 @@ final class OrmEntityLoader(session: () => Session) extends EntityLoader:
 object OrmEntityLoader:
   /** The request's unit of work's session through CDI's `CurrentSession` (design 6.1). */
   def cdi(current: CurrentSession): OrmEntityLoader = new OrmEntityLoader(() => current.get)
+
+  /** Without CDI: the session of the unit of work this thread opened for `db` (`UnitOfWork.current`), as `OrmUnitOfWork`
+    * or `OrmFilter` opened it for the request. JAX-RS converts a path parameter on the request's thread, before the
+    * method; a request without a unit is an `IllegalStateException` (500).
+    */
+  def onThread(db: Database): OrmEntityLoader = new OrmEntityLoader(() =>
+    UnitOfWork.current(db).getOrElse(throw new IllegalStateException(
+      "no unit of work on this thread: register OrmUnitOfWork (or OrmFilter) so the request has one")).session)
 
 /** WP21's version rule as JAX-RS's check before the mapper plans (A-O14 point 2): the document's version against the
   * loaded root's, a stale one `StaleAggregate` (409 through `StaleAggregateMapper`), a missing one under `Required`
@@ -85,6 +93,9 @@ private[json] object OrmRestJson:
   * it. Its priority (4900) puts it before the feature's own mapper for the same class. `validationFailed` and
   * `conflict` are the problem types; an application that set others with `JsonMapperFeature.problemTypes` registers an
   * instance with the same.
+  *
+  * Optional once JAX-RS answers the problem `stale` with 409 itself (its 1.1, after jax-rs f1df976); kept for an
+  * application on a JAX-RS that does not.
   */
 @reflect @Provider @Priority(4900) final class StaleProblemsMapper(validationFailed: String, conflict: String) extends ExceptionMapper[JsonMappingException]:
   def this() = this(ProblemTypes.ValidationFailed, ProblemTypes.Conflict)

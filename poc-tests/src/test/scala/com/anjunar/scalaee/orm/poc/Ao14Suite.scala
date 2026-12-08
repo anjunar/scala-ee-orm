@@ -109,3 +109,38 @@ class Ao14Suite extends LabSuite:
       assertEquals(s2, 400, b2)
       assertEquals(version("orders", id), v, "nothing saved")
     }
+
+  test("without CDI: OrmEntityLoader.onThread finds the unit OrmUnitOfWork opened for the request"):
+    val (ids, _) = fixture(1, 1)
+    val id       = ids.head
+    val v        = version("orders", id)
+    val app = RestApplication.builder
+      .resources(Reflection.of[ChangedOrders])
+      .providers(Reflection.of[StaleAggregateMapper], Reflection.of[VersionRequiredMapper], Reflection.of[StaleProblemsMapper])
+      .register(OrmUnitOfWork(db, _ => SessionScope()))
+      .register(new OrmSessionBinder)
+      .register(JsonMapperFeature(VersionedOrders.mapper).loader(OrmEntityLoader.onThread(db)).check(new OrmVersionCheck()))
+      .build()
+    val f = new InMemoryFloor(app)
+    val (status, body) = put(f, id, s"""{"version":$v,"note":"no cdi"}""")
+    assertEquals(status, 200, body)
+    assert(body.startsWith("same true;"), body)
+    assertEquals(version("orders", id), v + 1)
+    assertEquals(put(f, id, s"""{"version":$v,"note":"stale"}""")._1, 409)
+    assertEquals(UnitOfWork.current(db), None, "the request's unit ended, the thread holds nothing")
+
+  test("UnitOfWork.current: the open unit of this thread and database, the one before it after it ends"):
+    assertEquals(UnitOfWork.current(db), None)
+    val outer = new UnitOfWork(db, SessionScope(), WorkMode.Read)
+    assert(UnitOfWork.current(db).exists(_ eq outer))
+    val inner = new UnitOfWork(db, SessionScope(), WorkMode.Read)
+    assert(UnitOfWork.current(db).exists(_ eq inner))
+    val other = new Database(source)
+    assertEquals(UnitOfWork.current(other), None, "another database's")
+    var elsewhere: Option[UnitOfWork] = Some(outer)
+    val t = new Thread(() => elsewhere = UnitOfWork.current(db)); t.start(); t.join()
+    assertEquals(elsewhere, None, "another thread's")
+    inner.end()
+    assert(UnitOfWork.current(db).exists(_ eq outer))
+    outer.end()
+    assertEquals(UnitOfWork.current(db), None)

@@ -139,3 +139,15 @@ class Wp21Suite extends LabSuite:
     assertEquals(put("?required=true", """{"note":"none"}""")._1, 428)
     assertEquals(put("", s"""{"version":${stale + 1},"note":"rest"}"""), (200, s"version ${stale + 2}; note rest"))
     assertEquals(version("orders", id), stale + 2)
+
+  test("a client's mapper (OrmJson.configureClient) takes the server's version from its answer; the server's does not"):
+    val client = OrmJson.configureClient(JsonMapper.builder.access(AccessControl.permitAll))
+      .codec[java.time.Instant](new JsonCodec[java.time.Instant]:
+        def encode(value: java.time.Instant): Json                = Json.Str(value.toString)
+        def decode(json: Json): Either[String, java.time.Instant] = json match { case Json.Str(s) => Right(java.time.Instant.parse(s)); case _ => Left("an instant") }
+      ).build()
+    val (ids, _) = fixture(1, 1)
+    val v      = db.session(Session.current.get[Order](ids.head).version.get)
+    val answer = Json.parse(s"""{"id":"${ids.head}","version":$v,"note":"from the server"}""") // as the server answers it
+    assertEquals(client.read[Order](answer).version.get, v, "the client takes the version")
+    assertEquals(mapper.read[Order](answer).version.get, -1L, "the server's mapper never takes one from a document")

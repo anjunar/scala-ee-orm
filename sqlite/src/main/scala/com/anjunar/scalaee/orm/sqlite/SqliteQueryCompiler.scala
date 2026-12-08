@@ -29,7 +29,9 @@ private[orm] final class SqliteQueryCompiler(root: EntityMapping, locales: Seq[S
 
   override protected def asText(e: String): String = e
 
-  override protected def localized(column: String): String = Sqlite.localizedRead(column, locales)
+  override protected def localized(column: String, c: ColumnMapping): String = Sqlite.localizedRead(column, Statements.languages(c, locales))
+
+  override protected def inLocale(column: String, locale: String): String = s"($column ->> ('$$.\"' || $locale || '\"'))"
 
   override protected def columnSql(qualified: String, c: ColumnMapping): String =
     SqliteStatements.base(c.codec) match

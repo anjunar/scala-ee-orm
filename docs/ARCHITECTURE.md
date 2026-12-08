@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.41 · 8 December 2026**
+**Draft 0.42 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1487,6 +1487,8 @@ Validation's `PropertyPath` (Q-V21), WP9 the release.
 
 **[V]** A-O14 as built (draft 0.41, `docs/ao14/report.md`): module `rs-json` (`scala-ee-orm-rs-json`) behind JAX-RS's JSON module: `OrmEntityLoader` loads a root by id through the request's session (CDI's `CurrentSession`), `OrmVersionCheck` is WP21's rule as a `ChangeCheck` before the mapper plans (per application and per root), `StaleProblemsMapper` answers the mapper's problem `stale` with 409; `Session.loadedValue` and `Session.pendingChanges` read the state before a document without a statement. `OrmJson.configure` registers the mapper's version hook (`Builder.version`), so a direct `mapper.prepare` refuses a stale document too; `configure(builder, versions = false)` is 1.0's mapper. A rule that decides whether a change is allowed belongs in a `ChangeCheck`, which sees the loaded target before the document.
 
+**[V]** WP2 steps 1 to 4 as built (draft 0.42, `docs/wp2/report.md`): a localized member reads the session's exact locale, then `en`, then its `@Localized(fallback)` (or its class's), then the database's locales, then the first language it has in key order (D-I3; 8.2's chain on 1.0.x); any member stored as text may be localized (D-I4; ORM008 otherwise); `session.translations(entity)` is the exact-locale editor (`get`, `set`, `remove`, `texts`, `locales`, `copyInactive`), its edits written by the aggregate's next save in the same statement under its version. Exact-locale terms `in(locale)`, `exact`, `defined(locale)`, `missing(locale)` (`Expr.InLocale`). `UnitOfWork.current(db)` answers the unit this thread opened (A-O14 without CDI, `OrmEntityLoader.onThread`). `OrmJson.configureClient` is a client's mapper (no version hook), `configure` the server's.
+
 
 
 
@@ -1648,6 +1650,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.39 | 2026-12-08 | WP17: `JdbcSource` over a `DataSource` (`over`, `pool`), untyped binding; siblings JSON and Servlet at 1.1.0-SNAPSHOT; F-W7-1 fixed in the mapper (14.7); F-ORS-1 fixed in JAX-RS: `OrmUnitOfWork` joins the servlet filter's unit; F-AS24: `OrmExtension` makes nothing in CDI's validation mode; header |
 | 0.40 | 2026-12-08 | WP21: a client's stale version (`OrmJson.checkVersion`, `VersionRequired`, 409 and 428 in orm-rs), F-OV1 (14.7); header |
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
+| 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.23 | 2026-12-08 | SQLite on Node.js, G2's SQLite row (14.4, E-O39); header |
 | 0.22 | 2026-12-08 | SQLite on the JVM built (14.4, E-O37); the ORM DDL manager decided for 1.1 (14.6, E-O38), 14.2 point 17, 14.5 point 6; header |
 | 0.21 | 2026-12-08 | Q-O17, the browser (14.5, E-O36), 14.2 point 16; a lost `@Localized` in 14.4; header |

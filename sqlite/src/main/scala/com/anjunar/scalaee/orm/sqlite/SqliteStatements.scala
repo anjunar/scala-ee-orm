@@ -28,22 +28,27 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
 
   /** A column's value in a JSON row: a localized one in the session's locale (8.2), JSON text as JSON. */
   private def value(alias: String, c: ColumnMapping): String =
-    if c.localized then Sqlite.localizedRead(s"$alias.${c.quoted}", locales)
+    if c.localized then Sqlite.localizedRead(s"$alias.${c.quoted}", Statements.languages(c, locales))
     else if isJson(c.codec) then s"json($alias.${c.quoted})"
     else s"$alias.${c.quoted}"
 
   /** A column's new value from the JSON object `x.value`, for an insert. */
   private def inserted(c: ColumnMapping): String =
     val v = field("x.value", c.column, c.codec)
-    if c.localized then s"case when $v is null then null else json_object($Locale, $v) end" else v
+    if c.localized then
+      s"case when $v is null then null when ${edited(c)} then json($v) else json_object($Locale, $v) end"
+    else v
 
   /** A column's new value over the row `o`, for an update: a localized one changes its locale only. */
   private def updated(o: String, c: ColumnMapping): String =
     val v = field("x.value", c.column, c.codec)
     if c.localized then
       val p = s"'$$.\"' || $Locale || '\"'"
-      s"case when $v is null then json_remove(coalesce($o.${c.quoted}, '{}'), $p) else json_set(coalesce($o.${c.quoted}, '{}'), $p, $v) end"
+      s"case when ${edited(c)} then json($v) when $v is null then json_remove(coalesce($o.${c.quoted}, '{}'), $p) else json_set(coalesce($o.${c.quoted}, '{}'), $p, $v) end"
     else v
+
+  /** Whether a localized column's field holds every locale's values (the editor, WP2) rather than the session's. */
+  private def edited(c: ColumnMapping): String = s"json_type(x.value, '$$.${label(c.column)}') = 'object'"
 
   /** Whether the mask `x.value ->> 'm'` names a column. */
   private def masked(column: String): String = s"json_type(x.value, '$$.m.${label(column)}') is not null"

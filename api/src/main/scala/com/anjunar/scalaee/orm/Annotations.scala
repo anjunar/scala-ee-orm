@@ -40,10 +40,14 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   */
 @reflect final class TenantScoped() extends StaticAnnotation
 
-/** A text member whose column holds one value per locale (8.2): `jsonb`, `{"de": …, "en": …}`. A load reads the
-  * session's locale, falling back through the database's locales; a save writes the session's locale's key only.
+/** A text member whose column holds one value per locale (8.2): `jsonb`, `{"de": …, "en": …}`. A save writes the
+  * session's locale's key only. A load reads (D-I3, since 1.1) the session's exact locale, then `en`, then `fallback`
+  * where it names one, then the database's locales in their order, then the first language the value has in key
+  * order: a value present in one language is never read as null. On a class, `fallback` is the default of its localized
+  * members. `indexed`: an index per database locale on the resolved text (WP2).
   */
-@reflect final class Localized() extends StaticAnnotation
+@reflect final class Localized(val fallback: String = "", val indexed: Boolean = false) extends StaticAnnotation:
+  def this() = this("", false)
 
 /** Single-table inheritance (3.5). On an abstract class: the base of a hierarchy whose concrete subclasses share its
   * table, told apart by the column `column`. On a concrete subclass: its value in that column, `value` (by default the

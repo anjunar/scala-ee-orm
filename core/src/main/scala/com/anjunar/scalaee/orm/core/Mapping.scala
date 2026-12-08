@@ -230,6 +230,11 @@ object Codec:
   */
 final class ColumnMapping(val property: LogicalProperty[Any], val column: String, val codec: Codec, val generated: Boolean,
                           val via: Vector[LogicalProperty.Plain[Any]] = Vector.empty, val localized: Boolean = false):
+  /** A localized column's languages after the session's exact locale (D-I3): `en`, the member's or class's fallback,
+    * then the database's locales; set by the mapping. */
+  private[orm] var localeChain: Vector[String] = Vector("en")
+  /** Whether a localized column has an index per locale (WP2). */
+  private[orm] var localeIndexed: Boolean = false
   def name: String        = (via.map(_.name) :+ property.name).mkString(".")
   def quoted: String      = Mapping.quote(column)
   private def holderOf(entity: Any): Any = if via.isEmpty then entity else via.foldLeft(entity)((x, p) => p.get(x))
@@ -570,11 +575,16 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
               if generated && !isRoot then
                 throw new MappingException(s"${where(s)}: @Generated is read back for roots only in 1.0")
               val localized = annotationOf[Localized](s).isDefined
-              if localized then codec match
-                case Codec.Text                                   => ()
-                case o: Codec.Optional if o.inner eq Codec.Text => ()
-                case _ => throw new MappingException(s"${where(s)}: @Localized is for String or Option[String] members (8.2)")
-              columns += new ColumnMapping(s, columnName(s, base), codec, generated, via, localized)
+              // any type stored as text (D-I4): String, an enum, a codec of WP12 whose column is text; optional or not
+              if localized && codec.sqlType != "text" then
+                throw new MappingException(s"${where(s)}: @Localized is for a member stored as text (a String, an enum, a text codec), not ${codec.sqlType} (8.2, D-I4)")
+              val column = new ColumnMapping(s, columnName(s, base), codec, generated, via, localized)
+              if localized then
+                val ann      = annotationOf[Localized](s).get
+                val fallback = Option(ann.fallback).filter(_.nonEmpty).orElse(descriptor.annotation[Localized].map(_.fallback).filter(_.nonEmpty))
+                column.localeChain = ("en" +: fallback.toVector).distinct
+                column.localeIndexed = ann.indexed
+              columns += column
         case l: LogicalProperty.ListOf[Any] if l.isWritable =>
           ownedType(l.name, l.elementType) match
             case Some(sym) => noOwned(l); collections += owned(l, Holding.List, sym)

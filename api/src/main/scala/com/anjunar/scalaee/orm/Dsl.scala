@@ -42,6 +42,10 @@ object Expr:
   final case class Key[V](slot: Int) extends Expr[V]
   /** A `sql"…"` fragment of the given SQL result type (7.3); in it `r` is the root, `s1` a joined source. */
   final case class Raw[V](fragment: Fragment, sqlType: String) extends Expr[V]
+  /** A localized member (8.2) in exactly one locale, without the fallback chain (1.1, WP2): `locale`, or the session's
+    * own where `None`. Built by `p.in("fr")` and `p.exact`; NULL where the member has no value there.
+    */
+  final case class InLocale[V](path: Path[V], locale: Option[String]) extends Expr[V]
   /** Several expressions as one tuple-typed result (`tuple(a, b)`). */
   final case class Tuple[V](items: Vector[Expr[?]]) extends Expr[V]
   /** A window function (7.3, 1.1): `function(arguments) over (partition by … order by …)`, in a projection. Built by
@@ -97,6 +101,14 @@ extension [T](inline p: Property[T])
   inline def desc: Sort           = Sort(Expr.Path(PathCapture.path[T](p)), ascending = false)
   /** An assignment of a bulk update. */
   inline def :=(v: T): Assign     = Assign(Expr.Path(PathCapture.path[T](p)), v)
+  /** A localized member in exactly `locale`, no fallback (WP2): `where(a => a.title.in("en") === "Hello")`. */
+  infix inline def in(locale: String): Expr[T] = Expr.InLocale(Expr.Path(PathCapture.path[T](p)), Some(locale))
+  /** A localized member in exactly the session's locale, no fallback (WP2). */
+  inline def exact: Expr[T] = Expr.InLocale(Expr.Path(PathCapture.path[T](p)), None)
+  /** A localized member has a value in `locale` (WP2). */
+  inline def defined(locale: String): Pred = Pred.IsNull(Expr.InLocale(Expr.Path(PathCapture.path[T](p)), Some(locale)), negated = true)
+  /** A localized member has no value in `locale`: the missing translations (WP2). */
+  inline def missing(locale: String): Pred = Pred.IsNull(Expr.InLocale(Expr.Path(PathCapture.path[T](p)), Some(locale)), negated = false)
 
 extension (inline p: Property[String])
   infix inline def like(pattern: String): Pred  = Pred.Like(Expr.Path(PathCapture.path[String](p)), pattern, caseInsensitive = false)

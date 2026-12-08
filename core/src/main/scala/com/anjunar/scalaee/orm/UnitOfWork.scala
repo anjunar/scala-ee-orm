@@ -50,15 +50,18 @@ final class UnitOfWork(val db: Database, val scope: SessionScope, val mode: Work
   val session: Session = db.openSession(readOnly = !writes, scope = scope)
 
   private var phase = 0 // 0 the method runs, 1 before the body done, 2 ended
+  private[orm] var cell: UnitOfWork.Cell | Null = null // where this thread holds the unit (UnitOfWork.current)
 
   try
     mode match
       case WorkMode.Read                  => ()
       case WorkMode.ConsistentRead(level) => session.openTransaction(TransactionOptions(readOnly = true, isolation = Some(level)))
       case WorkMode.Write(options)        => session.openTransaction(options.copy(propagation = Propagation.Required))
+    UnitOfWork.opened(this)
     db.unitOpened(this)
   catch
     case t: Throwable =>
+      UnitOfWork.ending(this)
       try if session.inTransaction then session.endTransaction(commit = false, null)
       catch case u: Throwable => t.addSuppressed(u)
       finally session.close()
@@ -79,8 +82,41 @@ final class UnitOfWork(val db: Database, val scope: SessionScope, val mode: Work
   def end(): Unit =
     if phase != 2 then
       phase = 2
+      UnitOfWork.ending(this)
       try if session.inTransaction then session.endTransaction(commit = false, null)
       finally session.close()
 
   /** Whether [[end]] ran. */
   def ended: Boolean = phase == 2
+
+object UnitOfWork:
+  /** What a thread holds: the unit until it ends, then nothing (the ended unit's session is not kept alive), and the
+    * unit the thread had before.
+    */
+  private[orm] final class Cell(var unit: UnitOfWork | Null, val previous: Cell | Null)
+  private val onThread = new ThreadLocal[Cell | Null]
+
+  /** The unit of work of `db` that this thread opened and that has not ended (1.1, A-O14), whichever integration opened
+    * it (`OrmFilter`, `OrmUnitOfWork`, or the application). For code the request reaches without its context, such as
+    * JAX-RS's `EntityLoader` behind a path parameter; with CDI, `CurrentSession` answers the same unit. A unit that
+    * moved to another thread with an asynchronous request is not found on the new one.
+    */
+  def current(db: Database): Option[UnitOfWork] =
+    var c = onThread.get
+    var found: UnitOfWork | Null = null
+    while found == null && c != null do
+      val u = c.nn.unit
+      if u != null && (u.nn.db eq db) && !u.nn.ended then found = u
+      c = c.nn.previous
+    Option(found).map(_.nn)
+
+  private def opened(u: UnitOfWork): Unit =
+    val c = new Cell(u, onThread.get)
+    u.cell = c
+    onThread.set(c)
+
+  private def ending(u: UnitOfWork): Unit =
+    val c = u.cell
+    if c != null then
+      c.nn.unit = null
+      if onThread.get eq c then onThread.set(c.nn.previous)

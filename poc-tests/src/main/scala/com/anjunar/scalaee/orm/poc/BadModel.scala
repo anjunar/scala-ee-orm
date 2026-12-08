@@ -20,3 +20,7 @@ final class BadVar extends Root:
 /** ORM001: a member type without a column. */
 final class BadType extends Root:
   val when = Property(new java.util.Date())
+
+/** `@Localized` on a member not stored as text (WP2, D-I4): ORM008. */
+final class BadLocalized extends Root:
+  @Localized val count = Property(0)

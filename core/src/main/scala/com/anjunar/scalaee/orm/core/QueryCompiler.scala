@@ -50,7 +50,9 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
   /** An expression answered as text. */
   protected def asText(e: String): String = e + "::text"
   /** A localized column read in the session's locale (8.2). */
-  protected def localized(column: String): String = Statements.localizedRead(column, locales)
+  protected def localized(column: String, c: ColumnMapping): String = Statements.localizedRead(column, Statements.languages(c, locales))
+  /** A localized column in exactly the locale `locale` (an SQL text expression), no fallback (WP2). */
+  protected def inLocale(column: String, locale: String): String = column + " ->> " + locale
   /** A column of a row, as queries compare, order and select it. */
   protected def columnSql(qualified: String, c: ColumnMapping): String = qualified
   protected def like(s: String, pattern: String, ci: Boolean): String = s + (if ci then " ilike " else " like ") + pattern
@@ -94,7 +96,7 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
   /** What a path ends at: the column and the alias of its table. */
   private final case class Column(alias: String, column: ColumnMapping):
     def sql: String =
-      if column.localized then localized(s"$alias.${column.quoted}") else columnSql(s"$alias.${column.quoted}", column)
+      if column.localized then localized(s"$alias.${column.quoted}", column) else columnSql(s"$alias.${column.quoted}", column)
 
   private def checkScope(c: Captured[?], ctx: Ctx): Unit =
     if c.slot > ctx.extra.size then throw new MappingException(s"${c.path.render}: a path at parameter ${c.slot}; this query has ${ctx.extra.size + 1} sources (7.1)")
@@ -184,6 +186,11 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
     case Expr.Path(c) =>
       val col = column(c, ctx, scope)
       (col.sql, Some(col.column.codec))
+    case Expr.InLocale(Expr.Path(c), locale) =>
+      val col = column(c, ctx, scope)
+      if !col.column.localized then throw new MappingException(s"${c.path.render}: in a locale is for @Localized members (8.2, WP2)")
+      val l = locale.fold(Statements.Locale)(x => ctx.param(x, "text"))
+      (inLocale(s"${col.alias}.${col.column.quoted}", l), Some(col.column.codec))
     case Expr.Value(v) =>
       val codec = typeOf.getOrElse(throw new MappingException(s"a value ($v) compared with no column; its type is unknown"))
       (ctx.param(text(codec.encode(v)), codec.sqlType), Some(codec))
