@@ -47,7 +47,7 @@ Everything starts from `docs/ARCHITECTURE.md`; cite its sections and ids (Q-On, 
 ## Rules
 
 * Run sbt only from PowerShell (`sbt --server "a; b"`), never through Git Bash's `powershell.exe`.
-* Siblings come from `~/.ivy2/local` (Property 1.0.0-SNAPSHOT, Reflection 1.0.1-SNAPSHOT, the family's 1.0.1 since 2026-12-08). Never change their repositories.
+* Siblings come from `~/.ivy2/local` (master: Property 1.1.0-SNAPSHOT for WP6, Reflection 1.0.1 released; the family's 1.0.1 since 2026-12-08). Never change their repositories.
 * No `lazy val` in library code; no run-time reflection (Reflection's registry only).
 * Documents and code in English; the owner writes German, answer him in German.
 * Local commits only; never push, tag, add a remote or publish without the owner. Nothing goes to Maven Central before

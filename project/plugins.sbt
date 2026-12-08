@@ -1,9 +1,9 @@
 // Scala EE ORM (docs/ARCHITECTURE.md 10.2): projectMatrix rows for the JVM and Scala.js, with the Scala.js version the
-// siblings build with on sbt 2.1. Scala EE Reflection's plug-in, the family's 1.0.1 (its snapshot until Reflection's
-// release commit; the same version as reflectionV) from the local Ivy repository until the family is on Maven Central,
+// siblings build with on sbt 2.1. Scala EE Reflection's plug-in, the family's 1.0.1 release (the same
+// version as reflectionV) from the local Ivy repository until the family is on Maven Central,
 // will describe the mapped classes.
 addSbtPlugin("org.scala-js" % "sbt-scalajs" % "1.23.0")
-addSbtPlugin("com.anjunar" % "sbt-scala-ee-reflection" % "1.0.1-SNAPSHOT")
+addSbtPlugin("com.anjunar" % "sbt-scala-ee-reflection" % "1.0.1")
 // Signing for Maven Central, as in the siblings. The keys stay with the owner; nothing in this build signs or publishes
 // on its own.
 addSbtPlugin("com.github.sbt" % "sbt-pgp" % "2.4.0")

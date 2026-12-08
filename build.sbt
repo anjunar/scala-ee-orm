@@ -58,10 +58,10 @@ lazy val apiBaselineSettings = Seq(
   mimaPreviousArtifacts := ApiCheck.releaseFor(scalaVersion.value).map(v => organization.value %% moduleName.value % v).toSet
 )
 
-lazy val propertyV   = "1.0.0-SNAPSHOT"
-// The family's Reflection 1.0.1 since 2026-12-08 (the owner's decision: every member moves at once), its snapshot until
-// Reflection's release commit, which drops "-SNAPSHOT" here and in project/plugins.sbt.
-lazy val reflectionV = "1.0.1-SNAPSHOT"
+lazy val propertyV   = "1.1.0-SNAPSHOT"
+// The family's Reflection 1.0.1 since 2026-12-08 (the owner's decision: every member moves at once), its release since
+// master moved to Property 1.1 (which needs it).
+lazy val reflectionV = "1.0.1"
 lazy val jsonV       = "1.0.0-SNAPSHOT"
 lazy val munitV      = "1.2.0"
 lazy val pgJdbcV     = "42.7.13"
