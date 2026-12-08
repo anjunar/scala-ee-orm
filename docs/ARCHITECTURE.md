@@ -1379,7 +1379,8 @@ one connection set up as the other SQLite sources. G2 in a module worker on OPFS
 schema: PASS in Chromium 153 and Firefox 161, the second tab refused; WebKit (Playwright's Windows build, 26.6) has no
 synchronous access handles in OPFS and passes with a database in memory; Safari on macOS is not checked here (no Mac).
 On Node.js the same module runs in memory as a row of `conformanceCheck` (`node-wasm-sqlite`). Plain JavaScript, an
-ES module; WebAssembly output later (point 5).
+ES module; WebAssembly output later (point 5). Reflection 1.0.0's plugin cannot read a call of `js.Promise#then`
+(F-B1); it is fixed in Reflection 1.0.1 (510ca35), and this build switches with the family's move to 1.0.1.
 
 ### 14.6 The ORM DDL manager (1.1)
 

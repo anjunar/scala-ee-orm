@@ -66,10 +66,11 @@ for the DDL line.
 **Not checked here.** Safari on macOS and iOS supports the synchronous handles from version 17 on; it needs a Mac, and
 there is none here. Edge is Chromium.
 
-**Finding F-B1 (Reflection, not fixed here).** In a module with Reflection's sbt plugin, a call of `js.Promise#then`
+**Finding F-B1 (Reflection): fixed in Reflection 1.0.1 (510ca35); this build switches with the family's move to
+1.0.1.** In a module with Reflection's sbt plugin, a call of `js.Promise#then`
 breaks the plugin's TASTy reading: "undefined: opened.then" (R111). `then` is overloaded. The sample program uses
-`toFuture` instead. Applications that call `then` in such a module will meet it. The fix belongs to Reflection, which
-this repository does not change.
+`toFuture` instead; on Reflection 1.0.0 applications that call `then` in such a module meet it. Until the move the
+sample keeps `toFuture`; from 1.0.1 on `then` is fine.
 
 ## Running it
 
