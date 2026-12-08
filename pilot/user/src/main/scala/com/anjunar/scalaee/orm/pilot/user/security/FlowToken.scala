@@ -13,7 +13,7 @@ import com.anjunar.scalaee.property.Property
   * The application references the credential (`@ManyToOne credential`, a foreign key into `Core#Credential`). A
   * credential is owned by an address owned by an account, and a `Ref` points at roots only (3.2): the token holds the
   * account as a reference and the credential's id as a plain value, without a foreign key (F-UP3). The two indexes are
-  * the application's, composite on the class since 1.1 (WP13, A-O4, F-UP6), named as the database has them.
+  * the application's, composite on the class since 1.1 (WP13, A-O4, F-UP6), under the derived names.
   */
 @Table("Security#FlowToken") @SchemaId("7437d227")
 @Index("", "purpose", "secretHash") @Index("", "credential", "purpose")

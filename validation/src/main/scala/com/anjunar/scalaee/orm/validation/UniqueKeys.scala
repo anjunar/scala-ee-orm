@@ -17,8 +17,8 @@ final class UniqueKey(val constraint: String) extends StaticAnnotation
 
 /** The members a database's unique keys hold (1.1, WP8, Validation's Q-V21): each constraint by its name and the
   * member's canonical path, so that a unique key the database refuses becomes a `Violation` whose `propertyPath` equals
-  * the one Validation gives the same member, and `Violations.at(path)` finds both. WP13's `@Unique` will fill this from
-  * the schema; until then the application names its keys.
+  * the one Validation gives the same member, and `Violations.at(path)` finds both. Since WP13 a key is declared by
+  * `@Unique`, its name derived (`<table>_<columns>_key`) or given; the application still pairs each name with its path.
   *
   * {{{
   * val keys = UniqueKeys("customer_email_key" -> PropertyPath[Customer](_.email))

@@ -265,8 +265,8 @@ class UserPilotSuite extends munit.FunSuite:
       "the inherited columns' stable ids (F-UP7)")
     // a violated key names it, as the database has it
     db.sessionIn(scope("site-k")):
-      val r = Role(); r.name.set("Twice"); Saving.save(r)
-    assertEquals(intercept[UniqueViolation](db.sessionIn(scope("site-k")) { val r = Role(); r.name.set("Twice"); Saving.save(r) }).constraint,
+      val r = Role(); r.name.set("Twice"); Session.current.save(r)
+    assertEquals(intercept[UniqueViolation](db.sessionIn(scope("site-k")) { val r = Role(); r.name.set("Twice"); Session.current.save(r) }).constraint,
       "Core#Role_tenant_name_key")
     // an index the operator adds is drift unless the diff keeps it (WP13, F-UP6)
     sql("""create index ops_user_locked on "Core#User" (locked)""")

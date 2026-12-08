@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.49 · 8 December 2026**
+**Draft 0.50 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -946,6 +946,17 @@ produced what the mapping expects (Q-O9).
 (kept as `scala-ee-orm id=…` comments) and of constraints and indexes by identical definition. Composite tenant keys
 come with phase 5 (8.1).
 
+**[V]** (1.1, WP13, `docs/wp13/report.md`) Keys, indexes and sizes the application declares:
+* `@Unique` on a member or a class, led by the tenant on a tenant's table; `@UniqueAcrossTenants` for a key without it.
+* `@Index(name, members*)` on a class for a composite index.
+* `@Length` and `@Precision` for `character varying(n)` and `numeric(p,s)`.
+* `@SchemaIds(id, version)` for the stable ids of the columns the ORM's base classes declare.
+
+Default names are PostgreSQL's (`<table>_<columns>_key`, `_idx`), and a duplicate name is refused. A violated key's
+name reaches `UniqueViolation` on SQLite too, found in the mapping by the columns. On request, an index the database
+has beyond the mapping is no drift: `MigrationOptions.extraIndexes`, `SchemaDiff(…, keepExtraIndexes)`. The planner
+widens a sized text or decimal and refuses a narrowing.
+
 ---
 
 ## 10. Platforms, modules, build
@@ -1508,7 +1519,7 @@ Validation's `PropertyPath` (Q-V21), WP9 the release.
 **[V]** `scala-ee-orm-rs` as built (draft 0.35, `docs/orm-rs/report.md`): `OrmUnitOfWork`, a request filter and a `RequestCompletion` on JAX-RS 1.1's stages (A-RS2): the unit opens after matching in the method's mode (`@Transactional`, `@ReadOnly` of the CDI module, `@ConsistentRead`, else the HTTP method), a write commits in `beforeWrite` before the status goes out, a failing commit becomes the error response, `afterCompletion` ends the unit; `OrmSessionBinder` for a `Session` parameter. F-ORS-1 to JAX-RS: a request's properties are not the servlet request's attributes, so the REST and the servlet unit cannot see each other. Fixed there (draft 0.39): the provider joins the servlet filter's unit, only the opener commits and ends it, a stronger mode is refused (`OrmRest.refusal`).
 **[V]** CDI 6.1 as built (draft 0.36, `docs/wp10/report.md`): `CurrentSession.get` answers the session of the request's unit of work, whichever integration opened it, found through `Database.onUnitOfWork`, which the CDI extension registers; without a unit the request's own session in the scope of the application's `SessionScopes` bean; a second unit in one request is refused. WP10 is complete.
 **[V]** WP7 as built (draft 0.37, `docs/wp7/report.md`): on the JSON mapper's 1.1, `OrmJson.configure` registers `OrmJson.RefAdapter` (XR-O4) and marks `@Owner` as an owner pointer (XR-O6); `SessionResolver` resolves references in its rounds; a registered `OrmJson.ref` keeps 1.0's string form and now reads `{"id": …}` too (D-W1 as built: the form follows the codec). F-W7-1 to the mapper: without the codec a string id is not read (fixed there in 0.39).
-**[V]** WP8 as built (draft 0.38, `docs/wp8/report.md`): on Validation 1.1, a save's violations carry Validation's canonical `PropertyPath`; `UniqueKeys` turns a unique key the database refuses into a `Violation` with the same path, `propertyPath` and root as Validation's for that member, so `Violations.at` finds both. Keys are named by the application until WP13's `@Unique`.
+**[V]** WP8 as built (draft 0.38, `docs/wp8/report.md`): on Validation 1.1, a save's violations carry Validation's canonical `PropertyPath`; `UniqueKeys` turns a unique key the database refuses into a `Violation` with the same path, `propertyPath` and root as Validation's for that member, so `Violations.at` finds both. Keys are named by the application; since WP13 `@Unique` declares them and derives their names (`<table>_<columns>_key`), and the application pairs each name with its path.
 **[V]** WP17 as built (draft 0.39, `docs/wp17/report.md`, A-O10): `JdbcSource.over(dataSource)` (a plain data source, pooled by the source) and `JdbcSource.pool(dataSource)` (a pool such as Agroal or HikariCP: borrow per lease, give back on release, a broken connection aborted; the plan setting once per physical connection). Parameters are bound as `Types.OTHER` on every kind, so a data source needs no pgJDBC property of the ORM's. Agroal drops a connection the server ended only with `PostgreSQLExceptionSorter` (or validation on borrow). On master every sibling is at 1.1.0-SNAPSHOT (JSON and Servlet moved in 0.39); F-W7-1 is fixed in the mapper, so D-W1's "a switched server still accepts the string" holds.
 **[V]** WP21 as built (draft 0.40, `docs/wp21/report.md`, F-OV1): a client's document is checked against the loaded root's version before the mapper plans anything (`OrmJson.checkVersion`, `OrmJson.prepare`; `VersionCheck.IfPresent` by default, `Required`, `Off`), since the mapper only notes a read-only `version` and the save compares with the loaded, current version; a stale one is `StaleAggregate`, a missing required one `VersionRequired`; orm-rs maps them to 409 and 428 (`StaleAggregateMapper`, `VersionRequiredMapper`).
 
@@ -1691,6 +1702,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.50 | 2026-12-08 | WP13: `@Unique`, `@UniqueAcrossTenants`, composite `@Index`, `@Length`, `@Precision`, `@SchemaIds` (9); extra indexes as no drift on request; widening of sizes; SQLite names a violated key; G2 line for keys; header |
 | 0.49 | 2026-12-08 | WP14: lifecycle callbacks `BeforeSave`, `BeforeDelete`, `AfterLoad` (4.3); G2 line for callbacks; header |
 | 0.48 | 2026-12-08 | WP15 (locks, ahead of WP13's rest at the coordinator's reorder): locking queries `forUpdate`, `skipLocked`, `noWait`, `lockTimeout`; `LockWait` for `get` and `find`; `LockNotAvailable`; the root row only; SQLite's semantics; G2 line for locks; header |
 | 0.47 | 2026-12-08 | WP12b: `Deferred[T]` (3.4), columns no load selects, read on access; E-O44 (an update keeps sending every column); G2 lines for deferred values; header |

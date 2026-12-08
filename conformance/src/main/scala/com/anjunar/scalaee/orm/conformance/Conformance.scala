@@ -85,6 +85,13 @@ final class CBlob extends Root:
   val name = Property("")
   val data = Property(Deferred.of(Array.emptyByteArray))
 
+// 1.1, WP13: a unique key, sizes
+@Table("c_key")
+final class CKey extends Root:
+  @Unique val code            = Property("")
+  @Length(8) val short        = Property("")
+  @Precision(6, 2) val amount = Property(BigDecimal(0))
+
 // 1.1, WP14: lifecycle callbacks
 @Table("c_stamp")
 final class CStamp extends Root with BeforeSave with AfterLoad:
@@ -113,7 +120,7 @@ final class CSample extends Root:
 
 object Conformance:
 
-  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder], Reflection.of[CNotice], Reflection.of[CTag], Reflection.of[CArticle], Reflection.of[CSample], Reflection.of[CBlob], Reflection.of[CStamp])
+  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder], Reflection.of[CNotice], Reflection.of[CTag], Reflection.of[CArticle], Reflection.of[CSample], Reflection.of[CBlob], Reflection.of[CStamp], Reflection.of[CKey])
 
   /** Runs the slice against `source` in `dialect` (14.4), in a freshly created schema, and reports each observation
     * through `out`. Each dialect has its golden file: the statement counts differ (a SQLite save is several steps).
@@ -331,6 +338,15 @@ object Conformance:
         val set = s.saveChanges(b).flatMap(_.properties.map(_.property)).mkString(",")
         out(s"deferred: rename changes $renamed; set changes $set")
       db.session(out(s"deferred: read back ${Session.current.get[CBlob](id).data.get.get.mkString(",")}"))
+
+    // 1.1, WP13: a violated unique key is named, on every database; sized columns round-trip
+    step("keys"):
+      def key(code: String): Unit = db.session:
+        val k = CKey(); k.code.set(code); k.short.set("abcdefgh"); k.amount.set(BigDecimal("1234.56")); Session.current.save(k)
+      key("a")
+      val violated = try { key("a"); "none" } catch case e: UniqueViolation => e.constraint
+      val back     = db.session(Session.current.query[CKey].list.head)
+      out(s"keys: violated $violated; short ${back.short.get}; amount ${back.amount.get}")
 
     // 1.1, WP14: lifecycle callbacks before a save and after a load
     step("callbacks"):
