@@ -1,0 +1,98 @@
+E-O33: allocation profile of the ORM's G3 page after the G3-F3 changes, JFR jdk.ObjectAllocationSample (settings=profile), sampled weights summed (docs/perf-alloc/report.md)
+run: G3AllocProbe, 2000 pages warm-up and 2000 measured, 2026-12-08 10:03, unpinned (shares only); 1137.3 KiB per page in that run
+The profile before the changes (1871 KiB per page) was read the same way; its recording was not kept, its shares are in the report, section 2.
+Sampled weights attribute inlined frames loosely: Uuid7.next <= ThreadLocal.get, for example, is the first-use class loading of Property's context, not a per-page cost.
+
+total 4509.9 MiB
+
+== by first ORM frame
+ 17.48%  com.anjunar.scalaee.orm.core.EntityMapping.newInstance$$anonfun$1
+ 13.35%  com.anjunar.scalaee.orm.jdbc.JdbcSource$Leased.query
+  8.20%  com.anjunar.scalaee.orm.core.RowReader.string
+  7.36%  com.anjunar.scalaee.orm.Session.elementSnapshots
+  5.04%  com.anjunar.scalaee.orm.Uuid7$.next
+  4.97%  com.anjunar.scalaee.orm.Session.fill
+  4.49%  com.anjunar.scalaee.orm.Session.loadCollection
+  4.17%  com.anjunar.scalaee.orm.core.CollectionMapping.fill
+  3.62%  com.anjunar.scalaee.orm.core.RowReader.arr
+  3.47%  com.anjunar.scalaee.orm.Columns$.of
+  3.41%  com.anjunar.scalaee.orm.core.RowReader.number
+  2.68%  com.anjunar.scalaee.orm.core.Codec$.com$anjunar$scalaee$orm$core$Codec$$$long
+  2.50%  com.anjunar.scalaee.orm.Session.uuidArray
+  2.08%  com.anjunar.scalaee.orm.Session.loadCollection$$anonfun$4
+  1.95%  com.anjunar.scalaee.orm.core.RowReader.value
+  1.91%  com.anjunar.scalaee.orm.Session$$anon$1.bind
+  1.81%  com.anjunar.scalaee.orm.core.Codec$Uuid$.decode
+  1.31%  com.anjunar.scalaee.orm.Session.fill$$anonfun$1
+  1.19%  com.anjunar.scalaee.orm.CollectionStates.update
+  1.18%  com.anjunar.scalaee.orm.Session.loadCollection$$anonfun$3
+  1.07%  com.anjunar.scalaee.orm.core.EntityMapping.idOf
+  0.67%  com.anjunar.scalaee.orm.Entity.$init$
+  0.64%  com.anjunar.scalaee.orm.core.EntityMapping.written
+  0.62%  (no orm frame)
+  0.59%  com.anjunar.scalaee.orm.core.CollectionMapping.path
+  0.57%  com.anjunar.scalaee.orm.Database.session
+  0.55%  com.anjunar.scalaee.orm.core.Codec$Reference.decode
+  0.44%  com.anjunar.scalaee.orm.core.Codec$EnumText.decode
+
+== by site (first ORM frame <= first family frame <= top)
+  6.22%  com.anjunar.scalaee.orm.Session.elementSnapshots  <=  com.anjunar.scalaee.orm.Session.elementSnapshots  <=  com.anjunar.scalaee.orm.Session.elementSnapshots
+  5.85%  com.anjunar.scalaee.orm.core.EntityMapping.newInstance$$anonfun$1  <=  com.anjunar.scalaee.orm.core.EntityMapping.newInstance$$anonfun$1  <=  com.anjunar.scalaee.orm.poc.OrderLine.<init>
+  5.56%  com.anjunar.scalaee.orm.core.RowReader.string  <=  com.anjunar.scalaee.orm.core.RowReader.string  <=  java.lang.String.substring
+  5.04%  com.anjunar.scalaee.orm.Uuid7$.next  <=  com.anjunar.scalaee.orm.Uuid7$.next  <=  java.lang.ThreadLocal.get
+  5.00%  com.anjunar.scalaee.orm.core.EntityMapping.newInstance$$anonfun$1  <=  com.anjunar.scalaee.orm.core.EntityMapping.newInstance$$anonfun$1  <=  java.util.concurrent.atomic.AtomicLong.incrementAndGet
+  4.71%  com.anjunar.scalaee.orm.jdbc.JdbcSource$Leased.query  <=  com.anjunar.scalaee.orm.jdbc.JdbcSource$Leased.query  <=  org.postgresql.jdbc.PgResultSet.getRawValue
+  4.21%  com.anjunar.scalaee.orm.jdbc.JdbcSource$Leased.query  <=  com.anjunar.scalaee.orm.jdbc.JdbcSource$Leased.query  <=  org.postgresql.core.VisibleBufferedInputStream.readInt4
+  3.68%  com.anjunar.scalaee.orm.Session.fill  <=  com.anjunar.scalaee.orm.Session.fill  <=  scala.collection.immutable.List.length
+  3.47%  com.anjunar.scalaee.orm.Columns$.of  <=  com.anjunar.scalaee.orm.Columns$.of  <=  com.anjunar.scalaee.orm.Columns$.of
+  3.30%  com.anjunar.scalaee.orm.core.EntityMapping.newInstance$$anonfun$1  <=  com.anjunar.scalaee.orm.core.EntityMapping.newInstance$$anonfun$1  <=  com.anjunar.scalaee.orm.poc.Order.<init>
+  2.85%  com.anjunar.scalaee.orm.core.CollectionMapping.fill  <=  com.anjunar.scalaee.property.internal.SetNode.fill  <=  com.anjunar.scalaee.property.internal.SetNode.fill
+  2.68%  com.anjunar.scalaee.orm.core.Codec$.com$anjunar$scalaee$orm$core$Codec$$$long  <=  com.anjunar.scalaee.orm.core.Codec$.com$anjunar$scalaee$orm$core$Codec$$$long  <=  java.lang.Long.parseLong
+  2.64%  com.anjunar.scalaee.orm.core.RowReader.string  <=  com.anjunar.scalaee.orm.core.RowReader.string  <=  com.anjunar.scalaee.orm.core.RowReader.string
+  2.54%  com.anjunar.scalaee.orm.core.RowReader.number  <=  com.anjunar.scalaee.orm.core.RowReader.number  <=  java.lang.String.substring
+  1.95%  com.anjunar.scalaee.orm.core.RowReader.value  <=  com.anjunar.scalaee.orm.core.RowReader.value  <=  com.anjunar.scalaee.orm.core.RowReader.value
+  1.81%  com.anjunar.scalaee.orm.core.Codec$Uuid$.decode  <=  com.anjunar.scalaee.orm.core.Codec$Uuid$.decode  <=  java.util.UUID.parse4Nibbles
+  1.77%  com.anjunar.scalaee.orm.core.RowReader.arr  <=  com.anjunar.scalaee.orm.core.RowReader.arr  <=  scala.collection.immutable.Vector$.from
+  1.74%  com.anjunar.scalaee.orm.core.RowReader.arr  <=  com.anjunar.scalaee.orm.core.RowReader.arr  <=  com.anjunar.scalaee.orm.core.RowReader.arr
+  1.74%  com.anjunar.scalaee.orm.core.EntityMapping.newInstance$$anonfun$1  <=  com.anjunar.scalaee.orm.core.EntityMapping.newInstance$$anonfun$1  <=  com.anjunar.scalaee.orm.poc.Discount.<init>
+  1.61%  com.anjunar.scalaee.orm.Session.loadCollection$$anonfun$4  <=  com.anjunar.scalaee.orm.Session.loadCollection$$anonfun$4  <=  scala.collection.immutable.Vector$.from
+  1.54%  com.anjunar.scalaee.orm.Session$$anon$1.bind  <=  com.anjunar.scalaee.orm.Session$$anon$1.bind  <=  scala.collection.mutable.LinkedHashSet.add
+  1.22%  com.anjunar.scalaee.orm.Session.fill$$anonfun$1  <=  com.anjunar.scalaee.orm.Session.fill$$anonfun$1  <=  com.anjunar.scalaee.orm.Session.fill$$anonfun$1
+  1.19%  com.anjunar.scalaee.orm.CollectionStates.update  <=  com.anjunar.scalaee.orm.CollectionStates.update  <=  com.anjunar.scalaee.orm.CollectionStates.update
+  1.11%  com.anjunar.scalaee.orm.Session.fill  <=  com.anjunar.scalaee.orm.Session.fill  <=  com.anjunar.scalaee.orm.Session.fill
+  1.10%  com.anjunar.scalaee.orm.Session.elementSnapshots  <=  com.anjunar.scalaee.orm.Session.elementSnapshots  <=  scala.collection.immutable.VectorBuilder.result
+  1.07%  com.anjunar.scalaee.orm.core.EntityMapping.idOf  <=  com.anjunar.scalaee.property.resolution.Recognition$.read  <=  com.anjunar.scalaee.property.resolution.Recognition$.read
+  0.89%  com.anjunar.scalaee.orm.Session.uuidArray  <=  com.anjunar.scalaee.orm.Session.uuidArray  <=  java.lang.AbstractStringBuilder.append
+
+== by class
+ 24.84%  byte[]
+ 13.48%  com.anjunar.scalaee.property.internal.ScalarNode
+  9.36%  java.lang.Object[]
+  5.97%  java.lang.String
+  3.03%  scala.collection.immutable.NewVectorIterator
+  2.80%  int[]
+  2.52%  scala.collection.immutable.Vector1
+  2.41%  java.util.UUID
+  2.30%  com.anjunar.scalaee.orm.Session$$Lambda.0x00000000082315c0
+  2.16%  com.anjunar.scalaee.property.internal.SetNode
+  2.03%  com.anjunar.scalaee.json.Json$Str
+  1.63%  com.anjunar.scalaee.orm.Session$$anon$1$$Lambda.0x0000000008230540
+  1.62%  scala.Some
+  1.52%  scala.collection.immutable.VectorBuilder
+  1.52%  scala.collection.mutable.LinkedHashMap$LinkedEntry[]
+  1.14%  com.anjunar.scalaee.property.internal.ListNode
+  1.13%  com.anjunar.scalaee.orm.CollectionState
+  1.12%  scala.collection.mutable.ArrayBufferView
+  0.98%  org.postgresql.core.Tuple
+  0.90%  java.lang.String[]
+  0.88%  scala.collection.mutable.ArrayBuffer$$Lambda.0x000000000811aee0
+  0.79%  com.anjunar.scalaee.orm.Columns
+  0.76%  scala.collection.mutable.HashSet$Node[]
+  0.76%  com.anjunar.scalaee.orm.CollectionState[]
+  0.76%  com.anjunar.scalaee.json.Json$Num
+  0.76%  com.anjunar.scalaee.orm.EntitySnapshot
+  0.76%  scala.runtime.IntRef
+  0.75%  scala.collection.immutable.ArraySeq$ofRef
+  0.64%  byte[][]
+  0.52%  scala.collection.mutable.LinkedHashMap$LinkedEntry
+  0.51%  com.anjunar.scalaee.orm.Session$$Lambda.0x0000000008231bd8

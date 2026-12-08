@@ -6,7 +6,7 @@ The ORM of the Scala EE family: aggregates of property-based Scala 3 classes (Sc
 PostgreSQL 19, one atomic SQL statement and one round trip per ordinary operation, on the JVM, in a native image and on
 Node.js (WebAssembly with JSPI).
 
-State (2026-12-08): architecture draft 0.16 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,
+State (2026-12-08): architecture draft 0.17 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,
 Q-O3 to Q-O6 and Q-O8 to Q-O11 as recommended, Q-O5 as WebAssembly with JSPI (one direct-style `Session`, no
 `AsyncSession`; XR-O1 to the JSON mapper, approved); Q-O7 and Q-O12: collections and references load on access, in
 chunks set by `@BatchSize` like Hibernate's, fetch plans withdrawn (Q-O2; XR-O2 to Property, XR-O3 to the mapper,
@@ -27,6 +27,7 @@ native image), `saveChanges`, save observers, and the modules `validation`, `cdi
 the application's gallery, `sbt --server "pilotGallery/testFull"`, database `orm_pilot`; the application stays untouched).
 The phases of 1.0 are done. Property Policy PP4 is done here (`docs/pp4/report.md`, draft 0.15): the module `policy` (`scala-ee-orm-policy`), its kit in `PolicySuite`, A-PP3 in `PolicyCdiSuite` (69 tests in `pocTests`).
 XR-O4 (the mapper's reference SPI) is decided: after 1.0, in the mapper's 1.1 (draft 0.16, 14.2 point 13); the ORM writes `Ref`s as ids and reads none.
+G3-F3 (allocation) is reduced (`docs/perf-alloc/report.md`, draft 0.17): snapshots keep values (`Columns`), `RowReader` reads the rows, `Timestamps` reads `timestamptz`; 1.2 instead of 1.9 MiB per page, median about 10 % shorter. The owner accepts the remaining memory where it costs no performance: no invasive change only for bytes. 72 tests in `pocTests`.
 
 The laboratory: a throwaway cluster from PostgreSQL 19's binaries in `target/pg19lab` on 127.0.0.1:54329 (trust; the
 service `postgresql-x64-19` on 5432 and PostgreSQL 18 stay untouched). Start it with

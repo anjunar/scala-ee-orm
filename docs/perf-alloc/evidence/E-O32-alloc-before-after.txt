@@ -1,0 +1,138 @@
+E-O32: G3-F3, the G3 bench before (9f83a7c) and after the allocation changes, alternating, one session (docs/perf-alloc/report.md)
+command: sbt --server -batch "g3Bench/runMain g3.g3Bench 21 50 reuse" in a worktree of 9f83a7c (before) and in the working tree (after), alternating
+pinning: the shell, sbt and the forked JVM, and the laboratory's postmaster with its 7 processes, on the P-cores 0xFFFF; under LOADRUN.lock, 2026-12-08 10:08:45 to 10:10:23
+caveat: the after runs recorded a JFR profile (settings=profile), a setting the sbt build had cached from the profiling runs; the before runs did not. It costs the ORM and its contenders in the same JVM alike, and makes the after runs' absolute times, if anything, slower. Compare within a run.
+load: no other benchmark; the machine otherwise idle (the top process used 1 core-second in 5 s before the run)
+network: loopback
+
+== run1-before
+statement shapes, one load step of Order.lines for 16 orders, 3000 executions each on one connection:
+  ORM path, nested json_agg per owner (load step before G3-F1)    102.0 us
+  ORM path, one json row per element (load step since G3-F1)    120.8 us
+  plain JDBC, typed columns, uuid[] bound as an array            60.9 us
+  plain JDBC, the ORM's nested statement, text parameter        105.6 us
+ORM page statements:
+  select json_build_array(r."id", r."version", r."status", r."customer_id", r."note", r."created_at", (select json_build_array(r_0."id", r_0."carrier") 
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+server: {"v":"PostgreSQL 19.0 on x86_64-windows, compiled by msvc-19.44.35230, 64-bit"}
+java 25.0.4.1, orders 5000, rounds 21 (first discarded), 50 operations per round, workload and contender
+(P) a page of 50 orders with shipment, lines (chunks of 16 owners) and discounts (chunks of 32 owners)
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1985.8     4205.9       12.00     1907.2
+Hibernate 7.4        1604.7     4009.1       12.00      604.9
+JDBC by hand          778.4     1093.0       10.41      149.7
+(S) load one order with its lines, change a line and the note, add a line with a discount or remove the last, save
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1084.7     2045.6        3.00       81.2
+Hibernate 7.4         751.1     2526.4        8.52       47.8
+JDBC by hand          307.7      599.3        5.52        5.5
+ORM: waiting for statements (lease, round trip, text rows) 71 % of the page time, 85 % of the save time
+
+== run2-after
+statement shapes, one load step of Order.lines for 16 orders, 3000 executions each on one connection:
+  ORM path, nested json_agg per owner (load step before G3-F1)    107.1 us
+  ORM path, one json row per element (load step since G3-F1)    121.6 us
+  plain JDBC, typed columns, uuid[] bound as an array            74.4 us
+  plain JDBC, the ORM's nested statement, text parameter        101.4 us
+ORM page statements:
+  select json_build_array(r."id", r."version", r."status", r."customer_id", r."note", r."created_at", (select json_build_array(r_0."id", r_0."carrier") 
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+server: {"v":"PostgreSQL 19.0 on x86_64-windows, compiled by msvc-19.44.35230, 64-bit"}
+java 25.0.4.1, orders 5000, rounds 21 (first discarded), 50 operations per round, workload and contender
+(P) a page of 50 orders with shipment, lines (chunks of 16 owners) and discounts (chunks of 32 owners)
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1793.0     3178.9       12.00     1164.2
+Hibernate 7.4        1625.7     3905.1       12.00      620.6
+JDBC by hand          823.0     1431.1       10.41      151.3
+(S) load one order with its lines, change a line and the note, add a line with a discount or remove the last, save
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1025.0     1946.0        3.00       59.9
+Hibernate 7.4         729.1     3001.3        8.52       49.7
+JDBC by hand          307.5      665.5        5.52        5.9
+ORM: waiting for statements (lease, round trip, text rows) 76 % of the page time, 87 % of the save time
+
+== run3-before
+statement shapes, one load step of Order.lines for 16 orders, 3000 executions each on one connection:
+  ORM path, nested json_agg per owner (load step before G3-F1)    107.6 us
+  ORM path, one json row per element (load step since G3-F1)    121.8 us
+  plain JDBC, typed columns, uuid[] bound as an array            76.3 us
+  plain JDBC, the ORM's nested statement, text parameter        125.5 us
+ORM page statements:
+  select json_build_array(r."id", r."version", r."status", r."customer_id", r."note", r."created_at", (select json_build_array(r_0."id", r_0."carrier") 
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+server: {"v":"PostgreSQL 19.0 on x86_64-windows, compiled by msvc-19.44.35230, 64-bit"}
+java 25.0.4.1, orders 5000, rounds 21 (first discarded), 50 operations per round, workload and contender
+(P) a page of 50 orders with shipment, lines (chunks of 16 owners) and discounts (chunks of 32 owners)
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  2146.9     4651.9       12.11     1952.7
+Hibernate 7.4        1804.8     4899.8       12.11      630.5
+JDBC by hand          874.8     1363.8       10.45      153.0
+(S) load one order with its lines, change a line and the note, add a line with a discount or remove the last, save
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1115.6     2264.3        3.00       85.3
+Hibernate 7.4         839.7     2945.5        8.52       50.1
+JDBC by hand          321.5      683.1        5.52        5.7
+ORM: waiting for statements (lease, round trip, text rows) 70 % of the page time, 83 % of the save time
+
+== run4-after
+statement shapes, one load step of Order.lines for 16 orders, 3000 executions each on one connection:
+  ORM path, nested json_agg per owner (load step before G3-F1)    115.8 us
+  ORM path, one json row per element (load step since G3-F1)    133.3 us
+  plain JDBC, typed columns, uuid[] bound as an array            81.0 us
+  plain JDBC, the ORM's nested statement, text parameter        108.9 us
+ORM page statements:
+  select json_build_array(r."id", r."version", r."status", r."customer_id", r."note", r."created_at", (select json_build_array(r_0."id", r_0."carrier") 
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o1."version",
+  select json_build_array(o0."id", o0."version",
+  select json_build_array(o0."id", o1."version",
+server: {"v":"PostgreSQL 19.0 on x86_64-windows, compiled by msvc-19.44.35230, 64-bit"}
+java 25.0.4.1, orders 5000, rounds 21 (first discarded), 50 operations per round, workload and contender
+(P) a page of 50 orders with shipment, lines (chunks of 16 owners) and discounts (chunks of 32 owners)
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  2192.7     5074.2       12.29     1191.4
+Hibernate 7.4        2050.1     5137.3       12.28      644.5
+JDBC by hand          927.5     2335.4       10.67      155.7
+(S) load one order with its lines, change a line and the note, add a line with a discount or remove the last, save
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1244.4     3048.2        3.00       62.1
+Hibernate 7.4         946.3     4184.5        8.52       51.6
+JDBC by hand          343.2      784.1        5.52        6.1
+ORM: waiting for statements (lease, round trip, text rows) 74 % of the page time, 83 % of the save time

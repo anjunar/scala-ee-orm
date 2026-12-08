@@ -83,6 +83,11 @@ object Codec:
   private def str(j: Json, what: String): String = j match
     case Json.Str(s) => s
     case other       => throw new IllegalStateException(s"expected a string for $what, got $other")
+  /** An `int4` from the number's text; a form `parseInt` does not take (an exponent, `5.0`) through `BigDecimal`. */
+  private def int(n: Json.Num): Int =
+    try Integer.parseInt(n.lexeme) catch case _: NumberFormatException => n.toBigDecimal.toIntExact
+  private def long(n: Json.Num): Long =
+    try java.lang.Long.parseLong(n.lexeme) catch case _: NumberFormatException => n.toBigDecimal.toLongExact
   private def num(j: Json, what: String): Json.Num = j match
     case n: Json.Num => n
     case Json.Str(s) => Json.Num(s)  // bigint and numeric may arrive as text (`::text`)
@@ -95,11 +100,11 @@ object Codec:
   object Int4 extends Codec:
     def sqlType                    = "int4"
     def encode(v: Any): Json       = Json.Num(v.asInstanceOf[Int])
-    def decode(j: Json, r: RefBinder) = num(j, "int4").toBigDecimal.toIntExact
+    def decode(j: Json, r: RefBinder) = int(num(j, "int4"))
   object Int8 extends Codec:
     def sqlType                    = "int8"
     def encode(v: Any): Json       = Json.Num(v.asInstanceOf[Long])
-    def decode(j: Json, r: RefBinder) = num(j, "int8").toBigDecimal.toLongExact
+    def decode(j: Json, r: RefBinder) = long(num(j, "int8"))
   object Float8 extends Codec:
     def sqlType                    = "float8"
     def encode(v: Any): Json       = Json.Num(v.asInstanceOf[Double])
@@ -121,7 +126,7 @@ object Codec:
   object Timestamp extends Codec:
     def sqlType                    = "timestamptz"
     def encode(v: Any): Json       = Json.Str(v.toString)
-    def decode(j: Json, r: RefBinder) = java.time.OffsetDateTime.parse(str(j, "timestamptz")).toInstant
+    def decode(j: Json, r: RefBinder) = Timestamps.parse(str(j, "timestamptz"))
   object LocalDate extends Codec:
     def sqlType                    = "date"
     def encode(v: Any): Json       = Json.Str(v.toString)
@@ -224,15 +229,17 @@ final class ColumnMapping(val property: LogicalProperty[Any], val column: String
                           val via: Vector[LogicalProperty.Plain[Any]] = Vector.empty, val localized: Boolean = false):
   def name: String        = (via.map(_.name) :+ property.name).mkString(".")
   def quoted: String      = Mapping.quote(column)
-  private def holderOf(entity: Any): Any = via.foldLeft(entity)((x, p) => p.get(x))
-  def read(owner: Any): Json =
+  private def holderOf(entity: Any): Any = if via.isEmpty then entity else via.foldLeft(entity)((x, p) => p.get(x))
+  def read(owner: Any): Json = codec.encode(value(owner))
+  /** The value the column holds, as the codec takes it: a scalar's value, a collection's immutable snapshot. */
+  def value(owner: Any): Any =
     val entity = holderOf(owner)
     property match
-    case s: LogicalProperty.Scalar[Any] => codec.encode(s.get(entity))
-    case l: LogicalProperty.ListOf[Any] => codec.encode(l.instance(entity).snapshot)
-    case s: LogicalProperty.SetOf[Any]  => codec.encode(s.instance(entity).snapshot)
-    case m: LogicalProperty.MapOf[Any]  => codec.encode(m.instance(entity).snapshot)
-    case p                              => throw new IllegalStateException(s"${p.name} is not a column")
+    case s: LogicalProperty.Scalar[Any] => s.get(entity)
+    case l: LogicalProperty.ListOf[Any] => l.instance(entity).snapshot
+    case s: LogicalProperty.SetOf[Any]  => s.instance(entity).snapshot
+    case m: LogicalProperty.MapOf[Any]  => m.instance(entity).snapshot
+    case p                              => throw new IllegalStateException(s" is not a column")
   def write(owner: Any, value: Any): Unit =
     val entity = holderOf(owner)
     property match
@@ -395,7 +402,13 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
   def version: Option[ColumnMapping]         = if isRoot then Some(cols(1)) else None
   /** The columns other than id and version. */
   def data: Vector[ColumnMapping]            = columns.drop(if isRoot then 2 else 1)
-  def written: Vector[ColumnMapping]         = data.filterNot(_.generated)
+  /** The columns other than id, version and generated ones: kept once known (G3-F3), as `rowPositions` is; a vector
+    * is immutable, so a racing first use computes the same value twice and publishes it safely.
+    */
+  def written: Vector[ColumnMapping] =
+    if writtenCols == null then writtenCols = data.filterNot(_.generated)
+    writtenCols.nn
+  private var writtenCols: Vector[ColumnMapping] | Null = null
   def generated: Vector[ColumnMapping]       = data.filter(_.generated)
   /** Whether a row of the base's table, of this class or a variant, is this class: a variant accepts its own only. */
   def accepts(entity: Any): Boolean          = !isVariant || descriptor.runtimeClass.isInstance(entity)
