@@ -45,7 +45,8 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
 
   /** The JSON row of an entity: its columns, then each owned to-one entity's row or NULL (4.2: read with its owner). */
   private def row(alias: String, m: EntityMapping): String =
-    val cols  = m.columns.map(c => value(alias, c)) ++ m.discriminatorColumn.map(d => s"$alias.${quote(d)}")
+    val cols  = m.columns.map(c => if Codec.deferredOf(c.codec).isDefined then Statements.deferredRead(alias, m, c) else value(alias, c)) ++
+      m.discriminatorColumn.map(d => s"$alias.${quote(d)}")
     val eager = m.eager.zipWithIndex.map { (c, k) =>
       val a = s"${alias}_$k"
       val e = c.element
@@ -294,6 +295,12 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
     s"select r.${root.id.quoted}::text from ${root.quotedTable} r where r.${root.id.quoted} = $$1::uuid${scoped("r")} for no key update"
 
 object Statements:
+  /** A deferred column in a loaded row (WP12b): the row's id in its place, NULL where the column is; never its value.
+    * Both databases test a value's NULL without reading it.
+    */
+  def deferredRead(alias: String, m: EntityMapping, c: ColumnMapping): String =
+    if c.codec.nullable then s"case when $alias.${c.quoted} is null then null else $alias.${m.id.quoted} end"
+    else s"$alias.${m.id.quoted}"
   /** Stands for the session's tenant in a statement's text (8.1); the session binds it as a parameter after the others. */
   final val Tenant = "__ORM_TENANT__"
   /** Stands for the session's locale (8.2), bound after the tenant. */

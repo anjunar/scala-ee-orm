@@ -106,7 +106,7 @@ class UserPilotSuite extends munit.FunSuite:
     val (mediaId, thumbId) = db.sessionIn(scope("site-b")):
       val s = Session.current
       val thumb = Media(); thumb.name.set("t.jpg"); Saving.save(thumb)
-      val m = Media(); m.name.set("m.jpg"); m.thumbnail.set(Ref.of(thumb)); Saving.save(m)
+      val m = Media(); m.name.set("m.jpg"); m.thumbnail.set(Ref.of(thumb)); m.data.set(Deferred.of(Array[Byte](1, 2, 3))); Saving.save(m)
       val admin = account("Boss", "boss@example.org", password(), UserAdministration.Administrator)
       admin.image.set(Ref.of(m)); Saving.save(admin)
       account("Bob", "Bob@Example.org", passkey("pk-b"), UserAdministration.Member)
@@ -131,6 +131,10 @@ class UserPilotSuite extends munit.FunSuite:
       assertEquals(User.imageOwners(thumbId).map(_.nickName.get), Vector("Boss"))
       assertEquals(User.imageOwners(mediaId).map(_.nickName.get), Vector("Boss"))
       assert(User.referencesMedia(s.get[Media](mediaId)))
+      val img = s.get[Media](mediaId)
+      assert(!img.data.get.isLoaded, "a medium is read without its bytes (F-C4-1, WP12b)")
+      assertEquals(img.data.get.get.toSeq, Seq[Byte](1, 2, 3))
+      assertEquals(img.previewData.get, None)
     db.sessionIn(scope("site-c")):
       assertEquals(WebAuthnCredential.findByEmail("carol@example.org").map(_.credentialId.get), Vector("pk-c"))
       assertEquals(TwitchCredential.byTwitchId("tw-b"), None)

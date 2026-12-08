@@ -79,6 +79,12 @@ final class CArticle extends Root:
   // 1.1, WP11b: an ordered list of references, a position column
   @OrderColumn("rank") val ranking = ListProperty[Ref[CTag]]()
 
+// 1.1, WP12b: a deferred value, read on access
+@Table("c_blob")
+final class CBlob extends Root:
+  val name = Property("")
+  val data = Property(Deferred.of(Array.emptyByteArray))
+
 // 1.1, WP12: the new codecs, a converter, a JSON column, members left alone
 object CSecret extends ColumnConverter[String, String]:
   def toColumn(value: String): String   = value.reverse
@@ -97,7 +103,7 @@ final class CSample extends Root:
 
 object Conformance:
 
-  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder], Reflection.of[CNotice], Reflection.of[CTag], Reflection.of[CArticle], Reflection.of[CSample])
+  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder], Reflection.of[CNotice], Reflection.of[CTag], Reflection.of[CArticle], Reflection.of[CSample], Reflection.of[CBlob])
 
   /** Runs the slice against `source` in `dialect` (14.4), in a freshly created schema, and reports each observation
     * through `out`. Each dialect has its golden file: the statement counts differ (a SQLite save is several steps).
@@ -297,6 +303,25 @@ object Conformance:
       db.session:
         val s = Session.current
         out(s"lists: read back ${names(s.get[CArticle](id))}; includes red ${s.query[CArticle].where(_.ranking.includesId(tags("red"))).list.map(_.title.get).mkString(",")}")
+    // 1.1, WP12b: a deferred value is not read with its row, read once on access, written only when set
+    step("deferred"):
+      val id = db.session:
+        val b = CBlob(); b.name.set("b"); b.data.set(Deferred.of(Array[Byte](0, 1, 127, -128, -1))); Session.current.save(b); b.id.get
+      db.session:
+        val s  = Session.current
+        val b  = s.get[CBlob](id)
+        val n0 = s.statementCount
+        val loaded = b.data.get.isLoaded
+        val bytes  = b.data.get.get.mkString(",")
+        b.data.get.get
+        out(s"deferred: loaded $loaded; read $bytes in ${s.statementCount - n0}; again ${s.save(b)}")
+        b.name.set("c")
+        val renamed = s.saveChanges(b).flatMap(_.properties.map(_.property)).mkString(",")
+        b.data.set(Deferred.of(Array[Byte](9)))
+        val set = s.saveChanges(b).flatMap(_.properties.map(_.property)).mkString(",")
+        out(s"deferred: rename changes $renamed; set changes $set")
+      db.session(out(s"deferred: read back ${Session.current.get[CBlob](id).data.get.get.mkString(",")}"))
+
     // 1.1, WP12: round trips of the new codecs, the converter's stored form, a query on each kind
     step("codecs"):
       val at = java.time.LocalDateTime.of(2026, 12, 8, 9, 30, 15, 123456000)

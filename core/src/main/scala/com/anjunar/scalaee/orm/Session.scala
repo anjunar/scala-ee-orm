@@ -153,14 +153,14 @@ private[orm] final class Columns(cols: Vector[ColumnMapping], values: Array[Any]
   /** The kept value of `c` as JSON, `null` where the snapshot has no such column. */
   def json(c: ColumnMapping): Json =
     val i = index(c)
-    if i < 0 then Json.Null else c.codec.encode(values(i))
+    if i < 0 then Json.Null else c.codec.recorded(values(i))
   /** Whether `owner` holds in `c` what the snapshot kept. */
   def same(c: ColumnMapping, owner: Any): Boolean =
     val i = index(c)
     i >= 0 && {
       val now = c.value(owner)
       val was = values(i)
-      (now.asInstanceOf[AnyRef] eq was.asInstanceOf[AnyRef]) || c.codec.encode(now) == c.codec.encode(was)
+      (now.asInstanceOf[AnyRef] eq was.asInstanceOf[AnyRef]) || c.codec.unchanged(was, now)
     }
 
 private[orm] object Columns:
@@ -332,7 +332,23 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     def bind(target: EntityMapping, id: UUID): Ref[?] =
       if !identity.contains((target.table, id)) then pending.getOrElseUpdate(target.table, mutable.LinkedHashSet.empty) += id
       Ref.bound[Root](id, key => resolveReference(target, key))
+    def deferred(column: Codec.DeferredColumn, id: UUID): Deferred[?] =
+      Deferred.stored[Any](s"${column.holder.nn.descriptor.name}.${column.column} of $id", () => readDeferred(column, id))
 
+  /** A deferred column of one row (WP12b): one statement, through this session; NotLoaded once it is closed or the
+    * row is gone. Not inside Property.batch (Q-O13).
+    */
+  private def readDeferred(column: Codec.DeferredColumn, id: UUID): Any =
+    val m    = column.holder.nn
+    val what = s"${m.descriptor.name}.${column.column} of $id"
+    checkOpen(what)
+    checkMayWait(what)
+    val text = s"select ${Mapping.quote(column.column)} as \"v\" from ${m.quotedTable} where ${m.id.quoted} = ${db.dialect.placeholder(1)}"
+    runQuery(Compiled(db.dialect.rowsAsJson(text), Vector(id.toString)), "deferred").headOption match
+      case None      => throw new NotLoaded(what, "the row is gone")
+      case Some(row) =>
+        val v = Json.parse(row.nn).asInstanceOf[Json.Obj].fields.collectFirst { case ("v", j) => j }.getOrElse(Json.Null)
+        column.inner.decode(v, this.binder)
   private def columnsOf(m: EntityMapping, e: Any): Columns =
     if readOnly then Columns.empty else Columns.of(m.columns, e)
 
@@ -870,7 +886,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     obj(Seq(e.id.column -> e.id.read(x), "__owner" -> Json.Str(owner.toString)) ++ from.map(f => "__from" -> Json.Str(f)).toSeq ++
       (if c.ordered then Seq("position" -> Json.Num(position)) else Nil) ++
       mask.map(m => "m" -> obj(m.map(_ -> Json.True))).toSeq ++
-      discriminated(e) ++ e.written.map(col => col.column -> written(col, x)))
+      discriminated(e) ++ mask.fold(e.written)(m => e.written.filter(col => m.exists(_ == col.column))).map(col => col.column -> written(col, x)))
 
   private def loadedState(c: CollectionMapping, root: Root, xs: Vector[Any]): CollectionState =
     val st = new CollectionState(c, this, root)
@@ -1053,7 +1069,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         diff.changes.insert(first, EntityChange(ChangeKind.Updated, m.descriptor.name, root.id.get, m.descriptor.name, root,
           Some(root), props))
       val rootJson = obj(Seq(m.id.column -> m.id.read(root), "expected" -> Json.Num(expected),
-        "m" -> obj(changed.map(_.column -> Json.True))) ++ m.written.map(c => c.column -> written(c, root)))
+        "m" -> obj(changed.map(_.column -> Json.True))) ++ changed.map(c => c.column -> written(c, root)))
       Some(new Planned(root, snap, rootJson, states))
 
   /** Saves `root` (4.3): an insert for a new aggregate, else the diff against its snapshot at every level in one

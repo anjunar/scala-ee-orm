@@ -30,6 +30,9 @@ lists: insert statements 1
 lists: stored blue,red,green
 lists: change ranking; statements 1; again false
 lists: read back green,blue,red; includes red ranked
+deferred: loaded false; read 0,1,127,-128,-1 in 1; again false
+deferred: rename changes name; set changes data
+deferred: read back 9
 codecs: at 2026-12-08T09:30:15.123456; time 23:59:58; amount 1234567890.0123456789; bytes 0,1,127,-128,-1
 codecs: doc {"a":[1,{"b":null}]}; secret sesame; label sesame; cache ''; unchanged saves false
 codecs: stored secret emases; queries 1,1,1,1,1

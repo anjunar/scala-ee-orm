@@ -77,9 +77,16 @@ sealed trait Codec:
   def encode(value: Any): Json
   /** The value of a row's JSON. `refs` binds a reference to the session that read it. */
   def decode(json: Json, refs: RefBinder): Any
+  /** Whether a member holding `was` and now `now` is unchanged (a snapshot's comparison, 3.3). */
+  def unchanged(was: Any, now: Any): Boolean = encode(now) == encode(was)
+  /** A value as a change record shows it (4.3, 8.4); a deferred value not read shows as null (WP12b). */
+  def recorded(value: Any): Json = encode(value)
 
 trait RefBinder:
   def bind(target: EntityMapping, id: UUID): Ref[?]
+  /** A deferred column's value of the row `id` (WP12b): read on access through the session that read the row. */
+  def deferred(column: Codec.DeferredColumn, id: UUID): Deferred[?] =
+    throw new UnsupportedOperationException(s"a deferred column (${column.column}) needs a session's binder (WP12b)")
 
 object Codec:
   private def str(j: Json, what: String): String = j match
@@ -182,6 +189,7 @@ object Codec:
   def underlying(c: Codec): Codec = c match
     case o: Optional  => underlying(o.inner)
     case v: Converted => underlying(v.base)
+    case d: DeferredColumn => underlying(d.inner)
     case other        => other
 
   private[core] def time(t: java.time.LocalTime): String =
@@ -207,7 +215,34 @@ object Codec:
     override def nullable          = true
     def encode(v: Any): Json       = v.asInstanceOf[Option[Any]].fold(Json.Null)(inner.encode)
     def decode(j: Json, r: RefBinder) = if j == Json.Null then None else Some(inner.decode(j, r))
+    override def unchanged(was: Any, now: Any): Boolean = (was, now) match
+      case (Some(a), Some(b)) => inner.unchanged(a, b)
+      case (None, None)       => true
+      case _                  => false
+    override def recorded(v: Any): Json = v.asInstanceOf[Option[Any]].fold(Json.Null)(inner.recorded)
 
+  /** `Deferred[T]` (1.1, WP12b): `T`'s column, which no load and no query selects. A row answers the entity's id in
+    * its place (NULL where the column is), and the binder hands out a value that reads the column on first access.
+    * Compared by identity: a value set by the application is a change, a stored one never is, read or not.
+    */
+  final class DeferredColumn(val inner: Codec) extends Codec:
+    /** The table and the column it reads from; set by the mapping. */
+    private[orm] var holder: EntityMapping | Null = null
+    private[orm] var column: String               = ""
+    def sqlType                    = inner.sqlType
+    def encode(v: Any): Json       = inner.encode(v.asInstanceOf[Deferred[Any]].get)
+    def decode(j: Json, r: RefBinder) = r.deferred(this, UUID.fromString(str(j, "a deferred column's row")))
+    override def unchanged(was: Any, now: Any): Boolean = was.asInstanceOf[AnyRef] eq now.asInstanceOf[AnyRef]
+    override def recorded(v: Any): Json =
+      val d = v.asInstanceOf[Deferred[Any]]
+      if d.isLoaded then encode(d) else Json.Null
+    override def toString = s"Deferred(${inner.sqlType})"
+
+  /** Whether `c` is a deferred column, optional or not. */
+  def deferredOf(c: Codec): Option[DeferredColumn] = c match
+    case d: DeferredColumn => Some(d)
+    case o: Optional       => deferredOf(o.inner)
+    case _                 => None
   /** `Ref[T]`: the target's key, `uuid`, NULL for an empty reference (3.2). */
   final class Reference(val target: SymbolId, mapping: Mapping) extends Codec:
     def sqlType                    = "uuid"
@@ -263,6 +298,8 @@ object Codec:
       of(arg, mapping).filterNot(_.nullable).map(new Optional(_))
     case Type.Applied(Type.Class(s), Seq(Type.Class(target))) if s.value == "com/anjunar/scalaee/orm/Ref#" =>
       Some(new Reference(target, mapping))
+    case Type.Applied(Type.Class(s), Seq(arg)) if s.value == "com/anjunar/scalaee/orm/Deferred#" =>
+      of(arg, mapping).filter(c => !c.nullable && deferredOf(c).isEmpty && !c.isInstanceOf[Reference]).map(new DeferredColumn(_))
     case _ => None
 
   /** `ListProperty[V]` or `SetProperty[V]` of values: an array column (3.4). A set's elements are sorted by their JSON
@@ -618,7 +655,7 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
 
   private def valueColumn(p: LogicalProperty[Any], element: Type, sorted: Boolean, prefix: String,
                           via: Vector[LogicalProperty.Plain[Any]]): ColumnMapping =
-    val codec = Codec.of(element, mapping).filter(c => !c.nullable).getOrElse(
+    val codec = Codec.of(element, mapping).filter(c => !c.nullable && Codec.deferredOf(c).isEmpty).getOrElse(
       throw new MappingException(s"${descriptor.name}.${p.name}: no array element type for ${element.show}"))
     new ColumnMapping(p, annotationOf[Column](p).map(_.name).getOrElse(prefix + Mapping.snake(p.name)), new Codec.ArrayOf(codec, sorted), false, via)
 
@@ -771,7 +808,13 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
               // any type stored as text (D-I4): String, an enum, a codec of WP12 whose column is text; optional or not
               if localized && codec.sqlType != "text" then
                 throw new MappingException(s"${where(s)}: @Localized is for a member stored as text (a String, an enum, a text codec), not ${codec.sqlType} (8.2, D-I4)")
+              val deferred = Codec.deferredOf(codec)
+              if deferred.isDefined && (localized || generated) then
+                throw new MappingException(s"${where(s)}: a deferred value is neither @Localized nor @Generated (WP12b)")
               val column = new ColumnMapping(s, columnName(s, base), codec, generated, via, localized)
+              for d <- deferred do
+                d.holder = this
+                d.column = column.column
               if localized then
                 val ann      = annotationOf[Localized](s).get
                 val fallback = Option(ann.fallback).filter(_.nonEmpty).orElse(descriptor.annotation[Localized].map(_.fallback).filter(_.nonEmpty))

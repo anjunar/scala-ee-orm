@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.46 · 8 December 2026**
+**Draft 0.47 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -314,7 +314,7 @@ Base traits rather than annotations alone, because they give the compiler what a
 `@Embedded` class needs `@reflect` of its own; `@Generated` is read back for roots only (P1-F4, P1-F9).
 
 Large values (`bytea`, long text) that should not travel with every load get a `Deferred[T]` value type after 1.0:
-explicit, like `Ref` **[P]**.
+explicit, like `Ref` **[V]** (1.1, WP12b: `Property[Deferred[T]]`, no load selects the column, `get` reads it on first access).
 
 ### 3.5 Inheritance
 
@@ -1498,6 +1498,8 @@ Validation's `PropertyPath` (Q-V21), WP9 the release.
 
 **[V]** WP11b as built (draft 0.46, `docs/wp11b/report.md`): a `ListProperty[Ref[T]]` on a root or an owned entity is a link table with a position column, `(tenant, owner, position, target)` keyed by `(owner, position)` (duplicates allowed), the position column named by `@OrderColumn` (default `position`). The difference is by position: a changed target updates its slot, a longer list inserts, a shorter one deletes its tail; on PostgreSQL in the save's one statement, on SQLite as steps. The record is a `PropertyChange` of the ids in order. Loading and query terms are WP11's. A SQLite save skips each checked step whose parameter array is empty.
 
+**[V]** WP12b as built (draft 0.47, `docs/wp12b/report.md`): `Property[Deferred[T]]` and `Property[Option[Deferred[T]]]` keep `T`'s column, which no load and no query selects (the row answers the entity's id in its place); `get` reads it through the session that loaded the row, one statement, then keeps it; `Deferred.of(v)` is a change, a stored value never is (compared by identity); a change record shows a value not read as null. An update sends its changed columns only. For F-C4-1: the stack's `Core#Media.data` and `preview_data`.
+
 
 
 
@@ -1662,6 +1664,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.47 | 2026-12-08 | WP12b: `Deferred[T]` (3.4), columns no load selects, read on access; an update sends its changed columns only; G2 lines for deferred values; header |
 | 0.46 | 2026-12-08 | WP11b: `ListProperty[Ref[T]]` as a link table with a position column, `@OrderColumn`; SQLite skips save steps with nothing to do; G2 lines for lists; header |
 | 0.45 | 2026-12-08 | WP12: codecs `LocalDateTime`, `LocalTime`, `java.math.BigDecimal`, `bytea`, `Json`; `ColumnConverter` and `@Convert`; `@JsonColumn`; `@Transient` and derived `def`s left alone; G2 lines for codecs; header |
 | 0.44 | 2026-12-08 | WP11: many-to-many as link tables, `@JoinTable`, query terms `includes`/`hasAny`/`hasNone`; G2 lines for links; the user pilot's roles as references; header |

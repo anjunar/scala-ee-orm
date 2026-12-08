@@ -57,7 +57,8 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
 
   /** The JSON row of an entity: its columns, then each owned to-one entity's row or NULL (4.2). */
   private def row(alias: String, m: EntityMapping): String =
-    val cols  = m.columns.map(c => value(alias, c)) ++ m.discriminatorColumn.map(d => s"$alias.${quote(d)}")
+    val cols  = m.columns.map(c => if Codec.deferredOf(c.codec).isDefined then Statements.deferredRead(alias, m, c) else value(alias, c)) ++
+      m.discriminatorColumn.map(d => s"$alias.${quote(d)}")
     val eager = m.eager.zipWithIndex.map { (c, k) =>
       val a = s"${alias}_$k"
       val e = c.element
