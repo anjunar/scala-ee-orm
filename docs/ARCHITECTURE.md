@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.17 · 8 December 2026**
+**Draft 0.18 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -21,7 +21,7 @@ of any fixed depth with owned lists, sets and to-one entities, value arrays, `js
 `retrying`, read-only sessions, validation before SQL, and `plan_cache_mode = force_generic_plan` for the ORM's
 connections (5.5 point 3). Draft 0.9 records phase 2 on the JVM (`docs/phase2/report.md`, E-O21, E-O22): the query language of 7 with
 joins, projections, keyset paging, `sql"…"` and bulk statements, G4 met for queries, and the owner's twelve decisions
-of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. Draft 0.12 records G3 on loopback (`docs/g3/report.md`, E-O23, E-O27). Draft 0.13 records phase 4 (`docs/phase4/report.md`, E-O28, E-O29): the same `Session` on Node.js linked to WebAssembly and in a native image (G2 for the runtimes), the changes `save` returns, save observers, and the validation, CDI, JSON mapper and servlet modules. Draft 0.14 records phase 5 (`docs/phase5/report.md`, E-O30): tenants (8.1), localized text (8.2), single-table inheritance (3.5) and the pilot, the application's gallery ported under `pilot/`. Draft 0.15 records Property Policy's PP4 on the ORM (`docs/pp4/report.md`, E-O31): the module `scala-ee-orm-policy` (XR-PP2), and `Ref.id` a stored value. Draft 0.16 records the owner's decision on XR-O4 (14.1, 14.2): the mapper's reference SPI comes after 1.0, in the mapper's 1.1. Draft 0.17 records G3-F3 (`docs/perf-alloc/report.md`, E-O32, E-O33): the page allocates 39 % less, 1.9 instead of 3.1 times Hibernate's bytes, and its median is about 10 % shorter. The database experiments belong to draft 0.2. The new evidence comes from
+of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. Draft 0.12 records G3 on loopback (`docs/g3/report.md`, E-O23, E-O27). Draft 0.13 records phase 4 (`docs/phase4/report.md`, E-O28, E-O29): the same `Session` on Node.js linked to WebAssembly and in a native image (G2 for the runtimes), the changes `save` returns, save observers, and the validation, CDI, JSON mapper and servlet modules. Draft 0.14 records phase 5 (`docs/phase5/report.md`, E-O30): tenants (8.1), localized text (8.2), single-table inheritance (3.5) and the pilot, the application's gallery ported under `pilot/`. Draft 0.15 records Property Policy's PP4 on the ORM (`docs/pp4/report.md`, E-O31): the module `scala-ee-orm-policy` (XR-PP2), and `Ref.id` a stored value. Draft 0.16 records the owner's decision on XR-O4 (14.1, 14.2): the mapper's reference SPI comes after 1.0, in the mapper's 1.1. Draft 0.17 records G3-F3 (`docs/perf-alloc/report.md`, E-O32, E-O33): the page allocates 39 % less, 1.9 instead of 3.1 times Hibernate's bytes, and its median is about 10 % shorter. Draft 0.18 records the owner's decision Q-O15 (14.2 point 14, 14.3): in 1.1 an owned entity may name its owner with `@Owner`, set at once when it is added to or removed from its owner's collection; this needs a synchronous hook in Property 1.1 (XR-O5) and a rule in the mapper's 1.1 (XR-O6). 1.0 is unchanged. The database experiments belong to draft 0.2. The new evidence comes from
 the sibling projects (E-O11 to E-O13), and the integrated ORM still needs the tests in section 15.
 [Draft 0.1](Scala-EE-ORM-Architecture.md) is preserved for comparison in Appendix A.
 
@@ -133,7 +133,7 @@ val perCustomer: List[(String, Long)] =               // typed rows
 * **No proxy.** Loading on access (4.2) is done by the collection holder and by `Ref`, not by a generated subclass.
 * **No flush.** Nothing is written unless `save` or `delete` is called.
 * **No `merge`, no detached state, no cascade settings.** An entity carries its snapshot; ownership is containment.
-* **No inverse collections.** `customer.orders` is a query, not a member.
+* **No inverse collections.** `customer.orders` is a query, not a member. In 1.1 an owned entity may point back at its owner (`@Owner`, Q-O15, 14.3); that is containment, not an inverse collection.
 * **No second-level cache, no JPQL, no dialects.** PostgreSQL is the only target **[R]**.
 * **No driver of its own.** pgJDBC on the JVM, node-postgres on Node.js.
 
@@ -236,6 +236,8 @@ Rules **[P]**:
    bound is still better an aggregate of its own, queried with paging (7).
 2. An owned entity type has exactly one owner type. Moving a child to another aggregate is a delete and an insert.
 3. There are no inverse members. "The orders of a customer" is `s.query[Order].where(_.customer.is(customer))`.
+   **[D]** Q-O15: in 1.1 one exception, the way back from an owned entity to its owner (`@Owner`, 14.3). References
+   (`Ref`) between aggregates keep no other side.
 4. Owned entities may own entities; the root's version guards all levels. **[V]** Three levels, a set and a to-one entity: one
    statement per save, the assertion below the first level, deeper load steps checked against the root's version
    (E-O20). A map of owned entities is not mapped; a list or a set is the form (phase 1 report, P1-F5).
@@ -1104,6 +1106,7 @@ as Hibernate's `@BatchSize`. That reopens what Q-O2 and 3.1 decided; Q-O12 asks 
 | Q-O12 | Lazy collections on access (Q-O7's answer) against fetch plans (Q-O2), whole aggregates (3.1 rule 1) and no lazy loading (1.4)? | **[D]** (b): loading on access only, like Hibernate, with a chunk annotation; fetch plans withdrawn (E-O15). Consequences: XR-O2 to Property (an unloaded state for collection holders); `save` skips unloaded collections (4.3); a load step per accessed collection (decision 2); an open session for access (4.2); on Node.js only with WebAssembly and JSPI (Q-O5, R-O9) |
 | Q-O13 | An access that would load inside `Property.batch`, a listener or the mapper's phase 2? | **[D]** As recommended (E-O15): fail with `LoadInBatch` on every platform, and load before (`Session.load`, or a read before the batch). Since draft 0.10 through `Property.inPropagation`; a listener that reads a collection while `refresh` delivers its removal gets `LoadInBatch` (4.2, E-O24). Alternative: allow it on the JVM and refuse it only on Node.js, which makes the platforms differ (10.3) |
 | Q-O14 | The details of loading on access | **[D]** As recommended (E-O15), the default 1: `@BatchSize(n)` with Hibernate's meaning, the collection of up to `n` owners per statement (not `n` elements of one collection); `Session.defaultBatchSize` 1, as in Hibernate, or larger; `Ref.get` loads on access too, with the target class's `@BatchSize`, as Hibernate's lazy to-one does |
+| Q-O15 | Does the ORM set the other side of a connection itself, through Property (the old mapper did it for the application's 44 `mappedBy` relations; Q-J1 of the mapper chose (b), no inverse members)? | **[D]** (2026-12-08, on a decision card: "@Owner-Feld im Kind, in 1.1"): not in 1.0. In 1.1 an owned entity may declare its owner with `@Owner`, a member set at once when the entity is added to or removed from a collection of its owner, through a synchronous hook in Property 1.1 (XR-O5); the mapper never merges it (XR-O6). Design in 14.3. Inverse collections across aggregates (`user.posts` for `post.author`) stay queries |
 | Q-O8 | Translations as a `jsonb` column, or a table per entity as today? | **[D]** `jsonb` |
 | Q-O9 | Schema from the mapping with stable ids, or migration files? | **[D]** From the mapping; files stay possible beside `validate` |
 | Q-O10 | Composite tenant keys; row-level security as well? | **[D]** Composite keys in 1.0; row-level security later |
@@ -1156,6 +1159,30 @@ exists `OrmJson.ref` writes ids and reads none, and applications change referenc
 needed before the application's JSON endpoints that set references (most of its 156 `@ManyToOne`, E-O8) move over, so
 the pilot (phase 5) records which of its endpoints wait for it.
 
+**XR-O5, to Scala EE Property** (Q-O15, 14.3): **[D] for Property 1.1**; nothing in Property 1.0 changes. A synchronous
+hook on the mutations of a collection holder (`ListProperty`, `SetProperty`, and a holder of an owned to-one entity),
+which the ORM registers once per holder, as it sets the loader of 7.9. Asked:
+
+1. **When.** Inside the mutating call, after the holder's content changed and before its listeners are queued, also
+   inside `Property.batch` and inside a listener: the owner field is right the moment `add` returns, not at the next
+   delivery.
+2. **What.** The elements that entered and the elements that left, for every mutation: `add`, `insert`, `remove`,
+   `update` by index, `setAll`, `clear`, `retain`, and a set's replacements; a moved element of a list is neither.
+3. **Not for hydration.** `fill` and the loader's filling (Property 14.2, 7.9) do not call it; the ORM sets the owner
+   itself while it hydrates.
+4. **Its own writes.** The hook writes one scalar property of each element (its `@Owner` member). That write is an
+   ordinary write: its listeners are notified as usual, and it must not count as a load or as a write that
+   `inPropagation` refuses.
+5. **Cost.** Nothing for a holder without a hook (B-P budgets unchanged).
+
+**XR-O6, to Scala EE JSON Mapper** (Q-O15, the mapper's Q-J1): **[D] for the mapper's 1.1**; nothing in the mapper's
+1.0 changes. Q-J1 stays (b) for 1.0 and becomes (b) with (a′), the way back from a contained child to its owner, in
+1.1. Asked: a member the ORM marks as an owner pointer (through the ORM's JSON module, as `OrmJson.ref` marks
+references) is never read from a document and never merged; writing it gives nothing by default, or the owner's
+identity where a view selects it, never the owner as a nested object, so that an owner and its children form no
+cycle in a document (the mapper's 8.5). A document that sets it is refused under strict input rules and ignored with
+a note otherwise.
+
 ### 14.2 The owner's decisions on the ORM's open points (E-O22)
 
 On 8 December 2026 the coordinator put twelve points to the owner; he answered "alles wie empfohlen":
@@ -1175,6 +1202,46 @@ On 8 December 2026 the coordinator put twelve points to the owner; he answered "
 | 11 | Stray folders `C:\tmp_bindings`, `C:\tmp_startup-errors` | To be deleted after a check; they did not exist (checked on C:, D:, under IdeaProjects and Git's root) |
 | 12 | Property Q-P54 | The ORM uses `PropertyPath` (7.1, 7.2) |
 | 13 | XR-O4, the mapper's reference SPI (14.1) | After 1.0, in the mapper's 1.1: the ORM's 1.0 writes `Ref`s as ids and reads none; endpoints that set references wait for it. Decided on a decision card the same day ("Nach 1.0, im Mapper 1.1"), not with the list above |
+| 14 | Q-O15, the other side of a connection (14.3) | Not in 1.0. In 1.1 an owned entity may declare its owner with `@Owner`, set at once on add and remove through a hook in Property 1.1 (XR-O5); the mapper never merges it (XR-O6). Decided on a decision card the same day ("@Owner-Feld im Kind, in 1.1") |
+
+
+### 14.3 The owner pointer of 1.1 (Q-O15, design sketch)
+
+**[D]** for 1.1, **[P]** in its details. An owned entity names its owner:
+
+```scala
+class OrderLine extends Entity:
+  @Owner val order = Property[Option[Order]](None)   // set by the ORM; Some(order) while the line is in order.lines
+  val quantity      = Property(1)
+```
+
+* **What it may point at.** The owner type of the collection that holds the class (3.1 rule 2: exactly one), which is
+  the root or an owned entity above it. `@Owner` on a member of another type, on a root, or on a class held by two
+  collections is a `MappingException` at startup, reported by `ormValidate`. It is never a `Ref`: references between
+  aggregates keep no other side (3.1 rule 3); "the posts of a user" stays a query.
+* **Lists and sets.** Adding an element to an owned `ListProperty` or `SetProperty` sets its `@Owner` to
+  `Some(owner)`; removing it (`remove`, `clear`, `setAll` without it) sets `None`. A move within the list changes
+  nothing. Through XR-O5 this happens inside the mutating call, so code and listeners see it at once, also in a batch.
+* **To-one owned entities** (`Property[Option[Shipment]]`, 3.1): setting `Some(s)` sets `s`'s owner, replacing it sets
+  the previous one's to `None`.
+* **Loading.** An unloaded collection (4.2) holds no elements in memory, so there is nothing to set; when it loads, the
+  session sets the owner while it hydrates each element (`fill`, no events, as the rest of hydration). Setting an owner
+  never reads a collection, so it never loads and never meets `LoadInBatch` (Q-O13). A mutation of an unloaded
+  collection loads it first, as today (Property 7.9), then the hook runs.
+* **Saving.** The member is no column: the foreign key to the owner is the owned row's parent column, which the save
+  writes from containment as today (4.3). The snapshot (3.3) and the diff do not hold it, and a `PropertyChange` never
+  names it. A save checks that every `@Owner` it meets points at the entity that holds it and refuses an application's
+  write that contradicts containment (`IllegalStateException` before any SQL), since the field is the ORM's.
+* **Moving.** Within one aggregate, removing a child from one owner and adding it to another sets the owner twice; the
+  save writes the row's new parent column (a delete and an insert where the owner types differ, 3.1 rule 2).
+* **Queries.** `@Owner` is not a query path in 1.1; a child's way to its owner in SQL stays the parent column. A path
+  through it may follow.
+* **JSON.** The mapper writes nothing for it by default and never reads it (XR-O6).
+* **Platforms.** The hook is synchronous Property code; the JVM, the native image and WebAssembly behave alike (G2).
+
+The migration of the application's 44 `mappedBy` relations: the inverse side of an owned `@OneToMany` becomes
+`@Owner` in the child; an inverse collection across aggregates (`@OneToMany(mappedBy)` on a `@ManyToOne` that becomes
+a `Ref`) becomes a query.
 
 ---
 
@@ -1226,6 +1293,7 @@ field hierarchy), which also gives G4 the application's own query shapes of one 
 | 3 | Schema module, `ormValidate`, `ormVerify`, the sbt plugin | 1 |
 | 4 | Node.js (WebAssembly with JSPI) and native-image conformance, optional CDI, validation, servlet and mapper integrations | 1 and G2. Require G5 for the corresponding web features |
 | 5 | Tenant, locale and translations; inheritance; pilot: one bounded context of the existing application moved over | 2, 3 |
+| 1.1 | `@Owner` (Q-O15, 14.3); the mapper's reference SPI (XR-O4) | Property 1.1 with XR-O5; the mapper's 1.1 with XR-O4 and XR-O6 |
 | Later | Standby reads with `WAIT FOR LSN`; an explicit cache; outbox; `Deferred` values; a pipelined executor; other read shapes | Measurements |
 
 ---
@@ -1267,6 +1335,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O28 | exp | G2: the conformance program on HotSpot, in a native image and on Node.js linked to WebAssembly with JSPI over node-postgres, against its golden file; two interleaved programs | `phase4/evidence/E-O28-g2-conformance.txt`, `conformance/` |
 | E-O29 | code, test | Phase 4: changes of a save, save observers, the validation, CDI, JSON mapper and servlet modules; 11 tests against 19.0 (59 in all) | `phase4/report.md`, `phase4/evidence/E-O29-phase4-tests.txt` |
 | E-O30 | code, test | Phase 5: tenants, localized text, single-table inheritance (6 tests, 65 in all) and the pilot (3 tests) against 19.0; the conformance program equal to its golden file on HotSpot and WebAssembly | `phase5/report.md`, `phase5/evidence/E-O30-phase5-tests.txt`, `../pilot/` |
+| E-O34 | decision | The owner's answer to Q-O15 on a decision card, 2026-12-08: "@Owner-Feld im Kind, in 1.1" ("Das Kind bekommt ein Besitzer-Feld, das beim Hinzufügen/Entfernen sofort gesetzt wird; braucht einen Hook in Property 1.1"), passed on by the coordinator | This document, 3.1, 14, 14.1, 14.3 |
 | E-O33 | measurement | G3-F3: the ORM page's allocation profile after the changes, by first ORM frame and by class (JFR) | `perf-alloc/report.md`, `perf-alloc/evidence/E-O33-alloc-profile-after.txt` |
 | E-O32 | measurement | G3-F3: `g3Bench` before (`9f83a7c`) and after, alternating, four runs pinned under `LOADRUN.lock`: 1.93 to 1.18 MiB per page, page median 1.19–1.24 to 1.07–1.10 of Hibernate's | `perf-alloc/report.md`, `perf-alloc/evidence/E-O32-alloc-before-after.txt` |
 | E-O31 | code, test | Property Policy PP4: the policy's conformance kit (30 worlds, 3780 conditions, 14877 decisions) and the ORM's own policy tests (3 tests, 68 in all) against 19.0; the conformance program equal to its golden file | `pp4/report.md`, `pp4/evidence/E-O31-pp4-tests.txt`, `../policy/` |
@@ -1298,6 +1367,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 
 | Draft | Date | What changed |
 |---|---|---|
+| 0.18 | 2026-12-08 | The owner's decision Q-O15 (E-O34): the owner pointer `@Owner` in 1.1 (14.3), XR-O5 to Property 1.1, XR-O6 to the mapper's 1.1; 1.4 and 3.1 rule 3; 14.2 point 14; the 1.1 row of 15; header |
 | 0.17 | 2026-12-08 | G3-F3, allocation (E-O32, E-O33, `docs/perf-alloc/report.md`): header; G3 and the state in 15; E-O32, E-O33 |
 | 0.16 | 2026-12-08 | The owner's decision on XR-O4 (14.1; 14.2 point 13): after 1.0, in the mapper's 1.1; header |
 | 0.15 | 2026-12-08 | Property Policy PP4 (E-O31, `docs/pp4/report.md`): header; `Ref.id` in 3.2; 10.2; the state in 15; E-O31 |
