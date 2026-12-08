@@ -1,0 +1,193 @@
+# E-O31: Property Policy PP4 on the ORM, 2026-12-08, PostgreSQL 19.0 laboratory (127.0.0.1:54329)
+# sbt --server "pocTests/testFull" (68 tests, 3 of them PolicySuite), "pilotGallery/testFull" (3), Test/compile of all, conformanceCheck (JVM, Wasm, native image) equal to golden
+
+[info] welcome to sbt 2.1.2 (Oracle Corporation Java 25.0.4.1)
+[info] loading project definition from C:\Users\Patrick\IdeaProjects\scala-ee-orm\project
+[info] resolving key references (53499 settings) ...
+[info] set current project to scala-ee-orm-root (in build file:/C:/Users/Patrick/IdeaProjects/scala-ee-orm/)
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by scala.runtime.LazyVals$ (file:/C:/Users/Patrick/.sbt/boot/scala-3.9.0/lib/scala-library.jar)
+WARNING: Please consider reporting this to the maintainers of class scala.runtime.LazyVals$
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+com.anjunar.scalaee.orm.poc.ValidationSuite:
+  + a violation in the root or in an owned element is thrown before any SQL; a valid aggregate is saved 0.103s
+  + validating loads nothing: a collection that is not loaded is skipped, a Ref is not followed 0.025s
+com.anjunar.scalaee.orm.poc.Phase4ServletSuite:
+  + a session per request, closed after it; transactional: committed, or rolled back when the servlet throws 0.1s
+  + an asynchronous request keeps its session until it completes 0.015s
+com.anjunar.scalaee.orm.poc.Phase5Suite:
+  + tenants: the session's tenant is written and constrains loads, collections, queries and deletes 0.036s
+  + tenants: no tenant, no statement; another tenant's root is stale; a reference across tenants is refused 0.012s
+  + localized text: written in the session's locale, read with fallback, queried and bulk-updated per locale 0.012s
+  + inheritance: variants of a root share a table, load as their class, and save together 0.013s
+  + inheritance: an owned hierarchy, references to a base and to a variant, and localized labels 0.016s
+  + inheritance: the schema has the discriminator, its check, and the variants' columns nullable 0.027s
+com.anjunar.scalaee.orm.poc.Phase4Suite:
+  + saveChanges: the root and its elements, inserted, changed, moved and deleted, with old and new values 0.028s
+  + observers: after the statement, after the commit, never after a rollback; a delete too 0.02s
+[policy kit] passed: 30 worlds, 3780 conditions (3540 exact, 240 strict), 14877 decisions compared
+com.anjunar.scalaee.orm.poc.PolicySuite:
+  + A-PP7: the ORM's adapter passes the policy's conformance kit against PostgreSQL 19 1.192s
+  + the store: one statement per prepare, share, unshare, a principal removed 0.011s
+  + A-PP9 and 5.8: the owner through a Ref is read without a load; a search finds by what the caller may read 0.009s
+com.anjunar.scalaee.orm.poc.Phase4CdiSuite:
+  + the request's session: one per request, opened on use, closed with the request 0.107s
+  + @Transactional: commit after the method, rollback when it throws; Saved events after the commit only 0.044s
+com.anjunar.scalaee.orm.poc.Ap0Suite:
+  + the mapping: columns from the types, the snapshot slot is not a property 0.002s
+  + insert a new aggregate: one statement, version 0, the database's values read back 0.018s
+  + load on access: the root alone, the collection on first access, nothing on the second 0.011s
+  + @BatchSize(16): one statement loads the lines of up to 16 orders of the session 0.027s
+  + Ref.get loads on access with the target class's @BatchSize(8) 0.011s
+  + save: the diff in one statement; a second save writes nothing 0.017s
+  + an unloaded collection is not part of the diff; a write to it loads it first 0.009s
+  + stale version: the second writer gets StaleAggregate and writes nothing 0.01s
+  + StaleAggregate between load steps: the root changed before the collection loaded 0.008s
+  + the assertion (5.4): children changed without the root make the save fail as AggregateDamaged, undone 0.01s
+  + NotLoaded after close; LoadInBatch inside Property.batch 0.006s
+  + XR-O2: a listener that reads during the refresh delivery gets LoadInBatch; the next access loads 0.01s
+  + delete: the guard; a referenced root is StillReferenced 0.017s
+  + transaction: a locking load, rollback puts snapshot and version back 0.014s
+  + saveAll: three new orders in one statement, three changed ones in another 0.013s
+  + saveAll is all or nothing: one stale root, StaleAggregate names it, nothing written 0.138s
+  + values: a set as text[], a map as jsonb, a list as text[]; masked updates touch only what changed 0.021s
+  + refresh: the database's state overwrites the instance; collections unloaded again 0.02s
+  + retrying: a stale attempt runs the block again from the database's state 0.012s
+com.anjunar.scalaee.orm.poc.Phase3Suite:
+  + the derived schema, created, reads back from the catalogue without a difference 0.024s
+  + constraints: deferrable positions, an enum check, cascading ownership, foreign keys, their names 0.011s
+  + drift: safe changes applied in one transaction, unsafe ones left to plan 0.039s
+  + renames by stable id: a member, then the class's table; the data stays 0.059s
+  + ormValidate: stable codes for what cannot be mapped; the Order slice passes 0.023s
+  + ormVerify: every statement of every root prepared against the database; the schema compared 0.118s
+com.anjunar.scalaee.orm.poc.Phase2Suite:
+  + where and orderBy: one statement, roots in the identity map, collections unloaded 0.024s
+  + navigation: a reference's get is a left join, reused for the same route 0.01s
+  + Option, the owned to-one entity, isIn, like and the boolean operators 0.009s
+  + exists over owned collections, two levels deep and through a reference 0.015s
+  + a collection outside exists, and ill-typed or misused paths, are refused 0.003s
+  + projections: tuples, grouping, aggregates, a single column 0.023s
+  + explicit joins: along a reference, on any condition, a self-join; projections over both 0.012s
+  + sql fragments: arguments bound, never spliced, as condition, expression and statement 0.026s
+  + G4: building and compiling queries constructs no entity and sends nothing; wrong joins and rows do not compile 0.004s
+  + keyset paging: a total order, no row twice, none left out 0.04s
+  + bulk update bumps the version: an instance loaded before is stale; bulk delete cascades 0.019s
+com.anjunar.scalaee.orm.poc.Phase4JsonSuite:
+  + write: what the view selects, references as ids 0.039s
+  + merge: held children by id, a new child where permitted, a foreign child refused; resolver rounds counted 0.038s
+  + references are read-only by default; the resolver finds roots in one statement per class and round 0.011s
+com.anjunar.scalaee.orm.poc.Phase1Suite:
+  + insert: three levels, a set and a to-one entity in one statement 0.023s
+  + load: the to-one entity with its owner; deeper collections on access, chunked by @BatchSize 0.013s
+  + save: changes at every level, a removed line with its discounts, in one statement 0.015s
+  + the to-one entity: None deletes it with its parcels, a new one is inserted 0.013s
+  + unloaded deeper collections are not part of the diff; a write to one loads it first 0.011s
+  + the assertion below the first level: a discount gone behind the version's back is AggregateDamaged 0.01s
+  + StaleAggregate on a deeper load step: the root changed after the owner was loaded 0.009s
+  + an owned entity does not move between owners (3.1 rule 2) 0.025s
+  + readOnly: loads on access as usual, save refuses the aggregate 0.013s
+  + validation runs before any SQL (8.3) 0.009s
+  + Uuid7: version 7, RFC variant, ascending within a millisecond 0.008s
+  + @Embedded: prefixed columns of the owner, merged into, masked like the owner's own 0.005s
+[info] passed: total 11, failed 0, errors 0, passed 11, cached 0
+[info] passed: total 11, failed 0, errors 0, passed 11, cached 0
+[success] elapsed time: 8 s, cache 81%, 56 disk cache hits, 13 onsite tasks
+[info] [pilotGallery] compiling 2 Scala sources to C:\Users\Patrick\IdeaProjects\scala-ee-orm\target\out\jvm\scala-3.9.0\scala-ee-orm-pilot-gallery\classes ...
+[info] [pilotGallery] done compiling
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_pilot_gallery]: classes=7 written=0 unchanged=11 deleted=0 warnings=0 infos=1 encoded-bytes=7802 generator-ms=1259 type-infos=25 type-bytes=3013 in 1356 ms (class loader, new, layout ${OUT}/jvm/scala-3.9.0/scala-ee-orm-pilot-gallery/src_managed/reflect;${OUT}/jvm/scala-3.9.0/scala-ee-orm-pilot-gallery/resource_managed/reflect;${OUT}/jvm/scala-3.9.0/scala-ee-orm-pilot-gallery/reflect-diagnostics/reflect;${OUT}/jvm/scala-3.9.0/scala-ee-orm-pilot-gallery/reflect-archive/com_anjunar_scala_ee_orm_pilot_gallery.zip)
+[info] [reflection] info R122 com/anjunar/scalaee/orm/pilot/gallery/GalleryImage.tasty: 3 classes are outside the selection and not described (reflectionScope Annotated, reflectionInclude, reflectionExclude, @unreflected): com.anjunar.scalaee.orm.pilot.gallery.GalleryImage, com.anjunar.scalaee.orm.pilot.gallery.GalleryMediaReferences, com.anjunar.scalaee.orm.pilot.gallery.GallerySearch
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_pilot_gallery]: first read of 0 written files (0 bytes) in 4 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_pilot_gallery]: declared the output archive (11411 bytes) in 1 ms; body 1365 ms
+[info] [pilotGallery] compiling 1 Scala source to C:\Users\Patrick\IdeaProjects\scala-ee-orm\target\out\jvm\scala-3.9.0\scala-ee-orm-pilot-gallery\test-classes ...
+[info] [pilotGallery] done compiling
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_pilot_gallery_test]: classes=0 written=0 unchanged=0 deleted=0 warnings=0 infos=1 encoded-bytes=31 generator-ms=394 type-infos=0 type-bytes=0 in 395 ms (class loader, cached, layout ${OUT}/jvm/scala-3.9.0/scala-ee-orm-pilot-gallery/src_managed/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-pilot-gallery/resource_managed/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-pilot-gallery/reflect-diagnostics/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-pilot-gallery/reflect-archive/com_anjunar_scala_ee_orm_pilot_gallery_test.zip)
+[info] [reflection] info R122 com/anjunar/scalaee/orm/pilot/gallery/GalleryPilotSuite.tasty: 1 classes are outside the selection and not described (reflectionScope Annotated, reflectionInclude, reflectionExclude, @unreflected): com.anjunar.scalaee.orm.pilot.gallery.GalleryPilotSuite
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_pilot_gallery_test]: first read of 0 written files (0 bytes) in 0 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_pilot_gallery_test]: declared the output archive (395 bytes) in 0 ms; body 396 ms
+WARNING: A terminally deprecated method in sun.misc.Unsafe has been called
+WARNING: sun.misc.Unsafe::objectFieldOffset has been called by scala.runtime.LazyVals$ (file:/C:/Users/Patrick/.sbt/boot/scala-3.9.0/lib/scala-library.jar)
+WARNING: Please consider reporting this to the maintainers of class scala.runtime.LazyVals$
+WARNING: sun.misc.Unsafe::objectFieldOffset will be removed in a future release
+com.anjunar.scalaee.orm.pilot.gallery.GalleryPilotSuite:
+  + the application's queries, per tenant 0.14s
+  + a picture with its fields of three kinds, in two locales 0.031s
+  + the schema keeps the application's names and stable ids 0.024s
+[info] passed: total 1, failed 0, errors 0, passed 1, cached 0
+[info] passed: total 1, failed 0, errors 0, passed 1, cached 0
+[success] elapsed time: 9 s, cache 74%, 23 disk cache hits, 8 onsite tasks
+[info] [apiJS] compiling 1 Scala source to C:\Users\Patrick\IdeaProjects\scala-ee-orm\target\out\sjs1\scala-3.9.0\scala-ee-orm-api\classes ...
+[info] [apiJS] done compiling
+[info] [apiJS] compiling 1 Scala source to C:\Users\Patrick\IdeaProjects\scala-ee-orm\target\out\sjs1\scala-3.9.0\scala-ee-orm-api\classes ...
+[info] [apiJS] done compiling
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_api]: classes=13 written=2 unchanged=15 deleted=0 warnings=0 infos=1 encoded-bytes=7628 generator-ms=463 type-infos=16 type-bytes=1838 in 464 ms (class loader, cached, layout ${OUT}/sjs1/scala-3.9.0/scala-ee-orm-api/src_managed/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-api/resource_managed/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-api/reflect-diagnostics/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-api/reflect-archive/com_anjunar_scala_ee_orm_api.zip)
+[info] [reflection] info R122 com/anjunar/scalaee/orm/AggregateDamaged.tasty: 38 classes are outside the selection and not described (reflectionScope Annotated, reflectionInclude, reflectionExclude, @unreflected): com.anjunar.scalaee.orm.AggregateDamaged, com.anjunar.scalaee.orm.Assign, com.anjunar.scalaee.orm.CommitUnknown, com.anjunar.scalaee.orm.DatabaseError, com.anjunar.scalaee.orm.Dsl$package, com.anjunar.scalaee.orm.Expr, com.anjunar.scalaee.orm.Expr, com.anjunar.scalaee.orm.Expr.Path, com.anjunar.scalaee.orm.Expr.Value, com.anjunar.scalaee.orm.Expr.Aggregate, com.anjunar.scalaee.orm.Expr.Function, com.anjunar.scalaee.orm.Expr.Key, com.anjunar.scalaee.orm.Expr.Raw, com.anjunar.scalaee.orm.Expr.Tuple, com.anjunar.scalaee.orm.Fragment, com.anjunar.scalaee.orm.Fragment, com.anjunar.scalaee.orm.LoadInBatch, com.anjunar.scalaee.orm.MappingException, com.anjunar.scalaee.orm.NotFound, com.anjunar.scalaee.orm.NotLoaded, ...
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_api_test]: classes=0 written=0 unchanged=0 deleted=0 warnings=0 infos=0 encoded-bytes=31 generator-ms=1 type-infos=0 type-bytes=0 in 360 ms (class loader, cached, layout ${OUT}/jvm/scala-3.9.0/scala-ee-orm-api/src_managed/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-api/resource_managed/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-api/reflect-diagnostics/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-api/reflect-archive/com_anjunar_scala_ee_orm_api_test.zip)
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_api_test]: first read of 0 written files (0 bytes) in 0 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_api_test]: declared the output archive (214 bytes) in 0 ms; body 362 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_api]: first read of 2 written files (3808 bytes) in 13 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_api]: declared the output archive (14513 bytes) in 7 ms; body 486 ms
+[info] [apiJS] compiling 1 Scala source to C:\Users\Patrick\IdeaProjects\scala-ee-orm\target\out\sjs1\scala-3.9.0\scala-ee-orm-api\reflect-classes ...
+[info] [apiJS] done compiling
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_api_test]: classes=0 written=0 unchanged=0 deleted=0 warnings=0 infos=0 encoded-bytes=31 generator-ms=2 type-infos=0 type-bytes=0 in 3 ms (class loader, cached, layout ${OUT}/sjs1/scala-3.9.0/scala-ee-orm-api/src_managed/reflect-test;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-api/resource_managed/reflect-test;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-api/reflect-diagnostics/reflect-test;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-api/reflect-archive/com_anjunar_scala_ee_orm_api_test.zip)
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_api_test]: first read of 0 written files (0 bytes) in 0 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_api_test]: declared the output archive (214 bytes) in 2 ms; body 6 ms
+[info] [coreJS] compiling 3 Scala sources to C:\Users\Patrick\IdeaProjects\scala-ee-orm\target\out\sjs1\scala-3.9.0\scala-ee-orm-core\classes ...
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy_test]: classes=0 written=0 unchanged=0 deleted=0 warnings=0 infos=0 encoded-bytes=31 generator-ms=5 type-infos=0 type-bytes=0 in 6 ms (class loader, cached, layout ${OUT}/jvm/scala-3.9.0/scala-ee-orm-policy/src_managed/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-policy/resource_managed/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-policy/reflect-diagnostics/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-policy/reflect-archive/com_anjunar_scala_ee_orm_policy_test.zip)
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy_test]: first read of 0 written files (0 bytes) in 0 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy_test]: declared the output archive (220 bytes) in 17 ms; body 29 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_cdi_test]: classes=0 written=0 unchanged=0 deleted=0 warnings=0 infos=0 encoded-bytes=31 generator-ms=2 type-infos=0 type-bytes=0 in 4 ms (class loader, cached, layout ${OUT}/jvm/scala-3.9.0/scala-ee-orm-cdi/src_managed/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-cdi/resource_managed/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-cdi/reflect-diagnostics/reflect-test;${OUT}/jvm/scala-3.9.0/scala-ee-orm-cdi/reflect-archive/com_anjunar_scala_ee_orm_cdi_test.zip)
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_cdi_test]: first read of 0 written files (0 bytes) in 0 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_cdi_test]: declared the output archive (214 bytes) in 1 ms; body 7 ms
+[info] [coreJS] done compiling
+[info] [policyJS] compiling 3 Scala sources to C:\Users\Patrick\IdeaProjects\scala-ee-orm\target\out\sjs1\scala-3.9.0\scala-ee-orm-policy\classes ...
+[info] [jsonMapperJS] compiling 1 Scala source to C:\Users\Patrick\IdeaProjects\scala-ee-orm\target\out\sjs1\scala-3.9.0\scala-ee-orm-json-mapper\classes ...
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_cdi]: classes=5 written=0 unchanged=10 deleted=0 warnings=0 infos=1 encoded-bytes=4485 generator-ms=1221 type-infos=8 type-bytes=982 in 1222 ms (class loader, cached, layout ${OUT}/sjs1/scala-3.9.0/scala-ee-orm-cdi/src_managed/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-cdi/resource_managed/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-cdi/reflect-diagnostics/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-cdi/reflect-archive/com_anjunar_scala_ee_orm_cdi.zip)
+[info] [reflection] info R122 com/anjunar/scalaee/orm/cdi/CdiSaveEvents.tasty: 3 classes are outside the selection and not described (reflectionScope Annotated, reflectionInclude, reflectionExclude, @unreflected): com.anjunar.scalaee.orm.cdi.CdiSaveEvents, com.anjunar.scalaee.orm.cdi.OrmExtension, com.anjunar.scalaee.orm.cdi.Saved
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_cdi]: first read of 0 written files (0 bytes) in 3 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_cdi]: declared the output archive (8941 bytes) in 1 ms; body 1228 ms
+[info] [jsonMapperJS] done compiling
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_cdi_test]: classes=0 written=0 unchanged=0 deleted=0 warnings=0 infos=0 encoded-bytes=31 generator-ms=1 type-infos=0 type-bytes=0 in 1 ms (class loader, cached, layout ${OUT}/sjs1/scala-3.9.0/scala-ee-orm-cdi/src_managed/reflect-test;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-cdi/resource_managed/reflect-test;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-cdi/reflect-diagnostics/reflect-test;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-cdi/reflect-archive/com_anjunar_scala_ee_orm_cdi_test.zip)
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_cdi_test]: first read of 0 written files (0 bytes) in 0 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_cdi_test]: declared the output archive (214 bytes) in 0 ms; body 3 ms
+[info] [policyJS] done compiling
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy]: classes=1 written=0 unchanged=5 deleted=0 warnings=0 infos=1 encoded-bytes=1105 generator-ms=903 type-infos=12 type-bytes=1656 in 905 ms (class loader, cached, layout ${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/src_managed/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/resource_managed/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/reflect-diagnostics/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/reflect-archive/com_anjunar_scala_ee_orm_policy.zip)
+[info] [reflection] info R122 com/anjunar/scalaee/orm/policy/OrmReferences.tasty: 3 classes are outside the selection and not described (reflectionScope Annotated, reflectionInclude, reflectionExclude, @unreflected): com.anjunar.scalaee.orm.policy.OrmReferences, com.anjunar.scalaee.orm.policy.PolicyConditions, com.anjunar.scalaee.orm.policy.PolicySharings
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy]: first read of 0 written files (0 bytes) in 28 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy]: declared the output archive (3799 bytes) in 30 ms; body 966 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy_test]: classes=0 written=0 unchanged=0 deleted=0 warnings=0 infos=0 encoded-bytes=31 generator-ms=4 type-infos=0 type-bytes=0 in 4 ms (class loader, cached, layout ${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/src_managed/reflect-test;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/resource_managed/reflect-test;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/reflect-diagnostics/reflect-test;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-policy/reflect-archive/com_anjunar_scala_ee_orm_policy_test.zip)
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy_test]: first read of 0 written files (0 bytes) in 0 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_policy_test]: declared the output archive (220 bytes) in 2 ms; body 9 ms
+[success] elapsed time: 21 s, cache 61%, 93 disk cache hits, 59 onsite tasks, 4 errors
+[info] [conformance] compiling 1 Scala source to C:\Users\Patrick\IdeaProjects\scala-ee-orm\target\out\jvm\scala-3.9.0\scala-ee-orm-conformance\classes ...
+[info] [conformanceJS] compiling 1 Scala source to C:\Users\Patrick\IdeaProjects\scala-ee-orm\target\out\sjs1\scala-3.9.0\scala-ee-orm-conformance\classes ...
+[info] [conformance] done compiling
+[info] [conformanceJS] done compiling
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_conformance]: classes=8 written=0 unchanged=12 deleted=0 warnings=0 infos=1 encoded-bytes=6834 generator-ms=181 type-infos=28 type-bytes=3486 in 181 ms (class loader, cached, layout ${OUT}/jvm/scala-3.9.0/scala-ee-orm-conformance/src_managed/reflect;${OUT}/jvm/scala-3.9.0/scala-ee-orm-conformance/resource_managed/reflect;${OUT}/jvm/scala-3.9.0/scala-ee-orm-conformance/reflect-diagnostics/reflect;${OUT}/jvm/scala-3.9.0/scala-ee-orm-conformance/reflect-archive/com_anjunar_scala_ee_orm_conformance.zip)
+[info] [reflection] info R122 com/anjunar/scalaee/orm/conformance/Conformance.tasty: 1 classes are outside the selection and not described (reflectionScope Annotated, reflectionInclude, reflectionExclude, @unreflected): com.anjunar.scalaee.orm.conformance.Conformance
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_conformance]: first read of 0 written files (0 bytes) in 13 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_conformance]: declared the output archive (11490 bytes) in 0 ms; body 196 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_conformance]: classes=8 written=0 unchanged=12 deleted=0 warnings=0 infos=1 encoded-bytes=6834 generator-ms=179 type-infos=28 type-bytes=3486 in 253 ms (class loader, cached, layout ${OUT}/sjs1/scala-3.9.0/scala-ee-orm-conformance/src_managed/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-conformance/resource_managed/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-conformance/reflect-diagnostics/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-conformance/reflect-archive/com_anjunar_scala_ee_orm_conformance.zip)
+[info] [reflection] info R122 com/anjunar/scalaee/orm/conformance/Conformance.tasty: 1 classes are outside the selection and not described (reflectionScope Annotated, reflectionInclude, reflectionExclude, @unreflected): com.anjunar.scalaee.orm.conformance.Conformance
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_conformance]: first read of 0 written files (0 bytes) in 1 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_conformance]: declared the output archive (11490 bytes) in 0 ms; body 256 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_conformance_wasm]: classes=1 written=0 unchanged=5 deleted=0 warnings=0 infos=0 encoded-bytes=585 generator-ms=121 type-infos=8 type-bytes=860 in 121 ms (class loader, cached, layout ${OUT}/sjs1/scala-3.9.0/scala-ee-orm-conformance-wasm/src_managed/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-conformance-wasm/resource_managed/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-conformance-wasm/reflect-diagnostics/reflect;${OUT}/sjs1/scala-3.9.0/scala-ee-orm-conformance-wasm/reflect-archive/com_anjunar_scala_ee_orm_conformance_wasm.zip)
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_conformance_wasm]: first read of 0 written files (0 bytes) in 2 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_conformance_wasm]: declared the output archive (3253 bytes) in 15 ms; body 140 ms
+[info] reflectionModuleList[conformanceWasm/compile]: modules=3 written=0 problems=0 ids=com_anjunar_scala_ee_orm_api,com_anjunar_scala_ee_orm_conformance,com_anjunar_scala_ee_orm_conformance_wasm
+[info] [conformanceWasm] compiling 1 Scala source to C:\Users\Patrick\IdeaProjects\scala-ee-orm\target\out\sjs1\scala-3.9.0\scala-ee-orm-conformance-wasm\reflect-link-classes ...
+[info] [conformanceWasm] done compiling
+[info] Fast optimizing C:\Users\Patrick\IdeaProjects\scala-ee-orm\target\out\sjs1\scala-3.9.0\scala-ee-orm-conformance-wasm\scala-ee-orm-conformance-wasm-fastopt
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_conformance_jvm]: classes=1 written=0 unchanged=5 deleted=0 warnings=0 infos=0 encoded-bytes=579 generator-ms=328 type-infos=8 type-bytes=860 in 329 ms (class loader, cached, layout ${OUT}/jvm/scala-3.9.0/scala-ee-orm-conformance-jvm/src_managed/reflect;${OUT}/jvm/scala-3.9.0/scala-ee-orm-conformance-jvm/resource_managed/reflect;${OUT}/jvm/scala-3.9.0/scala-ee-orm-conformance-jvm/reflect-diagnostics/reflect;${OUT}/jvm/scala-3.9.0/scala-ee-orm-conformance-jvm/reflect-archive/com_anjunar_scala_ee_orm_conformance_jvm.zip)
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_conformance_jvm]: first read of 0 written files (0 bytes) in 2 ms
+[info] reflectionGenerate[com_anjunar_scala_ee_orm_conformance_jvm]: declared the output archive (3240 bytes) in 1 ms; body 333 ms
+[info] [conformance] jvm: exit 0, 19 lines
+[info] [conformance] wasm: exit 0, 20 lines
+[info] [conformance] native-image-build: exit 0, 73 lines
+[info] [conformance] native-image build in 46687 ms
+[info] [conformance] native-image: exit 0, 19 lines
+[info] [conformance] jvm: 19 lines equal to golden.txt
+[info] [conformance] wasm: 19 lines equal to golden.txt
+[info] [conformance] wasm: wasm: two interleaved turns, results equal true, the second started before the first ended true
+[info] [conformance] native-image: 19 lines equal to golden.txt
+[info] [conformance] result: PASS
+[success] elapsed time: 56 s, cache 64%, 48 disk cache hits, 26 onsite tasks, 5 errors

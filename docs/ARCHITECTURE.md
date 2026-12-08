@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.14 · 8 December 2026**
+**Draft 0.15 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -21,7 +21,7 @@ of any fixed depth with owned lists, sets and to-one entities, value arrays, `js
 `retrying`, read-only sessions, validation before SQL, and `plan_cache_mode = force_generic_plan` for the ORM's
 connections (5.5 point 3). Draft 0.9 records phase 2 on the JVM (`docs/phase2/report.md`, E-O21, E-O22): the query language of 7 with
 joins, projections, keyset paging, `sql"…"` and bulk statements, G4 met for queries, and the owner's twelve decisions
-of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. Draft 0.12 records G3 on loopback (`docs/g3/report.md`, E-O23, E-O27). Draft 0.13 records phase 4 (`docs/phase4/report.md`, E-O28, E-O29): the same `Session` on Node.js linked to WebAssembly and in a native image (G2 for the runtimes), the changes `save` returns, save observers, and the validation, CDI, JSON mapper and servlet modules. Draft 0.14 records phase 5 (`docs/phase5/report.md`, E-O30): tenants (8.1), localized text (8.2), single-table inheritance (3.5) and the pilot, the application's gallery ported under `pilot/`. The database experiments belong to draft 0.2. The new evidence comes from
+of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. Draft 0.12 records G3 on loopback (`docs/g3/report.md`, E-O23, E-O27). Draft 0.13 records phase 4 (`docs/phase4/report.md`, E-O28, E-O29): the same `Session` on Node.js linked to WebAssembly and in a native image (G2 for the runtimes), the changes `save` returns, save observers, and the validation, CDI, JSON mapper and servlet modules. Draft 0.14 records phase 5 (`docs/phase5/report.md`, E-O30): tenants (8.1), localized text (8.2), single-table inheritance (3.5) and the pilot, the application's gallery ported under `pilot/`. Draft 0.15 records Property Policy's PP4 on the ORM (`docs/pp4/report.md`, E-O31): the module `scala-ee-orm-policy` (XR-PP2), and `Ref.id` a stored value. The database experiments belong to draft 0.2. The new evidence comes from
 the sibling projects (E-O11 to E-O13), and the integrated ORM still needs the tests in section 15.
 [Draft 0.1](Scala-EE-ORM-Architecture.md) is preserved for comparison in Appendix A.
 
@@ -246,7 +246,7 @@ Roots are found as `registry.subtypesOf[Root]` (Reflection 9.4); no annotation i
 
 ```scala
 sealed trait Ref[T <: Root]:
-  def id: Option[UUID]
+  val id: Option[UUID]                // a stored value, so that a policy's owner path reads it (E-O31)
   def get: T                       // the target, loaded on first access through the session (4.2, Q-O14)
 object Ref:
   def empty[T <: Root]: Ref[T]     // no target: a NULL foreign key
@@ -983,6 +983,7 @@ proxies and the resolver is still to be tested (P4-F1).
 | `scala-ee-orm-cdi`, `-validation` | JVM, Scala.js | Optional request session, `@Transactional`, save events (8.4) and validation hooks (8.3). **[V]** (E-O29) |
 | `scala-ee-orm-json-mapper` | JVM, Scala.js | Optional identity registration, resolver, view integration and proposed reference adapter (4.3.1). Depends on the mapper, which remains independent of ORM. **[V]** (E-O29) |
 | `scala-ee-orm-servlet` | JVM, Scala.js on Node.js | Optional request setup and cleanup (Servlet XR-S7). The servlet container stays independent of ORM. **[V]** (E-O29) |
+| `scala-ee-orm-policy` | JVM, Scala.js | Optional Property Policy adapter (policy XR-PP2): the sharing store and its loader, conditions as predicates and masked expressions, `Ref` as a reference wrapper. **[V]** (E-O31, `docs/pp4/report.md`) |
 
 The execution boundary carries statement text, typed text parameters and text rows. The platform adapter
 also owns leasing and transaction control over the application's `DataSource` or `pg.Pool`. The shared core
@@ -1212,7 +1213,7 @@ is used since draft 0.10 (E-O24). Phase 3 is done on the JVM (`docs/phase3/repor
 loopback (`docs/g3/report.md`). Phase 4 is done (`docs/phase4/report.md`, E-O28, E-O29): G2 met for the runtimes, the
 integrations built and tested on the JVM. Phase 5 is done (`docs/phase5/report.md`, E-O30): tenants, localized text,
 single-table inheritance, and the pilot (`pilot/gallery`, the application's gallery with its queries, tenants, locales and
-field hierarchy), which also gives G4 the application's own query shapes of one context (P2-F8). The phases of 1.0 are done.
+field hierarchy), which also gives G4 the application's own query shapes of one context (P2-F8). The phases of 1.0 are done. Property Policy's PP4 is done on the ORM (`docs/pp4/report.md`, E-O31): the policy's conformance kit passes against PostgreSQL 19.
 
 ### Implementation phases
 
@@ -1264,6 +1265,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O28 | exp | G2: the conformance program on HotSpot, in a native image and on Node.js linked to WebAssembly with JSPI over node-postgres, against its golden file; two interleaved programs | `phase4/evidence/E-O28-g2-conformance.txt`, `conformance/` |
 | E-O29 | code, test | Phase 4: changes of a save, save observers, the validation, CDI, JSON mapper and servlet modules; 11 tests against 19.0 (59 in all) | `phase4/report.md`, `phase4/evidence/E-O29-phase4-tests.txt` |
 | E-O30 | code, test | Phase 5: tenants, localized text, single-table inheritance (6 tests, 65 in all) and the pilot (3 tests) against 19.0; the conformance program equal to its golden file on HotSpot and WebAssembly | `phase5/report.md`, `phase5/evidence/E-O30-phase5-tests.txt`, `../pilot/` |
+| E-O31 | code, test | Property Policy PP4: the policy's conformance kit (30 worlds, 3780 conditions, 14877 decisions) and the ORM's own policy tests (3 tests, 68 in all) against 19.0; the conformance program equal to its golden file | `pp4/report.md`, `pp4/evidence/E-O31-pp4-tests.txt`, `../policy/` |
 | E-O15 | decision | The owner's answers of 2026-12-08: Q-O7 ("Eine Collection sollte immer 0 sein, bis man drauf zugreift …"), Q-O12 "B", Q-O13 and Q-O14 "ja passt" (as recommended), passed on by the coordinator | This document, 4.2 and 14 |
 | E-O13 | doc, report | Servlet Q-S1, contracts A–C, request setup, XR-S3 and XR-S7. S0 experiment 1 exercised the shared core on four targets. It included no ORM driver | [Decisions](../../scala-ee-servlet/docs/evidence/E-S3-owner-decisions.md), [Servlet 7.3 and 12.5–12.6](../../scala-ee-servlet/docs/ARCHITECTURE.md), [S0 results](../../scala-ee-servlet/docs/s0/evidence/exp1/summary.txt) |
 
@@ -1292,6 +1294,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 
 | Draft | Date | What changed |
 |---|---|---|
+| 0.15 | 2026-12-08 | Property Policy PP4 (E-O31, `docs/pp4/report.md`): header; `Ref.id` in 3.2; 10.2; the state in 15; E-O31 |
 | 0.14 | 2026-12-08 | Phase 5 (E-O30, `docs/phase5/report.md`): header; 3.5, 8.1, 8.2 verified with what is built; the state in 15; E-O30 |
 | 0.13 | 2026-12-08 | Phase 4 (E-O28, E-O29, `docs/phase4/report.md`): header; 4.3 and 4.3.1 verified with what is built; 8.3 and 8.4 verified; 10.1.3; 10.2; G2 and the state in 15 |
 | 0.12 | 2026-12-08 | G3 on loopback (E-O23, E-O27, `docs/g3/report.md`): header; A-O7 verified for the client; G3 and the state in 15 |

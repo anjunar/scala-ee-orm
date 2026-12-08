@@ -14,7 +14,8 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   */
 @reflect
 sealed trait Ref[T <: Root]:
-  def id: Option[UUID]
+  /** The target's id: a stored value, so that a policy's owner path reads it without loading (Property Policy 5.8, XR-PP2). */
+  val id: Option[UUID]
   def isEmpty: Boolean = id.isEmpty
   def isLoaded: Boolean
 
@@ -23,14 +24,14 @@ sealed trait Ref[T <: Root]:
 
 object Ref:
   private object EmptyRef extends Ref[Nothing]:
-    def id: Option[UUID]   = None
+    val id: Option[UUID]   = None
     def isLoaded: Boolean  = false
     def get: Nothing       = throw new NotLoaded("Ref.empty", "an empty reference has no target")
     override def toString  = "Ref.empty"
 
   /** A target known by its key. `loader` is the session that read it (not part of the value). */
   private[orm] final class ById[T <: Root](key: UUID, loader: Option[UUID => T]) extends Ref[T]:
-    def id: Option[UUID]  = Some(key)
+    val id: Option[UUID]  = Some(key)
     def isLoaded: Boolean = false
     def get: T = loader match
       case Some(load) => load(key)
@@ -43,7 +44,7 @@ object Ref:
 
   /** A target at hand. */
   private[orm] final class Loaded[T <: Root](target: T) extends Ref[T]:
-    def id: Option[UUID]  = Some(target.id.get)
+    val id: Option[UUID]  = Some(target.id.get)
     def isLoaded: Boolean = true
     def get: T            = target
     override def equals(other: Any): Boolean = other match
