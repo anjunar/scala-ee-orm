@@ -297,6 +297,9 @@ taken at `BEGIN`, so a transaction fails or waits there rather than halfway.
 
 ## 9. Decisions for the owner
 
+**[D]** All four as recommended, by the owner's delegation of 2026-12-08, 14:44 ("Kläre so viel wie möglich selbst … nur wenn
+es wirklich harte Entscheidungen sind bitte fragen").
+
 | # | Question | Recommendation |
 |---|---|---|
 | Q-UOW1 | How `@Transactional` gets options | **Separate bindings** (`@RequiresNew`, `@ReadOnly`, `@TransactionTimeout`, `@IsolationLevel`) beside the unchanged `@Transactional`: compatible with 1.0, one interceptor. The alternative is a new annotation with members (`@Tx(propagation = …, readOnly = …)`), which is more compact but a second way to say the same |
