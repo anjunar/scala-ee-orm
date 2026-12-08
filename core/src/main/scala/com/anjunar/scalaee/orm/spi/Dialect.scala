@@ -1,0 +1,48 @@
+package com.anjunar.scalaee.orm.spi
+
+import com.anjunar.scalaee.orm.core.{AggregateStatements, EntityMapping, PostgresDialect, QueryCompiler, SchemaDef}
+
+/** The SQL a database speaks (Q-O16, 14.4): the statements of an aggregate, the rendering of queries, the binding of
+  * parameters, the meaning of failures and the schema's DDL. `Database(source, dialect = …)` takes one; PostgreSQL is
+  * the default and, in 1.0, the only one. The public API (entities, `Session`, the query DSL, the exceptions) names no
+  * dialect; `sql"…"`, `Session.rows` and `DatabaseError.sqlState` are the database's own by nature.
+  *
+  * This interface is the seam SQLite's module of 1.1 implements, together with its own [[ConnectionSource]]. Its members
+  * name the ORM's mapping model and are not frozen with 1.0's API: 1.1 may change them, which only the ORM's own
+  * dialect modules implement.
+  */
+trait Dialect:
+  /** `"postgresql"`, `"sqlite"`. */
+  def name: String
+  def statements(root: EntityMapping, locales: Seq[String]): AggregateStatements
+  def compiler(root: EntityMapping, locales: Seq[String]): QueryCompiler
+  /** The text a session sends for `sql` with `params` parameters before the tenant and the locale tokens (8.1, 8.2),
+    * and whether the tenant and the locale are used.
+    */
+  def bind(sql: String, params: Int): (String, Boolean, Boolean)
+  /** The placeholder of the `i`th parameter (from 1) in a `sql"…"` fragment's text. */
+  def placeholder(i: Int): String
+  /** A select that answers each row of `select` as one JSON object of text, keyed by column name (`Session.rows`). */
+  def rowsAsJson(select: String): String
+  /** Ids as the one parameter of `loadRoots` and of a load step (4.2). */
+  def ids(ids: Iterable[java.util.UUID]): String
+  def failure(f: SqlFailure): FailureKind
+  /** The statements that create `schema` in an empty database (9). */
+  def create(schema: SchemaDef): Vector[String]
+  /** Drops a table and what depends on it, if it exists. */
+  def dropTable(table: String): String
+
+object Dialect:
+  /** PostgreSQL 19 (11), the default. */
+  val postgresql: Dialect = PostgresDialect
+
+/** What a database failure means to the ORM (4.6). */
+enum FailureKind:
+  /** The save's assertion (5.4): a count differed from the diff; `AggregateDamaged` or a stale root of `saveAll`. */
+  case AssertionFailed
+  /** A foreign key was violated: on delete, `StillReferenced`. */
+  case ForeignKey
+  /** A unique constraint was violated: `UniqueViolation`. */
+  case Unique
+  /** Anything else: `DatabaseError` with the database's code. */
+  case Other

@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.19 · 8 December 2026**
+**Draft 0.20 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -21,7 +21,7 @@ of any fixed depth with owned lists, sets and to-one entities, value arrays, `js
 `retrying`, read-only sessions, validation before SQL, and `plan_cache_mode = force_generic_plan` for the ORM's
 connections (5.5 point 3). Draft 0.9 records phase 2 on the JVM (`docs/phase2/report.md`, E-O21, E-O22): the query language of 7 with
 joins, projections, keyset paging, `sql"…"` and bulk statements, G4 met for queries, and the owner's twelve decisions
-of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. Draft 0.12 records G3 on loopback (`docs/g3/report.md`, E-O23, E-O27). Draft 0.13 records phase 4 (`docs/phase4/report.md`, E-O28, E-O29): the same `Session` on Node.js linked to WebAssembly and in a native image (G2 for the runtimes), the changes `save` returns, save observers, and the validation, CDI, JSON mapper and servlet modules. Draft 0.14 records phase 5 (`docs/phase5/report.md`, E-O30): tenants (8.1), localized text (8.2), single-table inheritance (3.5) and the pilot, the application's gallery ported under `pilot/`. Draft 0.15 records Property Policy's PP4 on the ORM (`docs/pp4/report.md`, E-O31): the module `scala-ee-orm-policy` (XR-PP2), and `Ref.id` a stored value. Draft 0.16 records the owner's decision on XR-O4 (14.1, 14.2): the mapper's reference SPI comes after 1.0, in the mapper's 1.1. Draft 0.17 records G3-F3 (`docs/perf-alloc/report.md`, E-O32, E-O33): the page allocates 39 % less, 1.9 instead of 3.1 times Hibernate's bytes, and its median is about 10 % shorter. Draft 0.18 records the owner's decision Q-O15 (14.2 point 14, 14.3): in 1.1 an owned entity may name its owner with `@Owner`, set at once when it is added to or removed from its owner's collection; this needs a synchronous hook in Property 1.1 (XR-O5) and a rule in the mapper's 1.1 (XR-O6). 1.0 is unchanged. Draft 0.19 asks Q-O16 (14, 14.4): the owner wants SQLite beside PostgreSQL; the analysis proposes a dialect SPI, keeps the public API free of dialects, and recommends SQLite as a module of 1.1 with the SPI's seams settled before 1.0. The database experiments belong to draft 0.2. The new evidence comes from
+of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. Draft 0.12 records G3 on loopback (`docs/g3/report.md`, E-O23, E-O27). Draft 0.13 records phase 4 (`docs/phase4/report.md`, E-O28, E-O29): the same `Session` on Node.js linked to WebAssembly and in a native image (G2 for the runtimes), the changes `save` returns, save observers, and the validation, CDI, JSON mapper and servlet modules. Draft 0.14 records phase 5 (`docs/phase5/report.md`, E-O30): tenants (8.1), localized text (8.2), single-table inheritance (3.5) and the pilot, the application's gallery ported under `pilot/`. Draft 0.15 records Property Policy's PP4 on the ORM (`docs/pp4/report.md`, E-O31): the module `scala-ee-orm-policy` (XR-PP2), and `Ref.id` a stored value. Draft 0.16 records the owner's decision on XR-O4 (14.1, 14.2): the mapper's reference SPI comes after 1.0, in the mapper's 1.1. Draft 0.17 records G3-F3 (`docs/perf-alloc/report.md`, E-O32, E-O33): the page allocates 39 % less, 1.9 instead of 3.1 times Hibernate's bytes, and its median is about 10 % shorter. Draft 0.18 records the owner's decision Q-O15 (14.2 point 14, 14.3): in 1.1 an owned entity may name its owner with `@Owner`, set at once when it is added to or removed from its owner's collection; this needs a synchronous hook in Property 1.1 (XR-O5) and a rule in the mapper's 1.1 (XR-O6). 1.0 is unchanged. Draft 0.19 asks Q-O16 (14, 14.4): the owner wants SQLite beside PostgreSQL; the analysis proposes a dialect SPI, keeps the public API free of dialects, and recommends SQLite as a module of 1.1 with the SPI's seams settled before 1.0. Draft 0.20 records the owner's answer (b) and the seam as built: `spi.Dialect`, `Database(source, dialect = Dialect.postgresql)`, PostgreSQL's statements, query rendering, binding, failures and DDL behind it (14.4, E-O35). The database experiments belong to draft 0.2. The new evidence comes from
 the sibling projects (E-O11 to E-O13), and the integrated ORM still needs the tests in section 15.
 [Draft 0.1](Scala-EE-ORM-Architecture.md) is preserved for comparison in Appendix A.
 
@@ -1107,7 +1107,7 @@ as Hibernate's `@BatchSize`. That reopens what Q-O2 and 3.1 decided; Q-O12 asks 
 | Q-O13 | An access that would load inside `Property.batch`, a listener or the mapper's phase 2? | **[D]** As recommended (E-O15): fail with `LoadInBatch` on every platform, and load before (`Session.load`, or a read before the batch). Since draft 0.10 through `Property.inPropagation`; a listener that reads a collection while `refresh` delivers its removal gets `LoadInBatch` (4.2, E-O24). Alternative: allow it on the JVM and refuse it only on Node.js, which makes the platforms differ (10.3) |
 | Q-O14 | The details of loading on access | **[D]** As recommended (E-O15), the default 1: `@BatchSize(n)` with Hibernate's meaning, the collection of up to `n` owners per statement (not `n` elements of one collection); `Session.defaultBatchSize` 1, as in Hibernate, or larger; `Ref.get` loads on access too, with the target class's `@BatchSize`, as Hibernate's lazy to-one does |
 | Q-O15 | Does the ORM set the other side of a connection itself, through Property (the old mapper did it for the application's 44 `mappedBy` relations; Q-J1 of the mapper chose (b), no inverse members)? | **[D]** (2026-12-08, on a decision card: "@Owner-Feld im Kind, in 1.1"): not in 1.0. In 1.1 an owned entity may declare its owner with `@Owner`, a member set at once when the entity is added to or removed from a collection of its owner, through a synchronous hook in Property 1.1 (XR-O5); the mapper never merges it (XR-O6). Design in 14.3. Inverse collections across aggregates (`user.posts` for `post.author`) stay queries |
-| Q-O16 | The owner (2026-12-08): "Wir brauchen neben Postgres auch SQLite". In 1.0 or later, and how? | **Open.** Analysis and options in 14.4. Recommended: (b), the dialect seams in 1.0 (no public API names PostgreSQL), SQLite as the module `scala-ee-orm-sqlite` in 1.1 on the JVM, in the native image and on Node.js (`node:sqlite`), the browser after it |
+| Q-O16 | The owner (2026-12-08): "Wir brauchen neben Postgres auch SQLite". In 1.0 or later, and how? | **[D]** (b) (2026-12-08, on a decision card: "Nahtstelle in 1.0, SQLite in 1.1"): the dialect seam in 1.0, built in draft 0.20 (14.4): no public API names PostgreSQL but `sql"…"`, `Session.rows` and `DatabaseError.sqlState`, which are the database's by nature. SQLite as the module `scala-ee-orm-sqlite` in 1.1 on the JVM, on Node.js (`node:sqlite`) and in the native image, the browser after it |
 | Q-O8 | Translations as a `jsonb` column, or a table per entity as today? | **[D]** `jsonb` |
 | Q-O9 | Schema from the mapping with stable ids, or migration files? | **[D]** From the mapping; files stay possible beside `validate` |
 | Q-O10 | Composite tenant keys; row-level security as well? | **[D]** Composite keys in 1.0; row-level security later |
@@ -1204,6 +1204,7 @@ On 8 December 2026 the coordinator put twelve points to the owner; he answered "
 | 12 | Property Q-P54 | The ORM uses `PropertyPath` (7.1, 7.2) |
 | 13 | XR-O4, the mapper's reference SPI (14.1) | After 1.0, in the mapper's 1.1: the ORM's 1.0 writes `Ref`s as ids and reads none; endpoints that set references wait for it. Decided on a decision card the same day ("Nach 1.0, im Mapper 1.1"), not with the list above |
 | 14 | Q-O15, the other side of a connection (14.3) | Not in 1.0. In 1.1 an owned entity may declare its owner with `@Owner`, set at once on add and remove through a hook in Property 1.1 (XR-O5); the mapper never merges it (XR-O6). Decided on a decision card the same day ("@Owner-Feld im Kind, in 1.1") |
+| 15 | Q-O16, SQLite beside PostgreSQL (14.4) | (b): the dialect seam in 1.0, built in draft 0.20; SQLite as a module in 1.1. Decided on a decision card the same day ("Nahtstelle in 1.0, SQLite in 1.1") |
 
 
 ### 14.3 The owner pointer of 1.1 (Q-O15, design sketch)
@@ -1247,7 +1248,8 @@ a `Ref`) becomes a query.
 
 ### 14.4 SQLite beside PostgreSQL (Q-O16, analysis)
 
-**Open.** The owner asked on 2026-12-08 for SQLite beside PostgreSQL. This section is the analysis; nothing is built.
+**[D]** (b): the seam in 1.0, SQLite in 1.1 (the owner, 2026-12-08, 14.2 point 15). The owner asked on 2026-12-08 for
+SQLite beside PostgreSQL; this section is the analysis, and the seam below is built (draft 0.20). SQLite itself is not.
 
 **What the design leans on, and what SQLite has.** The ORM's statements are PostgreSQL text throughout
 (`Statements`, `QueryCompiler`, the schema module, the policy's conditions); the public API is not.
@@ -1281,21 +1283,33 @@ a `Ref`) becomes a query.
 | Node.js (WebAssembly with JSPI) | `node:sqlite`, built into Node.js (22.5 or later; this machine has 26.4) | Nothing to install. Its API is synchronous: the session needs no suspension at all on this path |
 | Browser | `@sqlite.org/sqlite-wasm` with OPFS for persistence | An npm package (to ask). It would give the browser the ORM: the same aggregates and queries in an offline client. A target of its own after the others |
 
-**The dialect SPI** (`spi`, beside `ConnectionSource`):
+**The dialect SPI as built in 1.0** (`spi.Dialect`, beside `ConnectionSource`; draft 0.20):
 
 ```scala
 trait Dialect:
-  def name: String                                          // "postgresql", "sqlite"
-  def plan(root: EntityMapping): AggregateStatements       // load roots, load steps, insert, update, delete, lock
-  def query: QueryRendering                                // leaves, functions, paging, json access, localized reads
-  def schema: SchemaDialect                                // column types per codec, DDL, catalogue reading (9)
-  def failure(f: SqlFailure): FailureKind                  // stale, damaged, still referenced, unique, busy, other
-  def onConnect: Seq[String]                               // pragmas, plan_cache_mode
+  def name: String                                                  // "postgresql"; "sqlite" in 1.1
+  def statements(root: EntityMapping, locales: Seq[String]): AggregateStatements  // load, load steps, insert, update, delete, lock
+  def compiler(root: EntityMapping, locales: Seq[String]): QueryCompiler          // the query language of 7
+  def bind(sql: String, params: Int): (String, Boolean, Boolean)    // the tenant and locale tokens as parameters (8.1, 8.2)
+  def placeholder(i: Int): String                                   // a sql"…" argument
+  def rowsAsJson(select: String): String                            // Session.rows
+  def ids(ids: Iterable[UUID]): String                              // the id parameter of loadRoots and a load step
+  def failure(f: SqlFailure): FailureKind                           // AssertionFailed, ForeignKey, Unique, Other
+  def create(schema: SchemaDef): Vector[String]                     // DDL (9)
+  def dropTable(table: String): String
 ```
 
-`AggregateStatements.save` answers a list of statements with an expected row count each, run in one transaction;
-PostgreSQL's list has one statement whose assertion is inside it (5.4), SQLite's has several, checked by the session.
-`Database(source, dialect)` takes it, with PostgreSQL the default.
+`Database(source, …, dialect = Dialect.postgresql)` takes it; `Dialect.postgresql` is PostgreSQL's (`PostgresStatements`,
+`PostgresQueryCompiler`, SQLSTATEs), and the session asks the dialect for every text it sends and for the meaning of
+every failure (`DialectSuite`: a dialect that delegates and counts). Not behind it in 1.0, and stated so: the schema
+module reads PostgreSQL's catalogue and refuses another dialect; `ormVerify` runs against PostgreSQL; the policy's
+conditions render PostgreSQL's SQL; the drivers (`JdbcSource` on pgJDBC, `NodePgSource`) are PostgreSQL's, and their
+`plan_cache_mode` stays a startup option of theirs. SQLite's module brings its own `ConnectionSource`.
+
+The SPI's members name the mapping model and are **not frozen with 1.0's API**: SQLite's save is a list of statements
+with an expected count each, run in one transaction, where PostgreSQL's is one statement with its assertion inside
+(5.4), so 1.1 widens `AggregateStatements`' writes from one text to such a list. Only the ORM's own dialect modules
+implement the SPI; an application only chooses one.
 
 **What stays free of dialects** (the public API): `Entity`, `Root`, `Ref`, the annotations, `Session` (load, save,
 delete, `saveAll`, `refresh`, transactions, `retrying`), the query DSL and its operations, the exceptions, tenants and
@@ -1376,7 +1390,7 @@ field hierarchy), which also gives G4 the application's own query shapes of one 
 | 3 | Schema module, `ormValidate`, `ormVerify`, the sbt plugin | 1 |
 | 4 | Node.js (WebAssembly with JSPI) and native-image conformance, optional CDI, validation, servlet and mapper integrations | 1 and G2. Require G5 for the corresponding web features |
 | 5 | Tenant, locale and translations; inheritance; pilot: one bounded context of the existing application moved over | 2, 3 |
-| 1.1 | `@Owner` (Q-O15, 14.3); the mapper's reference SPI (XR-O4) | Property 1.1 with XR-O5; the mapper's 1.1 with XR-O4 and XR-O6 |
+| 1.1 | `@Owner` (Q-O15, 14.3); the mapper's reference SPI (XR-O4); SQLite (`scala-ee-orm-sqlite`, Q-O16, 14.4) | Property 1.1 with XR-O5; the mapper's 1.1 with XR-O4 and XR-O6; `sqlite-jdbc` in the Coursier cache |
 | Later | Standby reads with `WAIT FOR LSN`; an explicit cache; outbox; `Deferred` values; a pipelined executor; other read shapes | Measurements |
 
 ---
@@ -1418,6 +1432,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O28 | exp | G2: the conformance program on HotSpot, in a native image and on Node.js linked to WebAssembly with JSPI over node-postgres, against its golden file; two interleaved programs | `phase4/evidence/E-O28-g2-conformance.txt`, `conformance/` |
 | E-O29 | code, test | Phase 4: changes of a save, save observers, the validation, CDI, JSON mapper and servlet modules; 11 tests against 19.0 (59 in all) | `phase4/report.md`, `phase4/evidence/E-O29-phase4-tests.txt` |
 | E-O30 | code, test | Phase 5: tenants, localized text, single-table inheritance (6 tests, 65 in all) and the pilot (3 tests) against 19.0; the conformance program equal to its golden file on HotSpot and WebAssembly | `phase5/report.md`, `phase5/evidence/E-O30-phase5-tests.txt`, `../pilot/` |
+| E-O35 | decision, code, test | The owner's answer to Q-O16 on a decision card, 2026-12-08: "Nahtstelle in 1.0, SQLite in 1.1"; the seam built: `spi.Dialect`, `Database(…, dialect)`, `DialectSuite` (a delegating dialect sees every statement, query, binding and failure), 73 tests in `pocTests`, the pilot's 3, `conformanceCheck` PASS on the JVM, WebAssembly and the native image | This document, 14.4; `core/…/spi/Dialect.scala`, `core/…/core/Dialects.scala` |
 | E-O34 | decision | The owner's answer to Q-O15 on a decision card, 2026-12-08: "@Owner-Feld im Kind, in 1.1" ("Das Kind bekommt ein Besitzer-Feld, das beim Hinzufügen/Entfernen sofort gesetzt wird; braucht einen Hook in Property 1.1"), passed on by the coordinator | This document, 3.1, 14, 14.1, 14.3 |
 | E-O33 | measurement | G3-F3: the ORM page's allocation profile after the changes, by first ORM frame and by class (JFR) | `perf-alloc/report.md`, `perf-alloc/evidence/E-O33-alloc-profile-after.txt` |
 | E-O32 | measurement | G3-F3: `g3Bench` before (`9f83a7c`) and after, alternating, four runs pinned under `LOADRUN.lock`: 1.93 to 1.18 MiB per page, page median 1.19–1.24 to 1.07–1.10 of Hibernate's | `perf-alloc/report.md`, `perf-alloc/evidence/E-O32-alloc-before-after.txt` |
@@ -1450,6 +1465,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 
 | Draft | Date | What changed |
 |---|---|---|
+| 0.20 | 2026-12-08 | Q-O16 decided (b) (E-O35): the dialect seam built (14.4), 14.2 point 15, the 1.1 row of 15; header |
 | 0.19 | 2026-12-08 | Q-O16, SQLite beside PostgreSQL: the analysis, a dialect SPI and the options (14, 14.4); header |
 | 0.18 | 2026-12-08 | The owner's decision Q-O15 (E-O34): the owner pointer `@Owner` in 1.1 (14.3), XR-O5 to Property 1.1, XR-O6 to the mapper's 1.1; 1.4 and 3.1 rule 3; 14.2 point 14; the 1.1 row of 15; header |
 | 0.17 | 2026-12-08 | G3-F3, allocation (E-O32, E-O33, `docs/perf-alloc/report.md`): header; G3 and the state in 15; E-O32, E-O33 |

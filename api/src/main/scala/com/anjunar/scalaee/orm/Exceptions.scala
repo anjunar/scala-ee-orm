@@ -37,7 +37,9 @@ final class UniqueViolation(val constraint: String, cause: Throwable) extends Or
 /** The connection broke while `COMMIT` was in flight: the outcome is unknown (4.5). */
 final class CommitUnknown(cause: Throwable) extends OrmException("the commit's outcome is unknown", cause)
 
-/** Any other database error, with its SQLSTATE. */
+/** Any other database error, with the database's own code: PostgreSQL's SQLSTATE; a dialect's code for another
+  * database (Q-O16), so a value of `sqlState` is bound to the database by nature.
+  */
 final class DatabaseError(val sqlState: String, message: String, cause: Throwable) extends OrmException(s"$sqlState: $message", cause)
 
 /** The mapping of a class is not valid (3, 9): reported before any SQL. */

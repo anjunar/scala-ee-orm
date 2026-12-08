@@ -6,7 +6,8 @@ import scala.collection.mutable
 import scala.util.control.NonFatal
 
 import com.anjunar.scalaee.orm.{Database, MappingException, Root}
-import com.anjunar.scalaee.orm.core.{Codec, EntityMapping, Mapping, Schema, Statements}
+import com.anjunar.scalaee.orm.core.{Codec, EntityMapping, Mapping, Schema}
+import com.anjunar.scalaee.orm.spi.Dialect
 import com.anjunar.scalaee.orm.schema.SchemaManager
 import com.anjunar.scalaee.orm.jdbc.JdbcSource
 import com.anjunar.scalaee.property.resolution.{LogicalProperty, PropertyResolver}
@@ -42,7 +43,7 @@ object OrmValidator:
       try
         val m = mapping.of(d)
         checkTree(mapping, m, out)
-        try new Statements(m.base).loadRoots
+        try Dialect.postgresql.statements(m.base, Nil).loadRoots // the default dialect's texts (Q-O16)
         catch case NonFatal(e) => out += Diagnostic("ORM006", d.name, e.getMessage)
         good += d
       catch

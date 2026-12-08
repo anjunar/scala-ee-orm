@@ -146,6 +146,7 @@ object Fragment:
     case i: java.time.Instant => i.toString
     case other                => other.toString
 
+/** A fragment of the database's own SQL (7.3), bound to its dialect by nature (Q-O16); its arguments are parameters. */
 extension (sc: StringContext) def sql(args: Any*): Fragment = Fragment(sc.parts, args)
 
 /** A `sql"…"` condition inside a query's lambda. */

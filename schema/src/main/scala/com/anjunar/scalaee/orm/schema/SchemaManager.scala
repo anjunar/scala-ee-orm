@@ -20,7 +20,8 @@ final class SchemaMismatch(val changes: Vector[Change])
 
 /** The schema module (9): the successor of the existing application's DDL manager. The schema is derived from the
   * mapping of `roots`; `@SchemaId` makes a renamed class or member a rename. Hand-written migration files stay possible
-  * beside it: `validate` then checks that they produced what the mapping expects (Q-O9).
+  * beside it: `validate` then checks that they produced what the mapping expects (Q-O9). It reads PostgreSQL's
+  * catalogue and writes its DDL: the default dialect's (Q-O16, 14.4).
   *
   * {{{
   * SchemaManager.run(db, SchemaMode.ApplySafe, Reflection.of[Order], Reflection.of[Customer], Reflection.of[Product])
@@ -33,6 +34,9 @@ object SchemaManager:
 
   /** The differences, safe ones first by phase. Empty when the database fits. */
   def differences(db: Database, roots: ClassDescriptor[?]*): Vector[Change] =
+    // PostgreSQL's catalogue and DDL; another dialect brings its own reading of the schema (Q-O16, 14.4)
+    if db.dialect.name != "postgresql" then
+      throw new UnsupportedOperationException(s"[scala-ee-orm-schema] reads PostgreSQL's catalogue; the dialect ${db.dialect.name} has no schema module yet")
     SchemaDiff(expected(db, roots), Catalog.read(db.source))
 
   /** `validate`: throws [[SchemaMismatch]] if there is any difference. */

@@ -1,6 +1,7 @@
 package com.anjunar.scalaee.orm.poc
 
-import com.anjunar.scalaee.orm.core.{Mapping, Schema, Statements}
+import com.anjunar.scalaee.orm.core.{Mapping, Schema}
+import com.anjunar.scalaee.orm.spi.Dialect
 import com.anjunar.scalaee.property.resolution.PropertyResolver
 import com.anjunar.scalaee.reflection.Reflection
 
@@ -12,7 +13,7 @@ import com.anjunar.scalaee.reflection.Reflection
     .create.foreach(x => println(x + ";"))
   println()
   for d <- Seq(Reflection.of[Order], Reflection.of[Product], Reflection.of[Customer]) do
-    val s = new Statements(mapping.of(d))
+    val s = Dialect.postgresql.statements(mapping.of(d), Nil)
     println(s"-- ${d.name}: load the roots")
     println(s.loadRoots + ";")
     for c <- s.tree if !c.eager do

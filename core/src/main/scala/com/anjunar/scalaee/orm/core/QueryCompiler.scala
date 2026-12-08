@@ -10,7 +10,7 @@ import com.anjunar.scalaee.property.path.{Captured, PathScope, PathStep}
 /** A compiled statement: its text and its parameters as text (NULL as `null`), in `$n` order. */
 final case class Compiled(sql: String, params: Vector[String | Null])
 
-/** Turns captured queries into SQL for one root type (docs/ARCHITECTURE.md 7.1 to 7.3).
+/** PostgreSQL's rendering of captured queries for one root type (docs/ARCHITECTURE.md 7.1 to 7.3; the dialect seam, 14.4).
   *
   * A path is walked over the mapping, never over objects: a column ends it; a reference followed by its `get` (the
   * step after a `Ref` column, so the ORM's own type, 7.2) is a left join on the target's key; an owned to-one entity a
@@ -21,7 +21,7 @@ final case class Compiled(sql: String, params: Vector[String | Null])
   * Every source, join and `exists` source of a tenant-scoped aggregate carries the tenant condition (8.1); a variant of
   * a hierarchy its discriminator (3.5); a localized column is read in the session's locale (8.2).
   */
-final class QueryCompiler(val root: EntityMapping, locales: Seq[String] = Nil):
+private[orm] final class PostgresQueryCompiler(val root: EntityMapping, locales: Seq[String] = Nil) extends QueryCompiler:
   require(root.isRoot)
 
   /** The conditions every row of `m` at `alias` meets: its tenant's (8.1), its variant's (3.5). */
@@ -228,7 +228,7 @@ final class QueryCompiler(val root: EntityMapping, locales: Seq[String] = Nil):
 
   /** Whole roots (7.3): the rows of `Statements.loadRoots`'s shape. */
   def roots(row: String, preds: Seq[Pred], sorts: Seq[Sort], limit: Option[Int], offset: Option[Int],
-            extra: Vector[EntityMapping] = Vector.empty): Compiled =
+            extra: Vector[EntityMapping]): Compiled =
     val ctx  = new Ctx(extra)
     val main = new Scope(None)
     val order = orderBy(sorts, ctx, main)
@@ -240,7 +240,7 @@ final class QueryCompiler(val root: EntityMapping, locales: Seq[String] = Nil):
     else Compiled(s"select $row::text from $from$where$ob${suffix(limit, offset)}", ctx.params.toVector)
 
   /** `count` or `exists` of the roots that match. */
-  def count(preds: Seq[Pred], extra: Vector[EntityMapping] = Vector.empty): Compiled =
+  def count(preds: Seq[Pred], extra: Vector[EntityMapping]): Compiled =
     val ctx  = new Ctx(extra)
     val main = new Scope(None)
     val (from, where) = fromWhere(preds, ctx, main)
@@ -250,7 +250,7 @@ final class QueryCompiler(val root: EntityMapping, locales: Seq[String] = Nil):
     * cursor is the last row's keys. Each row answers `[root row, [keys]]`.
     */
   def page(row: String, preds: Seq[Pred], sorts: Seq[Sort], size: Int, after: Option[Vector[Json]],
-           extra: Vector[EntityMapping] = Vector.empty): Compiled =
+           extra: Vector[EntityMapping]): Compiled =
     val ctx   = new Ctx(extra)
     val main  = new Scope(None)
     val order = orderBy(sorts, ctx, main) :+ (s"r.${root.id.quoted}", true, Some(root.id.codec))
@@ -282,7 +282,7 @@ final class QueryCompiler(val root: EntityMapping, locales: Seq[String] = Nil):
 
   /** A projection (7.3): one JSON array per row with the selected expressions; their codecs decode it. */
   def projection(select: Expr[?], preds: Seq[Pred], groups: Seq[Expr[?]], sorts: Seq[Sort], limit: Option[Int],
-                 offset: Option[Int], extra: Vector[EntityMapping] = Vector.empty): (Compiled, Vector[Option[Codec]]) =
+                 offset: Option[Int], extra: Vector[EntityMapping]): (Compiled, Vector[Option[Codec]]) =
     val ctx  = new Ctx(extra)
     val main = new Scope(None)
     val items = select match
@@ -298,7 +298,7 @@ final class QueryCompiler(val root: EntityMapping, locales: Seq[String] = Nil):
       ctx.params.toVector), cols.map(_._2))
 
   /** A bulk update of the root table (7.3): the version of every row it changes is bumped; answers the count. */
-  def update(assigns: Seq[Assign], preds: Seq[Pred], extra: Vector[EntityMapping] = Vector.empty): Compiled =
+  def update(assigns: Seq[Assign], preds: Seq[Pred], extra: Vector[EntityMapping]): Compiled =
     val ctx  = new Ctx(extra)
     val main = new Scope(None)
     if assigns.isEmpty then throw new IllegalArgumentException("an update needs at least one set(…)")
@@ -321,7 +321,7 @@ final class QueryCompiler(val root: EntityMapping, locales: Seq[String] = Nil):
       s"(select r.${root.id.quoted} from $from$where) returning 1) select count(*)::text from u", ctx.params.toVector)
 
   /** A bulk delete of roots (7.3); their owned rows go by cascade. Answers the count. */
-  def delete(preds: Seq[Pred], extra: Vector[EntityMapping] = Vector.empty): Compiled =
+  def delete(preds: Seq[Pred], extra: Vector[EntityMapping]): Compiled =
     val ctx  = new Ctx(extra)
     val main = new Scope(None)
     val (from, where) = fromWhere(preds, ctx, main)

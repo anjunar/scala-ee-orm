@@ -2,7 +2,7 @@ package com.anjunar.scalaee.orm.core
 
 import com.anjunar.scalaee.orm.core.Mapping.quote
 
-/** The statement texts of a root's aggregate (5.1, 5.2, 5.4, 4.4): fixed per root type, built once. Every statement
+/** PostgreSQL's statement texts of a root's aggregate (5.1, 5.2, 5.4, 4.4; the dialect seam, 14.4): fixed per root type, built once. Every statement
   * answers one text column per row; parameters are text, cast in the statement (`$1::jsonb`, `$1::uuid[]`).
   *
   * The aggregate is a tree of owned collections ([[EntityMapping.tree]], depth first). The write statements take the
@@ -10,7 +10,7 @@ import com.anjunar.scalaee.orm.core.Mapping.quote
   * and a child statement accepts only owners inside the guarded aggregates, so a forged owner or child id changes the
   * counts and the assertion undoes the statement (5.4).
   */
-final class Statements(val root: EntityMapping, locales: Seq[String] = Nil):
+private[orm] final class PostgresStatements(val root: EntityMapping, locales: Seq[String] = Nil) extends AggregateStatements:
   require(root.isRoot && !root.isVariant)
   import Statements.{Locale, Tenant}
 

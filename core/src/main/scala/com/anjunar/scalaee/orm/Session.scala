@@ -5,35 +5,37 @@ import java.util.UUID
 import scala.collection.mutable
 
 import com.anjunar.scalaee.json.Json
-import com.anjunar.scalaee.orm.core.{CollectionMapping, Codec, ColumnMapping, Compiled, EntityMapping, Mapping, QueryCompiler, RefBinder, RowReader, Schema, SchemaDef, Statements}
-import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, SqlFailure, Validator}
+import com.anjunar.scalaee.orm.core.{CollectionMapping, Codec, ColumnMapping, Compiled, EntityMapping, Mapping, QueryCompiler, RefBinder, RowReader, Schema, SchemaDef, AggregateStatements}
+import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, Dialect, FailureKind, SqlFailure, Validator}
 import com.anjunar.scalaee.property.{Observable, Property, ReadOnlyListProperty, ReadOnlySetProperty}
 import com.anjunar.scalaee.property.resolution.PropertyResolver
 import com.anjunar.scalaee.reflection.{ClassDescriptor, Reflection, TypeToken}
 
 /** The application-scoped part (4.1): the mapping model, the statement texts, the connection source, the
-  * validation that runs before every save (8.3) and the observers that hear of every save (8.4).
+  * validation that runs before every save (8.3) and the observers that hear of every save (8.4). `dialect` is the SQL
+  * the database speaks (Q-O16, 14.4): PostgreSQL, the default and in 1.0 the only one; the rest of the API names none.
   */
 final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1, val validator: Validator = Validator.none,
-                     val observers: Seq[SaveObserver] = Nil, val locales: Seq[String] = Nil):
+                     val observers: Seq[SaveObserver] = Nil, val locales: Seq[String] = Nil,
+                     val dialect: Dialect = Dialect.postgresql):
   val mapping: Mapping = new Mapping(new PropertyResolver)
-  private val texts    = mutable.HashMap.empty[String, Statements]
+  private val texts    = mutable.HashMap.empty[String, AggregateStatements]
 
   /** The statements of a root's aggregate; a variant of a hierarchy uses its base's (3.5). */
-  def statements(root: EntityMapping): Statements = synchronized:
+  def statements(root: EntityMapping): AggregateStatements = synchronized:
     val b = root.base
-    texts.getOrElseUpdate(b.descriptor.id.value, new Statements(b, locales))
+    texts.getOrElseUpdate(b.descriptor.id.value, dialect.statements(b, locales))
 
   private val compilers = mutable.HashMap.empty[String, QueryCompiler]
 
   def compiler(root: EntityMapping): QueryCompiler = synchronized:
-    compilers.getOrElseUpdate(root.descriptor.id.value, new QueryCompiler(root, locales))
+    compilers.getOrElseUpdate(root.descriptor.id.value, dialect.compiler(root, locales))
 
   private val bound = mutable.HashMap.empty[(String, Int), (String, Boolean, Boolean)]
 
   /** A statement's text with the tenant and locale tokens as parameters after `params` (8.1, 8.2), once per text. */
   private[orm] def bind(sql: String, params: Int): (String, Boolean, Boolean) = synchronized:
-    bound.getOrElseUpdate((sql, params), Statements.bind(sql, params))
+    bound.getOrElseUpdate((sql, params), dialect.bind(sql, params))
 
   def mappingOf(d: ClassDescriptor[?]): EntityMapping = synchronized(mapping.of(d))
 
@@ -68,8 +70,8 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
     val s = schema(roots*)
     val c = source.lease()
     try
-      for t <- s.tables.reverse do c.query(s"drop table if exists ${Mapping.quote(t.name)} cascade", Nil)
-      for d <- s.create do
+      for t <- s.tables.reverse do c.query(dialect.dropTable(t.name), Nil)
+      for d <- dialect.create(s) do
         try c.query(d, Nil)
         catch case f: SqlFailure => throw new DatabaseError(f.sqlState, s"${f.getMessage} in: $d", f)
     finally c.release(false)
@@ -164,7 +166,7 @@ private[orm] final class CollectionStates:
     if i < 0 then None else Some(states(i))
   def apply(name: String): CollectionState =
     val i = index(name)
-    if i < 0 then throw new NoSuchElementException(s"no collection ") else states(i)
+    if i < 0 then throw new NoSuchElementException(s"no collection $name") else states(i)
 
 /** A request's or a job step's unit of work (4.1): an identity map, at most one transaction, no connection between
   * operations. One direct-style API on every platform (Q-O5).
@@ -228,18 +230,16 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       if c == null then leased.release(broken)
       statementNanos += System.nanoTime() - t0
 
-  private def defaultError(f: SqlFailure): Throwable = f.sqlState match
-    case "23505" => new UniqueViolation(f.constraint.getOrElse("?"), f)
-    case _       => new DatabaseError(f.sqlState, f.getMessage, f)
+  private def defaultError(f: SqlFailure): Throwable = db.dialect.failure(f) match
+    case FailureKind.Unique => new UniqueViolation(f.constraint.getOrElse("?"), f)
+    case _                  => new DatabaseError(f.sqlState, f.getMessage, f)
 
-  private def uuidArray(ids: Iterable[UUID]): String =
-    val b  = new java.lang.StringBuilder(2 + 37 * ids.size)
-    val it = ids.iterator
-    b.append('{')
-    while it.hasNext do
-      b.append(it.next().toString)
-      if it.hasNext then b.append(',')
-    b.append('}').toString
+  /** On a delete, a violated foreign key is a row that still refers to it (4.4). */
+  private def deleteError(f: SqlFailure): Throwable =
+    if db.dialect.failure(f) == FailureKind.ForeignKey then new StillReferenced(f.constraint.getOrElse("?"), f) else defaultError(f)
+
+  /** Ids as the parameter of `loadRoots` and a load step, in the dialect's form. */
+  private def uuidArray(ids: Iterable[UUID]): String = db.dialect.ids(ids)
 
   // ---- mapping and identity -----------------------------------------------------------------------------------------
 
@@ -502,24 +502,24 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val m = db.mappingOf(Reflection.of[T])
     val c = compilerOf(m).delete(Seq(p))
     checkOpen(s"delete ${m.descriptor.name}")
-    run(c.sql, c.params.asInstanceOf[Seq[String]], f =>
-      if f.sqlState == "23503" then new StillReferenced(f.constraint.getOrElse("?"), f) else defaultError(f)).head.nn.toInt
+    run(c.sql, c.params.asInstanceOf[Seq[String]], deleteError).head.nn.toInt
 
   private[orm] def compilerOf(m: EntityMapping): QueryCompiler = db.compiler(m)
   private[orm] def rootRow(m: EntityMapping, alias: String): String = db.statements(m).rootRowAt(alias)
   private[orm] def mappingFor[T <: Root](using t: TypeToken[T]): EntityMapping = db.mappingOf(Reflection.of[T])
 
-  /** PostgreSQL itself (7.3): the rows of a `sql"…"` statement as JSON objects, one per row, keyed by column name. Its
-    * arguments are bound parameters, never spliced. Nothing comes into the identity map.
+  /** The database itself (7.3): the rows of a `sql"…"` statement, written in the dialect's SQL (Q-O16), as JSON
+    * objects, one per row, keyed by column name. Its arguments are bound parameters, never spliced. Nothing comes into
+    * the identity map.
     */
   def rows(f: Fragment): Vector[Json.Obj] =
     val b      = new StringBuilder
     val params = Vector.newBuilder[String | Null]
     f.parts.zipWithIndex.foreach { (part, i) =>
-      if i > 0 then { params += Fragment.text(f.args(i - 1)); b.append('$').append(i) }
+      if i > 0 then { params += Fragment.text(f.args(i - 1)); b.append(db.dialect.placeholder(i)) }
       b.append(part)
     }
-    runQuery(Compiled(s"select row_to_json(q)::text from ($b) q", params.result()), "sql")
+    runQuery(Compiled(db.dialect.rowsAsJson(b.toString), params.result()), "sql")
       .map(r => Json.parse(r.nn).asInstanceOf[Json.Obj])
 
   private[orm] def queryPairs(a: EntityMapping, b: EntityMapping, c: Compiled): Vector[(Root, Root)] =
@@ -558,7 +558,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   /** The diff of one write statement over all its roots: per collection of the aggregate's tree the deleted, updated
     * and inserted rows, and the snapshots every touched entity gets if the statement succeeds.
     */
-  private final class Diff(val statements: Statements):
+  private final class Diff(val statements: AggregateStatements):
     private val n = statements.tree.size
     val del       = Array.fill(n)(mutable.ArrayBuffer.empty[Json])
     val upd       = Array.fill(n)(mutable.ArrayBuffer.empty[Json])
@@ -819,11 +819,11 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         for (r, v) <- versions do r.version.set(v)
       }
 
-  /** 22004 is the assertion (5.4). With several roots it is also a partly stale `saveAll`: one more statement, on
+  /** The assertion (5.4), `FailureKind.AssertionFailed`. With several roots it is also a partly stale `saveAll`: one more statement, on
     * failure only, tells which (the versions in the database against the expected ones).
     */
-  private def mapWriteError(m: EntityMapping, plans: Vector[Planned], f: SqlFailure): Throwable = f.sqlState match
-    case "22004" =>
+  private def mapWriteError(m: EntityMapping, plans: Vector[Planned], f: SqlFailure): Throwable = db.dialect.failure(f) match
+    case FailureKind.AssertionFailed =>
       val stale =
         if plans.size == 1 || plans.forall(_.before == null) then None
         else
@@ -848,8 +848,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   def delete[T <: Root](root: T): Unit =
     checkOpen(s"delete ${root.id.get}")
     val m = mappingOf(root)
-    val rows = run(db.statements(m).delete, Seq(root.id.get.toString, root.version.get.toString), f =>
-      if f.sqlState == "23503" then new StillReferenced(f.constraint.getOrElse("?"), f) else defaultError(f))
+    val rows = run(db.statements(m).delete, Seq(root.id.get.toString, root.version.get.toString), deleteError)
     if rows.isEmpty then throw new StaleAggregate(m.descriptor.name, root.id.get, root.version.get, "another writer saved or deleted it")
     identity.remove((m.table, root.id.get))
     byMapping.get(m.table).foreach(_ -= root)

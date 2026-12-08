@@ -67,7 +67,9 @@ object Mapping:
     ancestry(d).find(c => (c.modifiers.isAbstract || c.kind == ClassKind.Trait) && c.annotation[Discriminator].isDefined)
       .map(_.asInstanceOf[ClassDescriptor[Any]])
 
-/** How a column's value travels: its SQL type (for `jsonb_to_recordset` and casts), its JSON form both ways. */
+/** How a column's value travels: its SQL type (PostgreSQL's, for `jsonb_to_recordset`, casts and the schema; another dialect maps
+  * the codec to its own, Q-O16), its JSON form both ways.
+  */
 sealed trait Codec:
   def sqlType: String
   def nullable: Boolean = false
@@ -239,7 +241,7 @@ final class ColumnMapping(val property: LogicalProperty[Any], val column: String
     case l: LogicalProperty.ListOf[Any] => l.instance(entity).snapshot
     case s: LogicalProperty.SetOf[Any]  => s.instance(entity).snapshot
     case m: LogicalProperty.MapOf[Any]  => m.instance(entity).snapshot
-    case p                              => throw new IllegalStateException(s" is not a column")
+    case p                              => throw new IllegalStateException(s"${p.name} is not a column")
   def write(owner: Any, value: Any): Unit =
     val entity = holderOf(owner)
     property match
