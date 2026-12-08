@@ -11,10 +11,11 @@ import com.anjunar.scalaee.property.{Observable, Property, ReadOnlyListProperty,
 import com.anjunar.scalaee.property.resolution.PropertyResolver
 import com.anjunar.scalaee.reflection.{ClassDescriptor, Reflection, TypeToken}
 
-/** The application-scoped part (4.1): the mapping model, the statement texts, the connection source, and the
-  * validation that runs before every save (8.3).
+/** The application-scoped part (4.1): the mapping model, the statement texts, the connection source, the
+  * validation that runs before every save (8.3) and the observers that hear of every save (8.4).
   */
-final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1, val validator: Validator = Validator.none):
+final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1, val validator: Validator = Validator.none,
+                     val observers: Seq[SaveObserver] = Nil):
   val mapping: Mapping = new Mapping(new PropertyResolver)
   private val texts    = mutable.HashMap.empty[String, Statements]
 
@@ -410,11 +411,17 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val delIds    = Array.fill(n)(mutable.HashSet.empty[UUID])
     val insIds    = Array.fill(n)(mutable.HashSet.empty[UUID])
     val after     = mutable.ArrayBuffer.empty[(Entity, EntitySnapshot | Null, EntitySnapshot)]
+    /** What the save does, for its caller and the observers (4.3, 8.4). */
+    val changes   = mutable.ArrayBuffer.empty[EntityChange]
     def rows: Int = del.map(_.size).sum + upd.map(_.size).sum + ins.map(_.size).sum
     def index(c: CollectionMapping): Int = statements.tree.indexWhere(_ eq c)
 
     /** Undo what a root contributed that turned out unchanged (nothing but snapshots). */
     def truncate(to: Int): Unit = after.dropRightInPlace(after.size - to)
+
+    def record(kind: ChangeKind, m: EntityMapping, id: UUID, path: String, root: Root, entity: Option[Entity],
+               props: Vector[PropertyChange]): Unit =
+      changes += EntityChange(kind, m.descriptor.name, id, path, root, entity, props)
 
     /** 3.1 rule 2: an owned entity does not move between owners; a set or list holds it once. */
     def checkMoves(): Unit =
@@ -459,6 +466,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         diff.ins(k) += elementJson(c, id, y, i, None)
         val ye  = y.asInstanceOf[Entity]
         checkNew(c, ye, yid)
+        diff.record(ChangeKind.Inserted, e, yid, c.path, root, Some(ye), inserted(e, y))
         val sub = insertBelow(e, ye, root, diff)
         diff.after += ((ye, snapshotOf(ye), new EntitySnapshot(columnsOf(e, ye), sub)))
       states(c.name) = loadedState(c, root, xs)
@@ -483,6 +491,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         for old <- st.elements if !nowIds.contains(old.id) do
           diff.del(k) += obj(Seq(e.id.column -> Json.Str(old.id.toString), "__owner" -> Json.Str(id.toString)))
           diff.delIds(k) += old.id
+          diff.record(ChangeKind.Deleted, e, old.id, c.path, root, None,
+            e.written.map(col => PropertyChange(col.name, old.columns.getOrElse(col.column, Json.Null), Json.Null)))
         for (y, i) <- current.zipWithIndex do
           val ye  = y.asInstanceOf[Entity]
           val yid = e.idOf(y)
@@ -492,12 +502,19 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
                 throw new IllegalArgumentException(s"${c.path}: $yid is held twice; an owned entity has one owner (3.1 rule 2)")
               checkNew(c, ye, yid)
               diff.ins(k) += elementJson(c, id, y, i, None)
+              diff.record(ChangeKind.Inserted, e, yid, c.path, root, Some(ye), inserted(e, y))
               val sub = insertBelow(e, ye, root, diff)
               diff.after += ((ye, snapshotOf(ye), new EntitySnapshot(columnsOf(e, ye), sub)))
             case Some(old) =>
-              val cols = e.written.filter(col => col.read(y) != old.columns(col.column)).map(_.column)
-              val mask = if c.ordered && old.position != i then cols :+ "position" else cols
-              if mask.nonEmpty then diff.upd(k) += elementJson(c, id, y, i, Some(mask))
+              val changedCols = e.written.filter(col => col.read(y) != old.columns(col.column))
+              val cols = changedCols.map(_.column)
+              val moved = c.ordered && old.position != i
+              val mask = if moved then cols :+ "position" else cols
+              if mask.nonEmpty then
+                diff.upd(k) += elementJson(c, id, y, i, Some(mask))
+                diff.record(ChangeKind.Updated, e, yid, c.path, root, Some(ye),
+                  changedCols.map(col => PropertyChange(col.name, old.columns(col.column), col.read(y))) ++
+                    (if moved then Vector(PropertyChange("position", Json.Num(old.position), Json.Num(i))) else Vector.empty))
               val ys = snapshotOf(ye)
               if ys == null then throw new IllegalStateException(s"${c.path}: $yid was loaded but has no snapshot")
               val sub = diffBelow(e, ye, ys, root, diff)
@@ -509,9 +526,13 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   private final class Planned(val root: Root, val before: EntitySnapshot | Null, val rootJson: Json,
                               val states: mutable.LinkedHashMap[String, CollectionState])
 
+  private def inserted(m: EntityMapping, x: Any): Vector[PropertyChange] =
+    m.written.map(c => PropertyChange(c.name, Json.Null, c.read(x)))
+
   private def planInsert(m: EntityMapping, root: Root, diff: Diff): Planned =
     if root.version.get != -1L then
       throw new IllegalStateException(s"${m.descriptor.name} ${root.id.get} has a version but no snapshot; 1.0 does not save it (Q-O3)")
+    diff.record(ChangeKind.Inserted, m, root.id.get, m.descriptor.name, root, Some(root), inserted(m, root))
     val states = insertBelow(m, root, root, diff)
     new Planned(root, null, obj(Seq(m.id.column -> m.id.read(root)) ++ m.written.map(c => c.column -> c.read(root))), states)
 
@@ -522,11 +543,15 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val (rows, after) = (diff.rows, diff.after.size)
     val changed  = m.written.filter(c => c.read(root) != snap.columns(c.column))
     val expected = root.version.get
+    val first    = diff.changes.size
     val states   = diffBelow(m, root, snap, root, diff)
     if changed.isEmpty && diff.rows == rows && expected == version(root) then
       diff.truncate(after)
       None
     else
+      if changed.nonEmpty then // the root first, then what it owns
+        diff.changes.insert(first, EntityChange(ChangeKind.Updated, m.descriptor.name, root.id.get, m.descriptor.name, root,
+          Some(root), changed.map(c => PropertyChange(c.name, snap.columns(c.column), c.read(root)))))
       val rootJson = obj(Seq(m.id.column -> m.id.read(root), "expected" -> Json.Num(expected),
         "m" -> obj(changed.map(_.column -> Json.True))) ++ m.written.map(c => c.column -> c.read(root)))
       Some(new Planned(root, snap, rootJson, states))
@@ -536,15 +561,33 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     * `StaleAggregate` when the database is not at the expected version, `AggregateDamaged` when its rows are not what
     * the snapshot said (5.4).
     */
-  def save[T <: Root](root: T): Boolean = saveAll(Seq(root)) > 0
+  def save[T <: Root](root: T): Boolean = write(Seq(root))._1 > 0
+
+  /** `save`, answering what it wrote (4.3): the root and each owned entity inserted, changed or deleted, with the
+    * properties that changed; empty when nothing changed.
+    */
+  def saveChanges[T <: Root](root: T): Vector[EntityChange] = write(Seq(root))._2
 
   /** Saves roots of one type (4.3): the new ones in one statement, the changed ones in another, each all or nothing
     * (5.4); both inside one transaction where there are both. Every root is validated first (8.3). Returns how many
     * roots were written.
     */
-  def saveAll[T <: Root](roots: Seq[T]): Int =
+  def saveAll[T <: Root](roots: Seq[T]): Int = write(roots)._1
+
+  /** `saveAll`, answering what it wrote (4.3). */
+  def saveAllChanges[T <: Root](roots: Seq[T]): Vector[EntityChange] = write(roots)._2
+
+  /** Observers hear of the changes after the statement, or after the commit of the transaction they were made in (8.4). */
+  private val afterCommit = mutable.ArrayBuffer.empty[Vector[EntityChange]]
+
+  private def announce(changes: Vector[EntityChange]): Unit =
+    if changes.nonEmpty && db.observers.nonEmpty then
+      if pinned != null then afterCommit += changes
+      else db.observers.foreach(_.saved(this, changes))
+
+  private def write[T <: Root](roots: Seq[T]): (Int, Vector[EntityChange]) =
     checkOpen("saveAll")
-    if roots.isEmpty then 0
+    if roots.isEmpty then (0, Vector.empty)
     else
       val m = mappingOf(roots.head)
       for r <- roots if !(mappingOf(r) eq m) do
@@ -564,11 +607,16 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         val moved = updateDiff.delIds(k).intersect(insertDiff.insIds(k))
         if moved.nonEmpty then
           throw new IllegalArgumentException(s"${stmts.tree(k).path}: ${moved.head} moves to a new root; a move is a delete and an insert with a new id (3.1 rule 2)")
-      def write(): Int =
+      def both(): Int =
         if inserts.nonEmpty then execute(m, inserts, insertDiff, insert = true)
         if updates.nonEmpty then execute(m, updates, updateDiff, insert = false)
         inserts.size + updates.size
-      if inserts.nonEmpty && updates.nonEmpty && pinned == null then transaction(write()) else write()
+      val changes = (if inserts.nonEmpty then insertDiff.changes.toVector else Vector.empty) ++
+        (if updates.nonEmpty then updateDiff.changes.toVector else Vector.empty)
+      val n =
+        if inserts.nonEmpty && updates.nonEmpty && pinned == null then transaction { val k = both(); announce(changes); k }
+        else { val k = both(); announce(changes); k }
+      (n, changes)
 
   private def execute(m: EntityMapping, plans: Vector[Planned], diff: Diff, insert: Boolean): Unit =
     val params = Vector.newBuilder[String]
@@ -652,6 +700,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       root.ormSnapshot = before
       identity((m.table, root.id.get)) = root
     }
+    announce(Vector(EntityChange(ChangeKind.Deleted, m.descriptor.name, root.id.get, m.descriptor.name, root, Some(root), Vector.empty)))
 
   // ---- transactions (4.5) ------------------------------------------------------------------------------------------
 
@@ -668,27 +717,35 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       pinned = c
       rollbackOnly = false
       provisional.clear()
-      try
-        val result = body
-        if rollbackOnly then throw new IllegalStateException("a statement of this transaction failed; it was rolled back (4.5)")
-        try c.commit()
-        catch
-          case f: SqlFailure if f.lostDuringCommit =>
-            broken = true
-            throw new CommitUnknown(f)
-        provisional.clear()
-        result
-      catch
-        case t: Throwable =>
-          if !broken then
-            try c.rollback()
-            catch case _: Throwable => broken = true
-          provisional.reverseIterator.foreach(_())
+      afterCommit.clear()
+      val result =
+        try
+          val result = body
+          if rollbackOnly then throw new IllegalStateException("a statement of this transaction failed; it was rolled back (4.5)")
+          try c.commit()
+          catch
+            case f: SqlFailure if f.lostDuringCommit =>
+              broken = true
+              throw new CommitUnknown(f)
           provisional.clear()
-          throw t
-      finally
-        pinned = null
-        c.release(broken)
+          result
+        catch
+          case t: Throwable =>
+            if !broken then
+              try c.rollback()
+              catch case _: Throwable => broken = true
+            provisional.reverseIterator.foreach(_())
+            provisional.clear()
+            afterCommit.clear()
+            throw t
+        finally
+          pinned = null
+          c.release(broken)
+      // committed: the observers hear of what it wrote, in order (8.4)
+      val committed = afterCommit.toVector
+      afterCommit.clear()
+      for changes <- committed do db.observers.foreach(_.saved(this, changes))
+      result
 
   // ---- end ---------------------------------------------------------------------------------------------------------
 
