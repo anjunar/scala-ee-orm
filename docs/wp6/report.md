@@ -1,8 +1,7 @@
-# WP6 of 1.1: the owner pointer `@Owner` (Q-O15, 14.3; draft 0.32)
+# WP6 of 1.1: the owner pointer `@Owner` (Q-O15, 14.3; drafts 0.32, 0.34)
 
-The plan's package WP6 (`ORM-1.1-PLAN.md`), on Property 1.1's containment hook (XR-O5, Property 48e492c). Its first
-part: the annotation, the mapping's checks, the hooks, loading and the save's check. Moves between owners, G2's lines
-on the other runtimes and the pilot's relations follow.
+The plan's package WP6 (`ORM-1.1-PLAN.md`), on Property 1.1's containment hook (XR-O5, Property 48e492c). Both parts are built: the annotation,
+the mapping's checks, the hooks, loading, the save's check, moves within an aggregate, and G2's lines.
 
 ## The precondition
 
@@ -28,6 +27,19 @@ final class Track extends Entity:
 | Saving | a pointer that points elsewhere is an `IllegalStateException` before any SQL; it is never in a diff or a `PropertyChange` |
 | Cost | none for an aggregate without `@Owner` (`EntityMapping.hasOwnerPointers`) |
 
+## The second part: moves and G2
+
+| Item | Behaviour |
+|---|---|
+| A move within the aggregate | removing an element from one owner and adding it to another (in either order) keeps its id: the save turns the delete and the would-be insert into one update of the row's parent column (and position, and changed columns), so what the element owns stays; `saveChanges` reports it as `Updated` with a change of the parent column (`track_id`) |
+| Into a new owner | the new owner is inserted by the same save; the update names it (PostgreSQL: the statement's own inserted rows; SQLite: the steps run in the tree's order) |
+| Refused | a move to another aggregate (also in one `saveAll`), and a move out of an owner this save deletes ("save the move first"), both `IllegalArgumentException` before any SQL |
+| Statements | the element update of both dialects sets the parent column from `__owner` and matches the row by `__from` when the diff names one |
+| G2 | `conformance` gives `CLine` an `@Owner`; three lines (set on load, set at add inside `Property.batch`, unset on remove) are equal on the JVM, in the native image, on Node.js (WebAssembly with JSPI) and for SQLite on Node.js in memory |
+
+Not done here: the pilot's owned `mappedBy` relations (WP6's last gate item) move to `@Owner` with the pilot's next round,
+since `pilot/user` has none and `pilot/gallery` keeps its copy of the application unchanged.
+
 ## Decided on the way (by recommendation, the owner's delegation)
 
 * **A new aggregate.** Nothing tells the ORM that an application constructed `Album()` and added tracks to it, so its
@@ -44,7 +56,7 @@ final class Track extends Entity:
 
 | Run | Result |
 |---|---|
-| `Wp6PostgresSuite`, `Wp6SqliteSuite` (four cases on both) and `Wp6HookSuite` | 9 passed |
-| `pocTests/testFull` | 127 passed |
+| `Wp6PostgresSuite`, `Wp6SqliteSuite` (five cases on both) and `Wp6HookSuite` | 11 passed |
+| `pocTests/testFull` | 133 passed |
 | `pilotUser/testFull`, `pilotGallery/testFull` | 6 and 3 passed |
 | `apiCheck`, `conformanceCheck` | PASS, PASS |

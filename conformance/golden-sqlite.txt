@@ -15,6 +15,9 @@ query: paid 1; count 2; lines loaded false
 query: first page product 1,product 10,product 2,product 3; more true
 query: projection product 10,product 5,product 6,product 7,product 8,product 9
 query: window 1=product 10,2=product 9,3=product 8,4=product 7,5=product 6,6=product 5
+owner: set on load true
+owner: set at add inside Property.batch true
+owner: unset on remove true
 rules: LoadInBatch inside Property.batch; still not loaded true
 rules: NotLoaded after close
 rules: deleted; find None

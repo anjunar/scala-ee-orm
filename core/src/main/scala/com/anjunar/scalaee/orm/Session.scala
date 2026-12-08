@@ -646,6 +646,42 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
                props: Vector[PropertyChange]): Unit =
       changes += EntityChange(kind, m.descriptor.name, id, path, root, entity, props)
 
+    /** Elements that exist and entered another owner (1.1, WP6, 14.3): matched with their deletes by [[resolveMoves]]. */
+    val moves = mutable.ArrayBuffer.empty[Move]
+
+    /** Each move becomes an update of the row's parent column (and position, and changed columns) instead of a delete
+      * and an insert, which would cascade to what the element owns; an element that entered an owner but left none in
+      * this save belongs to another aggregate, and is refused as before (3.1 rule 2).
+      */
+    def resolveMoves(): Unit =
+      for mv <- moves do
+        val k = mv.k
+        val c = mv.c
+        if !delIds(k).contains(mv.id) then
+          throw new IllegalArgumentException(s"${c.path}: ${mv.id} belongs to another owner outside this save; " +
+            "an owned entity moves within its aggregate, else a move is a delete and an insert with a new id (3.1 rule 2, 14.3)")
+        val gone = changes.indexWhere(ch => ch.kind == ChangeKind.Deleted && ch.id == mv.id)
+        if gone < 0 || !(changes(gone).root eq mv.root) then
+          throw new IllegalArgumentException(s"${c.path}: ${mv.id} moves to another aggregate; an owned entity moves within its aggregate, " +
+            "else a move is a delete and an insert with a new id (3.1 rule 2, 14.3)")
+        val at   = del(k).indexWhere(j => field(j, c.element.id.column) == mv.id.toString)
+        val from = field(del(k)(at), "__owner")
+        for p <- c.owner.parent do
+          if delIds(index(p)).contains(UUID.fromString(from)) then
+            throw new IllegalArgumentException(s"${c.path}: ${mv.id} moves out of an owner this save deletes; save the move first (14.3)")
+        del(k).remove(at)
+        delIds(k) -= mv.id
+        changes.remove(changes.indexWhere(ch => ch.kind == ChangeKind.Deleted && ch.id == mv.id))
+        val mask = mv.changed.map(_.column) ++ (if c.ordered then Seq("position") else Nil)
+        upd(k) += elementJson(c, mv.owner, mv.entity, mv.position, Some(mask), Some(from))
+        record(ChangeKind.Updated, mv.mapping, mv.id, c.path, mv.root, Some(mv.entity),
+          mv.changed.map(col => PropertyChange(col.name, snapshotOf(mv.entity).nn.columns.json(col), col.read(mv.entity))) :+
+            PropertyChange(c.ownerColumn, Json.Str(from), Json.Str(mv.owner.toString)))
+
+    private def field(j: Json, name: String): String = j match
+      case o: Json.Obj => o.fields.collectFirst { case (`name`, Json.Str(s)) => s }.getOrElse("")
+      case _           => ""
+
     /** 3.1 rule 2: an owned entity does not move between owners; a set or list holds it once. */
     def checkMoves(): Unit =
       for k <- 0 until n do
@@ -654,9 +690,25 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
           throw new IllegalArgumentException(s"${statements.tree(k).path}: ${both.head} moves between owners; " +
             "an owned entity has one owner, a move is a delete and an insert with a new id (3.1 rule 2)")
 
-  private def elementJson(c: CollectionMapping, owner: UUID, x: Any, position: Int, mask: Option[Iterable[String]]): Json =
+  /** An element that exists and entered `owner`'s collection `c` at `position` (WP6). */
+  private final class Move(val k: Int, val c: CollectionMapping, val mapping: EntityMapping, val entity: Entity, val id: UUID,
+                           val owner: UUID, val position: Int, val changed: Vector[ColumnMapping], val root: Root)
+
+  /** An element with a snapshot entering `c` of `owner`: a move (WP6), resolved at the end of the diff; what it owns is
+    * diffed against its snapshot, as where it was.
+    */
+  private def moveIn(c: CollectionMapping, k: Int, ea: EntityMapping, ye: Entity, yid: UUID, owner: UUID, i: Int, root: Root,
+                     diff: Diff): Unit =
+    val ys = snapshotOf(ye).nn
+    if ys.readOnly then throw new IllegalStateException(s"${c.path}: $yid was loaded read-only (4.2); save refuses it")
+    diff.moves += new Move(k, c, ea, ye, yid, owner, i, ea.written.filter(col => !ys.columns.same(col, ye)), root)
+    val sub = diffBelow(ea, ye, ys, root, diff)
+    diff.after += ((ye, ys, new EntitySnapshot(columnsOf(ea, ye), sub)))
+
+  private def elementJson(c: CollectionMapping, owner: UUID, x: Any, position: Int, mask: Option[Iterable[String]],
+                          from: Option[String] = None): Json =
     val e = actual(c.element, x)
-    obj(Seq(e.id.column -> e.id.read(x), "__owner" -> Json.Str(owner.toString)) ++
+    obj(Seq(e.id.column -> e.id.read(x), "__owner" -> Json.Str(owner.toString)) ++ from.map(f => "__from" -> Json.Str(f)).toSeq ++
       (if c.ordered then Seq("position" -> Json.Num(position)) else Nil) ++
       mask.map(m => "m" -> obj(m.map(_ -> Json.True))).toSeq ++
       discriminated(e) ++ e.written.map(col => col.column -> col.read(x)))
@@ -666,13 +718,6 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     st.loaded = true
     st.elements = elementSnapshots(c.element, xs)
     st
-
-  /** An element new to its collection must be new to the database: one that has a snapshot was read or written under
-    * another owner, and moving it is a delete and an insert with a new id (3.1 rule 2).
-    */
-  private def checkNew(c: CollectionMapping, y: Entity, id: UUID): Unit =
-    if snapshotOf(y) != null then
-      throw new IllegalArgumentException(s"${c.path}: $id belongs to another owner; an owned entity has one owner, a move is a delete and an insert with a new id (3.1 rule 2)")
 
   /** The collections of an entity that is new to the database, at every level: all their elements are inserted. */
   private def insertBelow(m: EntityMapping, x: Entity, root: Root, diff: Diff): CollectionStates =
@@ -684,14 +729,16 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       for (y, i) <- xs.zipWithIndex do
         val e   = actual(c.element, y)
         val yid = e.idOf(y)
-        if !diff.insIds(k).add(yid) then
-          throw new IllegalArgumentException(s"${c.path}: $yid is held twice; an owned entity has one owner (3.1 rule 2)")
-        diff.ins(k) += elementJson(c, id, y, i, None)
         val ye  = y.asInstanceOf[Entity]
-        checkNew(c, ye, yid)
-        diff.record(ChangeKind.Inserted, e, yid, c.path, root, Some(ye), inserted(e, y))
-        val sub = insertBelow(e, ye, root, diff)
-        diff.after += ((ye, snapshotOf(ye), new EntitySnapshot(columnsOf(e, ye), sub)))
+        if snapshotOf(ye) != null then moveIn(c, k, e, ye, yid, id, i, root, diff)
+        else
+          if !diff.insIds(k).add(yid) then
+            throw new IllegalArgumentException(s"${c.path}: $yid is held twice; an owned entity has one owner (3.1 rule 2)")
+          diff.ins(k) += elementJson(c, id, y, i, None)
+          diff.record(ChangeKind.Inserted, e, yid, c.path, root, Some(ye), inserted(e, y))
+          val sub = insertBelow(e, ye, root, diff)
+          diff.after += ((ye, snapshotOf(ye), new EntitySnapshot(columnsOf(e, ye), sub)))
+
       states(c.name) = loadedState(c, root, xs)
     states
 
@@ -721,11 +768,12 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
           val yid = e.idOf(y)
           val ea  = actual(e, y)
           before.get(yid) match
+            case None if snapshotOf(ye) != null => moveIn(c, k, ea, ye, yid, id, i, root, diff)
             case None =>
               if !diff.insIds(k).add(yid) then
                 throw new IllegalArgumentException(s"${c.path}: $yid is held twice; an owned entity has one owner (3.1 rule 2)")
-              checkNew(c, ye, yid)
               diff.ins(k) += elementJson(c, id, y, i, None)
+
               diff.record(ChangeKind.Inserted, ea, yid, c.path, root, Some(ye), inserted(ea, y))
               val sub = insertBelow(ea, ye, root, diff)
               diff.after += ((ye, snapshotOf(ye), new EntitySnapshot(columnsOf(ea, ye), sub)))
@@ -829,6 +877,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       val updateDiff         = new Diff(stmts)
       val inserts            = fresh.map(r => planInsert(m, r, insertDiff)).toVector
       val updates            = known.flatMap(r => planUpdate(m, r, snapshotOf(r).nn, updateDiff)).toVector
+      insertDiff.resolveMoves()
+      updateDiff.resolveMoves()
       insertDiff.checkMoves()
       updateDiff.checkMoves()
       for k <- stmts.tree.indices do

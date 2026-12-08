@@ -46,6 +46,7 @@ final class COrder extends Root:
 
 @Table("c_line")
 final class CLine extends Entity:
+  @Owner val order = Property[Option[COrder]](None) // 1.1, WP6 (14.3)
   val product   = Property(Ref.empty[CProduct])
   val quantity  = Property(1)
   @BatchSize(32)
@@ -172,6 +173,19 @@ object Conformance:
         val w = s.query[CProduct].where(p => p.price > BigDecimal(5)).select(p => tuple(p.name.col, rowNumber.orderBy(p.price.desc)))
           .orderBy(_.price.desc).list
         out(s"query: window ${w.map((name, r) => s"$r=$name").mkString(",")}")
+
+    // 1.1, WP6 (14.3): the owner pointer, kept by Property's containment hook on every runtime
+    step("owner"):
+      db.session:
+        val s = Session.current
+        val o = s.get[COrder](orderId)
+        out(s"owner: set on load ${o.lines.snapshot.forall(_.order.get.exists(_ eq o))}")
+        val l = CLine()
+        var inBatch = false
+        Property.batch { o.lines.add(l); inBatch = l.order.get.exists(_ eq o) }
+        out(s"owner: set at add inside Property.batch $inBatch")
+        o.lines.remove(l)
+        out(s"owner: unset on remove ${l.order.get.isEmpty}")
 
     // 7. rules: LoadInBatch, NotLoaded after close, delete
     step("rules"):

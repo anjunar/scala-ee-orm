@@ -99,6 +99,45 @@ abstract class Wp6Suite extends munit.FunSuite:
       val a = Session.current.get[Album](id)
       assertEquals(a.tracks.snapshot.map(_.name.get).toList, List("t", "t2"))
 
+  test("a move within the aggregate keeps the id and writes the parent column; to another aggregate it is refused"):
+    val id = db.session:
+      val a = Album()
+      val (t1, t2) = (track("t1"), track("t2"))
+      t1.credits.add(credit("moving")); t1.credits.add(credit("staying"))
+      a.tracks.add(t1); a.tracks.add(t2)
+      Session.current.save(a)
+      a.id.get
+    val moved = db.session:
+      val s  = Session.current
+      val a  = s.get[Album](id)
+      val Seq(t1, t2) = a.tracks.snapshot
+      val c  = t1.credits.snapshot.head
+      t2.credits.add(c)
+      assert(same(c.track.get, t2), "the add sets it")
+      t1.credits.remove(c)
+      assert(same(c.track.get, t2), "the remove from the old owner leaves it")
+      val changes = s.saveChanges(a)
+      assert(changes.forall(ch => ch.kind == ChangeKind.Updated && ch.path == "Track.credits"), changes.mkString("\n"))
+      assertEquals(changes.filter(_.properties.exists(_.property == "track_id")).map(_.id), Vector(c.id.get),
+        "an update of the parent column; the staying one moved up")
+      // and into a track this save inserts
+      val t3 = track("t3")
+      a.tracks.add(t3)
+      t3.credits.add(c); t2.credits.remove(c)
+      s.save(a)
+      c.id.get
+    db.session:
+      val s = Session.current
+      val a = s.get[Album](id)
+      val names = a.tracks.snapshot.map(t => t.name.get -> t.credits.snapshot.map(_.id.get)).toMap
+      assertEquals(names, Map("t1" -> names("t1"), "t2" -> Vector.empty, "t3" -> Vector(moved)))
+      assertEquals(names("t1").size, 1)
+      val other = Album(); other.tracks.add(track("o")); s.save(other)
+      val c = a.tracks.snapshot.find(_.name.get == "t3").get.credits.snapshot.head
+      a.tracks.snapshot.find(_.name.get == "t3").get.credits.remove(c)
+      other.tracks.snapshot.head.credits.add(c)
+      intercept[IllegalArgumentException](s.saveAll(Seq(a, other)))
+
   test("a save refuses a pointer that contradicts containment, before any SQL"):
     db.session:
       val s     = Session.current

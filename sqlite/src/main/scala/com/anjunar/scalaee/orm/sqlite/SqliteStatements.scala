@@ -169,16 +169,18 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
            |returning 1""".stripMargin,
         WriteCheck.Count(pd - 1))
       val pos     = if c.ordered then Seq("\"position\"") else Nil
-      val assigns = pos.map(p => s"$p = case when ${masked("position")} then x.value ->> '$$.${label("position")}' else c.$p end") ++
+      // a move within the aggregate (1.1, WP6): `__from` names the row's present owner, `__owner` the new one
+      val fromOf  = s"coalesce(x.value ->> '$$.${label("__from")}', $ownerOf)"
+      val assigns = Seq(s"$own = ($ownerOf)") ++
+        pos.map(p => s"$p = case when ${masked("position")} then x.value ->> '$$.${label("position")}' else c.$p end") ++
         e.written.map(col => s"${col.quoted} = case when ${masked(col.column)} then ${updated("c", col)} else c.${col.quoted} end")
-      val update =
-        if assigns.isEmpty then WriteStep(s"select 1 from json_each(?$pu) where 0", WriteCheck.Count(pu - 1))
-        else WriteStep(
+      val update = WriteStep(
           s"""update ${e.quotedTable} as c set ${assigns.mkString(",\n    ")}
              |from (select value from json_each(?$pu)) x
-             |where c.${e.id.quoted} = ($idOf) and c.$own = ($ownerOf) and c.$own in (${owners(c)})
+             |where c.${e.id.quoted} = ($idOf) and c.$own = $fromOf and c.$own in (${owners(c)}) and ($ownerOf) in (${owners(c)})
              |returning 1""".stripMargin,
           WriteCheck.Count(pu - 1))
+
       Vector(delete, update, insertStep(c, pi))
     }
     guard +: children

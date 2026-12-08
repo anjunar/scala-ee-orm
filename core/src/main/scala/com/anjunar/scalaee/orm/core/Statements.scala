@@ -183,17 +183,17 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
          |  returning 1
          |)""".stripMargin)
       val pos     = if c.ordered then Seq("\"position\"") else Nil
-      val assigns = pos.map(p => s"$p = case when x.m ? 'position' then x.$p else c.$p end") ++
+      // a move within the aggregate (1.1, WP6): `__from` names the row's present owner, `__owner` the new one
+      val assigns = Seq(s"$own = x.\"__owner\"") ++ pos.map(p => s"$p = case when x.m ? 'position' then x.$p else c.$p end") ++
         e.written.map(col => s"${col.quoted} = case when x.m ? '${col.column}' then ${updated("c", col)} else c.${col.quoted} end")
-      if assigns.isEmpty then
-        b.append(s", u_$i as (\n  select 1 from jsonb_array_elements($$$pu::jsonb) where false\n)")
-      else
-        b.append(s""", u_$i as (
-           |  update ${e.quotedTable} c set ${assigns.mkString(",\n    ")}
-           |  from jsonb_to_recordset($$$pu::jsonb) as x${recordset(Seq("m jsonb") ++ pos.map(_ + " int4") :+ "\"__owner\" uuid", ec)}
-           |  where c.${e.id.quoted} = x.${e.id.quoted} and c.$own = x."__owner" and x."__owner" in (${existingOwners(c)})
-           |  returning 1
-           |)""".stripMargin)
+      b.append(s""", u_$i as (
+         |  update ${e.quotedTable} c set ${assigns.mkString(",\n    ")}
+         |  from jsonb_to_recordset($$$pu::jsonb) as x${recordset(Seq("m jsonb") ++ pos.map(_ + " int4") ++ Seq("\"__owner\" uuid", "\"__from\" uuid"), ec)}
+         |  where c.${e.id.quoted} = x.${e.id.quoted} and c.$own = coalesce(x."__from", x."__owner")
+         |    and coalesce(x."__from", x."__owner") in (${existingOwners(c)}) and x."__owner" in (${allOwners(c, insert = false)})
+         |  returning 1
+         |)""".stripMargin)
+
       b.append(insertPart(c, pi, insert = false))
     val checks = tree.indices.flatMap { i =>
       Seq(s"(select count(*) from d_$i) = jsonb_array_length($$${2 + 3 * i}::jsonb)",
