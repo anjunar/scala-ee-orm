@@ -1,0 +1,13 @@
+synchronous_commit off in every run; 1 connection; 20,000 saves after 3,000 warm-up saves
+ONE-JSON  plan_cache_mode=auto               : mean  218.9 us  p50  183.6 us  p99   486.8 us
+ONE-JSON  plan_cache_mode=force_generic_plan : mean  209.1 us  p50  178.5 us  p99   450.9 us
+ONE-JSON  plan_cache_mode=force_custom_plan  : mean  751.3 us  p50  740.4 us  p99  1422.8 us
+ONE-ARR   plan_cache_mode=auto               : mean  477.0 us  p50  440.3 us  p99   990.2 us
+ONE-ARR   plan_cache_mode=force_generic_plan : mean  368.4 us  p50  349.5 us  p99   679.6 us
+
+PIPE-ERR before: version=60 status=s3 lines=8
+PIPE-ERR error: SQLSTATE 23503 ERROR: insert or update on table "order_lines" violates foreign key constraint "order_lines_product_id_fkey"
+PIPE-ERR after:  version=60 status=s3 lines=8   (unchanged = the driver's single Sync made the five statements one transaction)
+ONE-ERR before:  version=60 status=s3 lines=8
+ONE-ERR error:  SQLSTATE 23503 ERROR: insert or update on table "order_lines" violates foreign key constraint "order_lines_product_id_fkey"
+ONE-ERR after:   version=60 status=s3 lines=8

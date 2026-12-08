@@ -1,0 +1,79 @@
+=== D1: mask = [title]; the indexed column n goes through the CASE but keeps its value ===
+ updated | hot 
+---------+-----
+     200 | 200
+=== D2: mask = [title, n] with n sent but EQUAL to the stored value ===
+ updated | hot 
+---------+-----
+     400 | 400
+=== D3: mask = [n] with a CHANGED value of the indexed column ===
+ updated | hot 
+---------+-----
+     600 | 400
+=== plan of the one-statement save after the plan cache settled (7th execution) ===
+                                                          QUERY PLAN                                                          
+------------------------------------------------------------------------------------------------------------------------------
+ Result (actual time=0.139..0.141 rows=1.00 loops=1)
+   CTE guard
+     ->  Update on orders o (actual time=0.050..0.051 rows=1.00 loops=1)
+           ->  Nested Loop (actual time=0.028..0.029 rows=1.00 loops=1)
+                 ->  Function Scan on jsonb_to_recordset x (actual time=0.011..0.012 rows=1.00 loops=1)
+                 ->  Index Scan using orders_pkey on orders o (actual time=0.016..0.016 rows=1.00 loops=1)
+                       Index Cond: (id = x.id)
+                       Filter: (x.expected = version)
+                       Index Searches: 1
+   CTE del
+     ->  Delete on order_lines l (actual time=0.004..0.004 rows=0.00 loops=1)
+           ->  Hash Join (actual time=0.003..0.004 rows=0.00 loops=1)
+                 Hash Cond: ((d.id)::uuid = l.id)
+                 ->  Function Scan on jsonb_array_elements_text d (actual time=0.003..0.003 rows=0.00 loops=1)
+                 ->  Hash (never executed)
+                       ->  Nested Loop (never executed)
+                             ->  CTE Scan on guard g (never executed)
+                                   Storage: Memory  Maximum Storage: 17kB
+                             ->  Bitmap Heap Scan on order_lines l (never executed)
+                                   Recheck Cond: (order_id = g.id)
+                                   ->  Bitmap Index Scan on order_lines_position (never executed)
+                                         Index Cond: (order_id = g.id)
+                                         Index Searches: 0
+   CTE upd
+     ->  Update on order_lines l_1 (actual time=0.074..0.075 rows=1.00 loops=1)
+           ->  Hash Join (actual time=0.058..0.059 rows=1.00 loops=1)
+                 Hash Cond: (x_1.id = l_1.id)
+                 ->  Function Scan on jsonb_to_recordset x_1 (actual time=0.005..0.005 rows=1.00 loops=1)
+                 ->  Hash (actual time=0.045..0.046 rows=8.00 loops=1)
+                       Buckets: 1024  Batches: 1  Memory Usage: 9kB
+                       ->  Nested Loop (actual time=0.036..0.042 rows=8.00 loops=1)
+                             ->  CTE Scan on guard g_1 (actual time=0.002..0.002 rows=1.00 loops=1)
+                                   Storage: Memory  Maximum Storage: 17kB
+                             ->  Bitmap Heap Scan on order_lines l_1 (actual time=0.033..0.038 rows=8.00 loops=1)
+                                   Recheck Cond: (order_id = g_1.id)
+                                   Heap Blocks: exact=9
+                                   ->  Bitmap Index Scan on order_lines_position (actual time=0.010..0.010 rows=9.00 loops=1)
+                                         Index Cond: (order_id = g_1.id)
+                                         Index Searches: 1
+   CTE ins
+     ->  Insert on order_lines (actual time=0.004..0.004 rows=0.00 loops=1)
+           ->  Nested Loop (actual time=0.003..0.004 rows=0.00 loops=1)
+                 ->  CTE Scan on guard g_2 (actual time=0.000..0.000 rows=1.00 loops=1)
+                       Storage: Memory  Maximum Storage: 17kB
+                 ->  Function Scan on jsonb_to_recordset x_2 (actual time=0.003..0.003 rows=0.00 loops=1)
+   InitPlan 5
+     ->  Aggregate (actual time=0.053..0.053 rows=1.00 loops=1)
+           ->  CTE Scan on guard (actual time=0.051..0.051 rows=1.00 loops=1)
+                 Storage: Memory  Maximum Storage: 17kB
+   InitPlan 6
+     ->  Aggregate (actual time=0.004..0.004 rows=1.00 loops=1)
+           ->  CTE Scan on del (actual time=0.004..0.004 rows=0.00 loops=1)
+                 Storage: Memory  Maximum Storage: 17kB
+   InitPlan 7
+     ->  Aggregate (actual time=0.076..0.076 rows=1.00 loops=1)
+           ->  CTE Scan on upd (actual time=0.074..0.075 rows=1.00 loops=1)
+                 Storage: Memory  Maximum Storage: 17kB
+   InitPlan 8
+     ->  Aggregate (actual time=0.004..0.004 rows=1.00 loops=1)
+           ->  CTE Scan on ins (actual time=0.004..0.004 rows=0.00 loops=1)
+                 Storage: Memory  Maximum Storage: 17kB
+ Planning Time: 0.023 ms
+ Execution Time: 0.270 ms
+(63 Zeilen)

@@ -1,0 +1,79 @@
+// Scala EE ORM: root build (docs/ARCHITECTURE.md 10.2, draft 0.4).
+//
+// Layout (10.2; modules are added as the phases of 15 build them)
+//   api/    scala-ee-orm-api: Entity, Root, Ref, Fetch, annotations, exceptions. JVM and Scala.js; browser models need
+//           no driver.
+//   core/   scala-ee-orm-core: the relational mapping, plan compilation, diff, the JSON wire codec, session state.
+//           JVM and Scala.js; no driver, never waits (10.1).
+//   jdbc/   scala-ee-orm-jdbc: the direct Session over pgJDBC (JVM). Added with phase 1.
+//   node/   scala-ee-orm-node: the same direct Session over node-postgres on WebAssembly with JSPI (Q-O5). Phase 4.
+//
+// The siblings come from the local Ivy repository (1.0.0-SNAPSHOT, Reflection 1.0.0) until the family is on Maven
+// Central. PostgreSQL 19 is the baseline (Q-O4).
+//
+// The Scala Next axis: SCALA_EE_SCALA_VERSION, read when the build is loaded, sets the Scala version of the whole
+// build, as in the siblings. Default: 3.9.0 (LTS).
+
+import com.jsuereth.sbtpgp.PgpKeys.gpgCommand
+
+lazy val releaseScalaVersion = "3.9.0"
+
+lazy val scalaV: String =
+  sys.env.get("SCALA_EE_SCALA_VERSION").map(_.trim).filter(_.nonEmpty).getOrElse(releaseScalaVersion)
+
+ThisBuild / organization         := "com.anjunar"
+ThisBuild / organizationName     := "Anjunar"
+ThisBuild / organizationHomepage := Some(uri("https://github.com/anjunar"))
+// The metadata of the published POMs, as in the siblings: MIT, the owner's choice for every member of the family
+// (2026-12-05). No e-mail address is published.
+ThisBuild / description   := "Scala EE ORM: aggregates of property-based Scala 3 classes on PostgreSQL, one statement per operation."
+ThisBuild / homepage      := Some(uri("https://github.com/anjunar/scala-ee-orm"))
+ThisBuild / scmInfo       := Some(ScmInfo(uri("https://github.com/anjunar/scala-ee-orm"), "scm:git:https://github.com/anjunar/scala-ee-orm.git"))
+ThisBuild / developers    := List(Developer("anjunar", "Patrick Bittner", "", uri("https://github.com/anjunar")))
+ThisBuild / licenses      := List(License.MIT)
+ThisBuild / pomIncludeRepository := { _ => false }
+ThisBuild / publishMavenStyle    := true
+ThisBuild / publishTo := {
+  if (isSnapshot.value) Some("central-snapshots" at "https://central.sonatype.com/repository/maven-snapshots/")
+  else localStaging.value
+}
+Global / gpgCommand := {
+  val windowsDefault = file("C:/Program Files/GnuPG/bin/gpg.exe")
+  sys.env.get("GPG_COMMAND")
+    .orElse(if (windowsDefault.exists()) Some(windowsDefault.getAbsolutePath) else None)
+    .getOrElse("gpg")
+}
+ThisBuild / versionScheme := Some("early-semver")
+ThisBuild / scalaVersion  := scalaV
+ThisBuild / scalacOptions ++= Seq("-deprecation", "-feature", "-unchecked")
+
+lazy val propertyV = "1.0.0-SNAPSHOT"
+
+lazy val api = projectMatrix
+  .in(file("api"))
+  .withId("api")
+  .settings(
+    name := "scala-ee-orm-api",
+    libraryDependencies ++= Seq(
+      "com.anjunar" %% "scala-ee-property"      % propertyV,
+      "com.anjunar" %% "scala-ee-property-path" % propertyV
+    )
+  )
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jsPlatform(scalaVersions = Seq(scalaV))
+
+lazy val core = projectMatrix
+  .in(file("core"))
+  .withId("core")
+  .dependsOn(api)
+  .settings(
+    name                := "scala-ee-orm-core",
+    libraryDependencies += "com.anjunar" %% "scala-ee-property-resolution" % propertyV
+  )
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jsPlatform(scalaVersions = Seq(scalaV))
+
+lazy val root = project
+  .in(file("."))
+  .aggregate(api.projectRefs ++ core.projectRefs*)
+  .settings(name := "scala-ee-orm-root", publish / skip := true)

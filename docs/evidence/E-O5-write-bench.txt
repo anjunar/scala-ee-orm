@@ -1,0 +1,15 @@
+server 18.6, fsync on, wal_sync_method open_datasync, driver 42.7.13, java 25.0.4.1
+aggregates: 2000, save = root update with version guard + 2 line updates + 1 line delete + 1 line insert
+ONE      sync_commit=on  1 conn : mean  338.1 us  p50  303.3 us  p99   676.1 us     2958 saves/s
+CLASSIC  sync_commit=on  1 conn : mean  408.2 us  p50  367.7 us  p99   915.7 us     2450 saves/s
+PIPE     sync_commit=on  1 conn : mean  229.3 us  p50  208.3 us  p99   456.9 us     4362 saves/s
+ONE      sync_commit=off 1 conn : mean  204.6 us  p50  184.3 us  p99   430.8 us     4888 saves/s
+CLASSIC  sync_commit=off 1 conn : mean  301.9 us  p50  270.8 us  p99   621.3 us     3313 saves/s
+PIPE     sync_commit=off 1 conn : mean  116.9 us  p50   92.6 us  p99   289.7 us     8556 saves/s
+ONE      sync_commit=on  8 conns:   19929 saves/s
+CLASSIC  sync_commit=on  8 conns:   16885 saves/s
+PIPE     sync_commit=on  8 conns:   26273 saves/s
+ONE      sync_commit=off 8 conns:   34479 saves/s
+CLASSIC  sync_commit=off 8 conns:   18606 saves/s
+PIPE     sync_commit=off 8 conns:   54486 saves/s
+check: sum(version) in database 392400 = client 392400; aggregates without exactly 8 lines: 0; with a position gap or duplicate: 0

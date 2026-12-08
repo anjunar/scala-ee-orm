@@ -1,0 +1,13 @@
+three alternating rounds, 1 client, 5 s each, prepared mode (latency average in ms)
+round 1 read-N  1.426 ms
+round 1 read-B  0.701 ms
+round 1 read-T  1.225 ms
+round 1 read-U  1.409 ms
+round 2 read-N  1.162 ms
+round 2 read-B  1.056 ms
+round 2 read-T  2.437 ms
+round 2 read-U  1.848 ms
+round 3 read-N  1.151 ms
+round 3 read-B  0.941 ms
+round 3 read-T  2.223 ms
+round 3 read-U  2.713 ms

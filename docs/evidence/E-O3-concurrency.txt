@@ -1,0 +1,28 @@
+
+=== writer B at read committed; order 01a23df6-b314-78c6-863e-31bc901b4272, both writers read version 0 ===
+A:
+    A statement at 23:16:51.173535
+                        guard                     | del | upd 
+   -----------------------------------------------+-----+-----
+    [["01a23df6-b314-78c6-863e-31bc901b4272", 1]] |   1 |   0
+    A committed at 23:16:54.198031
+B:
+    B statement at 23:16:52.688936
+       guard    | del | upd 
+   -------------+-----+-----
+    GUARD EMPTY |   0 |   0
+    B returned at  23:16:54.198647
+final state: version=1 status=A lines=7 lines_with_qty_777=0
+
+=== writer B at repeatable read; order 01a23df6-b314-7ac2-9f03-867547c273f9, both writers read version 0 ===
+A:
+    A statement at 23:16:54.819654
+                        guard                     | del | upd 
+   -----------------------------------------------+-----+-----
+    [["01a23df6-b314-7ac2-9f03-867547c273f9", 1]] |   1 |   0
+    A committed at 23:16:57.83876
+B:
+    B statement at 23:16:56.355014
+   ERROR:  could not serialize access due to concurrent update
+   ERROR:  current transaction is aborted, commands ignored until end of transaction block
+final state: version=1 status=A lines=7 lines_with_qty_777=0

@@ -1,0 +1,20 @@
+# Line endings, as in the siblings (Scala EE CDI, Scala EE UI F13): LF in the repository and in every working tree,
+# on Windows too. This overrides core.autocrlf for this repository.
+* text=auto eol=lf
+
+# Windows command scripts need CRLF.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Binary files, never converted.
+*.jar binary
+*.exe binary
+*.zip binary
+*.aot binary
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.ttf binary
+*.woff binary
+*.woff2 binary

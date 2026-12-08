@@ -1,0 +1,1110 @@
+# Scala EE ORM — Architecture
+
+**Draft 0.4 · 8 December 2026**
+
+Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
+changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
+save takes none. A locking load takes two statements (4.5). A web request can perform several operations (4.3).
+Transactions cover locks, consistent reads across statements and changes that must commit together.
+
+This revision keeps the aggregate, snapshot and SQL design of draft 0.2. It adopts Property's canonical paths
+for queries and fetch plans (4.2, 7) and proposes an execution model for Node.js alongside Servlet and the JSON
+mapper (10.1). Draft 0.4 records the owner's decisions of 8 December 2026 (section 14, E-O14): Q-O1 to Q-O4 and
+Q-O6 and Q-O8 to Q-O11 as recommended, and Q-O5 as WebAssembly with JSPI, one direct-style `Session` on every
+platform. His answer to Q-O7 asks for collections that load on access, in chunks set by an annotation; it contradicts
+3.1 rule 1, 1.4 and Q-O2, so collection loading is open until he settles Q-O12. The database experiments belong to draft 0.2. The new evidence comes from
+the sibling projects (E-O11 to E-O13), and the integrated ORM still needs the tests in section 15.
+[Draft 0.1](Scala-EE-ORM-Architecture.md) is preserved for comparison in Appendix A.
+
+## How to read this document
+
+Statements carry the markers of the sibling documents:
+
+| Marker | Meaning |
+|---|---|
+| **[V]** | Verified within the scope of the cited experiment or source review (section 16) |
+| **[R]** | Requirement: stated by the owner or by a sibling document |
+| **[D]** | Decided elsewhere: by the owner or a sibling project; taken as given here |
+| **[P]** | Proposed: this document's design; becomes [D] when the owner agrees |
+| **[A]** | Assumed: plausible, not verified; each one has a gate in section 15 |
+| **[Q]** | Question for the owner (section 14) |
+
+The database experiments ran on **PostgreSQL 18.6**. Features specific to 19 remain **[A]**. Timings on the
+development machine over loopback varied by a factor of two (5.5). They indicate orders of magnitude.
+The examples show the proposed ORM API in direct style unless marked otherwise (10.1). AP0 settles signatures.
+
+## Contents
+
+1. Summary
+2. Starting point
+3. The model
+4. Operations
+5. One statement per operation
+6. The wire format
+7. The query language
+8. Tenant, locale, validation, events
+9. Schema
+10. Platforms, modules, build
+11. PostgreSQL 19 in this design
+12. Alternatives considered
+13. Risks and assumptions
+14. Questions for the owner
+15. Roadmap and gates
+16. Evidence
+
+Appendix A: comparison with draft 0.1
+
+---
+
+## 1. Summary
+
+### 1.1 Seven decisions
+
+| # | Decision **[D]** (Q-O1 to Q-O3, Q-O6, Q-O9; E-O14) | Instead of | What it buys |
+|---|---|---|---|
+| 1 | **The aggregate is the unit**: a root and everything it contains | Rows, and a session-wide object graph | The unit of consistency, of locking and of a web form is one thing; ownership needs no configuration (3.1) |
+| 2 | **One statement per ordinary operation** | A sequence of statements per operation | One snapshot and one round trip (5). Exceptions and transaction boundaries are in 4.3 and 4.5 |
+| 3 | **JSON is the wire format in both directions** | Driver codecs per type and per runtime | pgJDBC and node-postgres become pipes; the JVM and Node.js receive the same bytes (6) |
+| 4 | **References are values (`Ref[T]`), fetching is a plan** | Lazy relation handles bound to a transaction | Nothing loads behind a getter; an entity stays usable after its session (3.2, 4.2) |
+| 5 | **Save is a diff against the snapshot the entity carries** | `merge` with three intents; change listeners | One algorithm; "new" means "has no snapshot"; no third Property state (3.3, 4.3) |
+| 6 | **One structural model for queries and fetch plans** | Entity instances as aliases or a generated companion model | Property captures typed paths. The ORM binds those paths to SQL aliases, joins and columns (7) |
+| 7 | **Schema, tenant, locale and validation belong to the mapper** | Leaving them to the application | The existing application has all four (2.2) |
+
+### 1.2 What it looks like
+
+```scala
+import com.anjunar.scalaee.property.path.*           // each, eachKey, eachValue
+
+@Table("orders")
+final class Order extends Root:                       // an aggregate root: id and version come from Root
+  val status   = Property(OrderStatus.Open)
+  val customer = Property(Ref.empty[Customer])        // a reference to another aggregate: a value, never a proxy
+  val lines    = ListProperty[OrderLine]()            // ownership is containment: the order owns its lines
+  val note     = Property(Option.empty[String])       // a nullable column
+  @Generated val createdAt = Property(Instant.EPOCH)  // filled by the database, read back by the save
+
+final class OrderLine extends Entity:                 // lives and dies with its order
+  val product  = Property(Ref.empty[Product])
+  val quantity = Property(1)
+
+object Order:
+  val detail = Fetch[Order](_.customer, _.lines.each.product)      // references to resolve
+
+def addLine(orderId: UUID, productId: UUID, quantity: Int)(using s: Session): Order =
+  val order = s.get[Order](orderId, Order.detail)     // ONE statement: order, lines, customer, products
+  val line  = OrderLine()
+  line.product.set(Ref(productId))
+  line.quantity.set(quantity)
+  order.lines.add(line)
+  s.save(order)                                       // ONE statement: version guard and one insert, atomic
+  order
+
+val open: List[Order] =                               // whole aggregates
+  s.query[Order].where(o => o.status === OrderStatus.Open && o.createdAt < cutoff)
+    .orderBy(o => o.createdAt.desc).limit(50).fetch(Order.detail).list
+
+val perCustomer: List[(String, Long)] =               // typed rows
+  s.query[Order].join(o => o.customer).groupBy((o, c) => c.name.col).select((o, c) => (c.name.col, count)).list
+```
+
+### 1.3 What was measured
+
+| Claim | Result | Evidence |
+|---|---|---|
+| An aggregate save (root guard, child insert, update, delete, reordering) is one atomic statement | Holds, including foreign keys in either order, mutually dependent foreign keys, a stale version, a forged child id | **[V]** E-O2 |
+| Two concurrent writers of one aggregate cannot both win | The second waits for the first, then finds its guard empty (READ COMMITTED) or fails with a serialization error (REPEATABLE READ) | **[V]** E-O3 |
+| One statement is faster than the classic sequence of statements | Through pgJDBC on loopback: 205 µs against 302 µs per save, 34,500 against 18,600 saves/s on eight connections (`synchronous_commit` off); the gap grows with every 0.1 ms of network latency | **[V]** E-O5 |
+| …but not the cheapest possible form | Five plain statements sent in one round trip take 117 µs: the round trip is what counts, not the single statement (5.5) | **[V]** E-O5 |
+| A graph read is one statement at no relevant cost | A page of 50 orders with customer, 400 lines, products and 100 shipments: 1.2–2.3 ms as one statement, 0.7–1.9 ms as three; the spread between runs is larger than the difference | **[V]** E-O4 |
+| One statement shape serves any subset of changed columns | A masked update leaves an untouched 100 kB value in place (55 kB of WAL for 200 rows instead of 41 MB) and stays a heap-only update | **[V]** E-O6 |
+| JSON carries every value without loss between PostgreSQL, the JVM and JavaScript | With three rules (6): `bigint` and `numeric` as text, UTC, ISO intervals | **[V]** E-O2 |
+| The original alias-instance DSL could emit executable SQL | The Scala 3.9.0 prototype rejected `o.status === 5` and PostgreSQL ran its statements. This is the draft 0.2 baseline | **[V]** E-O7 |
+| A query and a fetch plan can cross `Ref` without alias instances | Property's pilot captures typed paths, renders SQL and resolves a graph against an in-memory store. Running this DSL against PostgreSQL is AP0 G4 | **[V]** E-O11 |
+
+### 1.4 What is deliberately not there
+
+* **No lazy loading and no proxy.** A reference that was not fetched says so (`NotLoaded`, naming the fetch path).
+* **No flush.** Nothing is written unless `save` or `delete` is called.
+* **No `merge`, no detached state, no cascade settings.** An entity carries its snapshot; ownership is containment.
+* **No inverse collections.** `customer.orders` is a query, not a member.
+* **No second-level cache, no JPQL, no dialects.** PostgreSQL is the only target **[R]**.
+* **No driver of its own.** pgJDBC on the JVM, node-postgres on Node.js.
+
+---
+
+## 2. Starting point
+
+### 2.1 What is kept from draft 0.1, and what is reopened
+
+Kept **[R]**: PostgreSQL only; the JVM, a GraalVM native image and Scala.js on Node.js with one mapping model and one
+behaviour; mapping, consistency and throughput at the level of a production Hibernate application; nothing loads
+implicitly; one SQL DSL; direct style on the JVM.
+
+Draft 0.1 named three further points as set by the owner. This proposal reopens them, because the owner allowed it;
+each is a question in section 14:
+
+| Set in draft 0.1 | Here | Why |
+|---|---|---|
+| Explicit lazy loading (`relation.load()`) | Fetch plans, and `Session.fetch` for "load more" | A lazy handle must stay bound to a live transaction; that keeps a connection open across application code and makes Node.js asynchronous at every navigation (Q-O2) |
+| Explicit `merge` for graph writes | `save` | With the snapshot in the entity there is one case, not three (Q-O3) |
+| A third scalar Property state, without `Property[Option[UUID]]` | Not needed | Property decided the opposite: "there is no 'unset' state" (Property 4.5 **[D]**). Identifiers are assigned at construction, so nothing has to be unset (3.3, Q-O1) |
+
+### 2.2 What the existing application does with Hibernate
+
+A text survey of the owner's current stack (Hibernate 7.4, about 197 entities) **[V]** E-O8; counts are approximate.
+
+| Found | Consequence here |
+|---|---|
+| Client-assigned UUID identifiers; `@Version var version: Long = -1L`, "new" is `version == -1` | Kept as it is (3.3) |
+| 45 owned `@OneToMany` with `cascade = ALL` and `orphanRemoval` | Containment: a `ListProperty` or `SetProperty` of child entities (3.1) |
+| 156 lazy `@ManyToOne`, 11 `@OneToOne`, 6 `@ManyToMany` | `Ref[T]`; a set of references is a link table (3.2) |
+| 10 `@ElementCollection`, 9 `@OrderColumn`, 41 `@OrderBy` | Array columns; a position column kept by the mapper; a declared order (3.4) |
+| 38 named entity graphs with 73 subgraphs, used for fetching **and** for the JSON shape | `Fetch[E]` for loading and `View[E]` for document selection, both expressed as canonical paths (4.2, 4.3) |
+| A request-scoped `EntityManager` bound to tenant and locale, passed as `using EntityManager` in 383 places | A request-scoped `Session` bound to tenant and locale, passed as `using Session` (4.1) |
+| A transaction around every request (open session in view) | Not needed: operations are atomic; a request holds no connection between them (4.5) |
+| Optimistic check by the client's version, then `PESSIMISTIC_FORCE_INCREMENT`; 53 uses of `PESSIMISTIC_WRITE` | The version guard is part of every save; a lock on the root row locks the aggregate (4.5) |
+| 413 JPQL strings (joins, grouping, `case`, unions, subqueries, `similarity()`), a criteria-based search with paging, 44 bulk statements | The query language exposes PostgreSQL directly, with a typed `sql` escape (7) |
+| `@TenantId` discriminator; translations in a table per entity, one locale per session | Both injected by the statement compiler (8) |
+| Schema evolution from mapping metadata with stable `@SchemaId`s (1,583 uses), no migration files | Carried over as the schema module (9) |
+| The old JSON mapper uses an `EntityLoader` | The caller supplies the root. A request-scoped `EntityResolver` resolves nested identities in rounds before the mapper applies changes (4.3) |
+| Browser models are hand-written mirrors of the entities | The same class serves both: the API module links in the browser (10.2) |
+| An entity cache (Infinispan) for a few entities | Out of 1.0 (Q-O11) |
+
+### 2.3 What the sibling projects fix
+
+| Fact | Source |
+|---|---|
+| A scalar property always has a value; absence is `Property[Option[T]]` **[D]** | Property 4.5, 6.5 |
+| A write of an equal value is suppressed: no state change, no event **[D]** | Property 6.3 |
+| The ORM owns identity, ownership, cascading, loading and dirty tracking; lazy loading is "planned through explicit references, not proxies"; the ORM may track by listeners or by snapshot **[D]** | Property 14.1, 14.3 |
+| A freshly constructed entity has no listeners, so hydrating it notifies nobody **[D]** | Property 14.2 |
+| Properties and the objects that hold them are confined to one thread **[D]** | Property 16 |
+| `PropertyResolver` exposes logical properties per applied type and holders per instance. A persistent holder must be stable (`isStable`) | Property 12.4 |
+| **[D]** `PropertyPath[E, V]`, `PathCapture` and `PropertyResolver.resolve` are part of Property's 1.0 design. The ORM pilot exercises `Ref` paths | Property 23, Q-P60, A-P11, E-O11 |
+| **[V]** JSON Mapper J4 has path-based views, a synchronous `EntityResolver` and separate preparation and application phases. Its reference SPI is still open | JSON Mapper 7, 9.4, 16.4, XR-J4, E-O12 |
+| **[D]** Servlet on Node.js supports the buffered and asynchronous contracts in its design. Direct style with JSPI is built since Servlet S4 (`ServerOptions.DirectStyle`), and Scala EE JAX-RS blocks a request through it (its 8.1) | Servlet 7.3, 12.5–12.6, Q-S1, E-O13 |
+| `ClassRegistry` answers `subtypesOf`, `annotatedWith`, `resolve`; no run-time reflection, no bytecode generation; Scala annotations; the core runs on Scala.js | Reflection 9.4, 13.7 |
+| Build-time checks run in a forked JVM over the run-time class path, cached by sbt 2 (`cdiValidate`) | CDI 3.4, 12.4 |
+| Transactional observers come from "Scala EE Transaction" through an SPI | CDI N-C6, 8.4 |
+| The ORM validates before it writes and supplies a `TraversalPolicy` that stops at what is not loaded **[D]** | Validation 9.6 (XR-V4) |
+
+### 2.4 What PostgreSQL 19 adds
+
+PostgreSQL 19 was released on 19 November 2026 **[V]** E-O1. What matters here: `error_on_null()`, `INSERT … ON CONFLICT
+DO SELECT … RETURNING`, the `WAIT FOR LSN` command, `pg_plan_advice` and `pg_stash_advice`, quicker foreign-key
+checks, `lz4` as the default TOAST compression, `NOTIFY` that wakes only listening backends, `COPY TO` in JSON format.
+Not in its release notes: SQL/PGQ, `FOR PORTION OF`, `GROUP BY ALL` **[V]** E-O1. Section 11 says where each feature
+is used.
+
+---
+
+## 3. The model
+
+### 3.1 Aggregates: ownership is containment
+
+**[P]** An **aggregate** is a root entity and everything it contains. Three kinds of class exist:
+
+| Kind | Declared as | Table | Identity | Version |
+|---|---|---|---|---|
+| Root | `extends Root` | Its own | `id` | `version`: guards the whole aggregate |
+| Owned entity | `extends Entity`, held in a `ListProperty`, `SetProperty` or `Property[Option[…]]` of its owner | Its own, with a foreign key to the owner, `ON DELETE CASCADE` | `id` | None: every change bumps the root |
+| Value | An immutable class with a codec, or an `@Embedded` class of properties | Columns of the owner, or one `jsonb` column | None | — |
+
+The type of a member says everything a JPA mapping needs four attributes for:
+
+```scala
+val lines    = ListProperty[OrderLine]()         // owned, ordered: insert, update, delete and position follow the list
+val stamps   = SetProperty[Stamp]()              // owned, unordered
+val customer = Property(Ref.empty[Customer])     // a reference: only the foreign key is written, never the customer
+val watchers = SetProperty[Ref[User]]()          // references: a link table of this aggregate
+val tags     = SetProperty[String]()             // values: a text[] column
+```
+
+Rules **[P]**:
+
+1. An aggregate is loaded and saved **whole**. A collection of owned entities is never partly loaded, because a
+   list property has no "not loaded" state and an empty list would be a lie. The price: an owned collection must
+   stay small. What grows without bound (the comments of a post) is an aggregate of its own that references its
+   parent (Q-O7).
+2. An owned entity type has exactly one owner type. Moving a child to another aggregate is a delete and an insert.
+3. There are no inverse members. "The orders of a customer" is `s.query[Order].where(_.customer.is(customer))`.
+4. Owned entities may own entities; the root's version guards all levels.
+
+Roots are found as `registry.subtypesOf[Root]` (Reflection 9.4); no annotation is needed to make a class persistent.
+
+### 3.2 References
+
+```scala
+sealed trait Ref[T <: Root]:
+  def id: Option[UUID]
+  def get: T                       // the target, or NotLoaded naming the fetch path that would have loaded it
+object Ref:
+  def empty[T <: Root]: Ref[T]     // no target: a NULL foreign key
+  def apply[T <: Root](id: UUID): Ref[T]    // a target known by its key
+  def of[T <: Root](target: T): Ref[T]      // a target at hand
+```
+
+**[P]** A `Ref` is an immutable value with three cases: empty, an id, an id with its loaded target. It is its own
+optional: a required reference is a constraint (`@Required`, a `NOT NULL` column), not another type. The cases are
+unequal as values, so that resolving a reference in place (`Ref(id)` becomes `Ref.of(customer)`) is a change a UI
+sees, while the column value, the id, is unchanged and the save writes nothing. Verified against the real Property
+core: an equal write raises no event, resolving raises one, the id is the same **[V]** E-O7.
+
+Setting a reference in trusted application code needs only its key. `line.product.set(Ref(productId))` does
+no SQL. A reference supplied by a client goes through the application's resolver (4.3).
+
+**[P]** The ORM API ships Reflection metadata for the generic `Ref[T]` trait, including its parameterless `get`
+member and the type it returns. The path resolver needs that metadata even if every runtime reference is
+unloaded (Property A-P11). Section 7.2 describes how the ORM interprets the step.
+
+### 3.3 Identity, version, "new"
+
+```scala
+trait Entity:
+  val id: Property[UUID] = Property(Uuid7.next())     // assigned at construction, on the JVM and in the browser
+trait Root extends Entity:
+  val version: Property[Long] = Property(-1L)         // -1: never saved
+```
+
+* **[P]** Identifiers are UUID version 7, assigned when the object is constructed. A graph has its keys before it is
+  saved; that is what lets parent and children be inserted in one statement, lets a browser create entities, and
+  lets JSON match elements by id. PostgreSQL 18's `uuidv7()` is the same format for rows created in SQL.
+* **[P]** Each entity carries the **snapshot** of what was last read from or written to the database, in a slot the
+  mapper owns. An entity without a snapshot is new. There is no detached state: an entity loaded anywhere can be
+  saved by any session of the same database.
+* **[P]** The `version` property is the expected version of the next save. A JSON merge that writes the client's
+  version into it makes the guard span the user's think time, with no further code; that is today's "check the
+  client's version, then force an increment" (2.2), done by the save itself.
+* **[P]** No third Property state. Every case draft 0.1 gave it has a home: an identifier is never unset; a nullable
+  column is `Property[Option[T]]`; a column the database fills (`@Generated`: a default, a generated column, a
+  trigger) is never sent and is read back with `RETURNING`; "leave this column alone" is the diff (Q-O1).
+
+Base traits rather than annotations alone, because they give the compiler what annotations cannot: `save` takes a
+`Root`, `Ref[T <: Root]` cannot point at an owned entity, and the snapshot has a place (Q-O6).
+
+### 3.4 Values, columns, collections of values
+
+| Scala | PostgreSQL | Note |
+|---|---|---|
+| `Property[String]`, numbers, `Boolean`, `UUID`, date and time types, `BigDecimal` | The matching scalar type, `NOT NULL` | |
+| `Property[Option[T]]` | The same, nullable | |
+| `Property[E]`, `E` a Scala 3 enum | `text` with a check constraint | Readable in SQL, extensible without `ALTER TYPE` |
+| `Property[V]`, `V` an immutable value with a codec | One column | Money, e-mail address, a range |
+| An `@Embedded` member whose class holds properties | Its columns, prefixed | Property 13.6: a plain member is merged into, not replaced |
+| `ListProperty[V]`, `SetProperty[V]` of values | An array column | Replaces `@ElementCollection`: no table, no join |
+| `MapProperty[K, V]`, or any value marked `@Json` | `jsonb` | |
+| `@Localized val title = Property("")` | `jsonb`, one key per locale | 8.2 |
+| `@Generated val createdAt = Property(Instant.EPOCH)` | Filled by the database, read back | |
+| `computed { … }` | Nothing | Derived values are not persistent |
+
+Large values (`bytea`, long text) that should not travel with every load get a `Deferred[T]` value type after 1.0:
+explicit, like `Ref` **[P]**.
+
+### 3.5 Inheritance
+
+**[P]** One table per hierarchy with a discriminator column, and unmapped base classes whose members land in each
+subclass's table. These are the two forms the existing application uses (6 hierarchies, 28 entities under mapped
+superclasses, E-O8). The discriminator values come from Scala 3 `sealed` hierarchies where the hierarchy is sealed,
+so the build-time check knows it is complete. Joined and table-per-class inheritance are not planned.
+
+### 3.6 Names and annotations
+
+Table and column names are the snake-case class and member names, always quoted; a reference's column is
+`<member>_id`, an owner's key `<owner>_id`, a list position `position`. Annotations exist only to deviate or to add
+what a type cannot say: `@Table`, `@Column`, `@Required`, `@Unique`, `@Index`, `@Generated`, `@Embedded`, `@Json`,
+`@Localized`, `@OrderBy`, `@Discriminator`, `@SchemaId` (9). They are Scala annotations read through Reflection
+(Reflection 8); the mapper defines no Java annotation.
+
+---
+
+## 4. Operations
+
+### 4.1 `Database` and `Session`
+
+```scala
+val db = Database(config)                       // application scope: mapping, statement texts, connection source
+
+db.session(tenant, locale):                     // a context function: Session ?=> A
+  ...
+```
+
+| | `Database` | `Session` |
+|---|---|---|
+| Lives | As long as the application | As long as a request or a job step |
+| Holds | The mapping model, compiled statements, the connection source | Tenant, locale, an identity map, at most one open transaction |
+| Execution | Safe to share | Confined with its entities to one request or job. On Node.js, one operation at a time including while a driver call is pending (10.1) |
+| Connection | — | **None between operations.** Each operation leases one for one statement; a transaction pins one |
+
+**[P]** Session rules:
+
+1. **Identity.** Within a tenant-bound session there is one instance per mapped root hierarchy and id.
+   Reusing an instance preserves local edits. A fetch may fill missing references. Only `refresh` overwrites state.
+2. **No hidden writes.** Closing a session writes nothing. In development mode it reports roots that differ from
+   their snapshot and were never saved, the one habit a flush-based code base has to unlearn.
+3. **Passing.** Code uses `(using Session)`, on every platform (Q-O5, 10.1). CDI provides it within its request
+   context (8.4).
+
+### 4.2 Loading
+
+```scala
+s.find[Order](id): Option[Order]                 // the aggregate; references unresolved
+s.get[Order](id, Order.detail): Order            // or NotFound; references of the plan resolved
+s.query[Order].where(…).fetch(Order.detail).list // whole aggregates that match
+s.fetch(orders, Order.detail)                    // fill missing references in place, at most one statement
+```
+
+**[P]** `Fetch[E]` is an immutable collection of canonical paths. Its inline constructor forwards the selectors
+to `PropertyPath.all[E](selectors*)`. Building a plan requires only the path API. Binding it to a database
+resolves each path through that database's `PropertyResolver` and checks its relational meaning (7.2).
+
+```scala
+val detail = Fetch[Order](_.customer, _.lines.each.product)
+val deep   = Fetch[Order](_.lines.each.product.get.get.manufacturer)
+```
+
+In `deep`, the first `get` crosses `Property[Ref[Product]]`. The second names `Ref[Product].get`. Neither
+getter runs. The plan resolves both the line's product and that product's manufacturer. A terminal reference
+selects its target, including the target's owned children. A terminal scalar such as `_.lines.each.quantity`
+is a valid property path but an invalid fetch request. The ORM reports the path and offending step before SQL.
+
+* Owned children always come with their aggregate (3.1). A plan can traverse them with `each`. For a set of
+  references, `_.watchers.each` names the references themselves.
+* Combine plans by union. Coalesce duplicate paths and common prefixes into a finite tree. Follow only the
+  requested edges, even when the types form a cycle. A referenced aggregate enters the identity map once.
+* A graph load reads one database snapshot (5.1). `Session.fetch` fills missing references on existing objects
+  without overwriting edits. If all requested targets are present, it issues no SQL.
+* `Fetch[E]` determines what to load. JSON Mapper's `View[E]` selects document fields, and `AccessControl`
+  decides permission. One endpoint may reuse canonical paths for both selections. Fetching a customer never
+  grants permission to disclose or edit its fields (4.3).
+* **[P]** Lists for display are **projections** (7), not entities, as the existing application already does.
+* `readOnly = true` on a session or a load skips snapshots; such entities are marked, and `save` refuses them.
+
+### 4.3 Saving
+
+```scala
+s.save(order)              // one statement; StaleAggregate if the version in the database is not order.version
+s.saveAll(orders)          // roots of one type: one statement, all or nothing
+```
+
+An aggregate without a snapshot is inserted. If its version is not -1, somebody built it by hand from a key and a
+version; `save` refuses that in 1.0 (Q-O3). What `save` does otherwise **[P]**:
+
+1. **Validate** the aggregate (8.3). Violations are thrown before any SQL.
+2. **Diff** against the snapshot: for the root and every owned entity, by id, which rows are new, which changed in
+   which columns, which are gone, and which list positions moved. A property written to another value and back is
+   not a change (Property 14.3: the snapshot strategy). No listener is registered at any time.
+3. Nothing changed: no statement, the version stays.
+4. **Execute** the aggregate type's save statement with the diff as JSON parameters (5.2).
+5. Guard empty: `StaleAggregate`. Otherwise write the new version and the database-generated values into the
+   entity and replace the snapshot. Inside a transaction, new snapshots and versions are provisional and are put
+   back if the transaction rolls back.
+
+`save` returns the changes it wrote (entity, property, old value, new value). Domain events, an audit trail or an
+outbox row are built from that, not from listeners.
+
+#### 4.3.1 Updating an aggregate from JSON
+
+**[P]** The optional ORM adapter implements the session side of JSON Mapper XR-J4. The application registers
+`.identity[Entity](_.id)`, supplies the caller's access policy and loads the authorised root itself. The proposed
+direct-style flow uses the mapper's existing J4 entry points (E-O12).
+
+```scala
+val order = s.get[Order](orderId, Order.detail)
+val scoped = mapper.withResolver(resolver)       // bound to this caller and session
+val change = scoped.prepare(document, order, inputView)
+change.orThrow().apply()
+s.save(order)
+```
+
+1. **Prepare.** The supplied root bypasses the resolver. Reject a mismatched id and require the client's
+   expected version for updates. For a create, mark the new root with `ObjectState.New`. Every nested
+   identity, including one already held, passes through `EntityResolver`. Authorise each occurrence within
+   the tenant. Match owned children within their owner, allow `Resolution.New` only where creation is
+   permitted, and refuse foreign children. For a referenced root return an authorised `Resolution.Existing`
+   from the session or `Resolution.Refused`. A link update may change the target id. Edits to the target
+   aggregate require their own authorised operation.
+2. **Resolve in rounds.** Group lookups by mapped type and key within the session. Preserve request order
+   and return one answer per position, including duplicates. The mapper checks consistency for repeated
+   identities. Each round can add database operations. Count those separately from loading and saving the root.
+3. **Apply.** With validation enabled, the mapper checks proposed changes and new objects before mutation.
+   Problems or a failed stale check leave the existing graph untouched. Apply once in a synchronous
+   `Property.batch`. A listener failure after the writes cannot undo them. Discard the failed unit of work.
+4. **Save.** Validate the entire owned aggregate (8.3), diff against its database snapshot and use the
+   client's version in the SQL guard. The in-memory stale check and the database version guard cover
+   different races. On a failed save discard or refresh the edited graph before reusing it.
+
+**[A]** A dedicated reference SPI is still needed in JSON Mapper (16.4). The adapter must expose a `Ref`'s
+identity and optional target, then rebuild it from the resolver's authorised answer. An empty reference writes
+`null`, an unresolved one its permitted id, and a loaded one its permitted view through the mapper. Writing
+JSON never loads data. A leaf `JsonCodec[Ref[T]]` would bypass resolution and access checks. Until the SPI
+exists, use an explicit input model with authorised application lookups for reference changes. Section 10.1
+covers asynchronous resolution on Node.js.
+
+### 4.4 Deleting
+
+`s.delete(order)`: `DELETE … WHERE id = $1 AND version = $2`; the owned rows go through `ON DELETE CASCADE`. A
+reference from another aggregate stops it with a foreign-key error, which the mapper reports as `StillReferenced`
+with the referencing property, from the constraint's name.
+
+### 4.5 Transactions and locks
+
+```scala
+s.transaction:                                        // pins one connection; READ COMMITTED unless told otherwise
+  val from = s.get[Account](a, lock = Lock.Update)    // FOR NO KEY UPDATE on the root row, then the load
+  val to   = s.get[Account](b, lock = Lock.Update)
+  from.balance.modify(_ - amount); to.balance.modify(_ + amount)
+  s.save(from); s.save(to)
+```
+
+* **[P]** A transaction is for exactly three things: several aggregates that must change together, a pessimistic
+  lock, and a consistent view across several loads (`isolation = RepeatableRead`).
+* **[P]** Every save updates the root row, so a row lock on the root serialises all writers of the aggregate; the
+  53 pessimistic locks of the existing application map to `Lock.Update`.
+* **[V]** A locking load is **two** statements: the lock on the root, then the graph. As one statement it is wrong at
+  READ COMMITTED: after waiting for a writer that bumped the version and deleted a line, PostgreSQL returned the root
+  as it was after the wait and the children as they were before it, version 1 with the eight lines of version 0. With
+  the lock taken first, the next statement read version 1 with seven lines (E-O3).
+* A failed statement marks the transaction rollback-only, so catching the exception cannot commit half of it.
+  A lost connection during `COMMIT` is reported as an unknown outcome, distinct from a rollback (as draft 0.1).
+* **[V]** Without any lock: of two writers that read version 0, the second waited for the first to commit and
+  returned 0.6 ms later with an empty guard and no child change at READ COMMITTED; at REPEATABLE READ it failed
+  with `could not serialize access due to concurrent update`. The final state was the first writer's in both cases
+  (E-O3).
+* `s.retrying(n) { … }` re-runs a load-change-save block on `StaleAggregate`, for blocks without outside effects.
+
+Outside a transaction, each operation returns its connection to the pool when the statement finishes. The
+application can validate and prepare a response without holding a connection. Resolution rounds (4.3.1) may
+lease additional connections in sequence.
+
+### 4.6 Errors
+
+`NotFound`, `NotLoaded(path)`, `StaleAggregate(type, id, expected)`, `StillReferenced`, `UniqueViolation(property)`,
+`ValidationFailed`, `AggregateDamaged` (5.4), `Unavailable`, `CommitUnknown`. Constraint errors are mapped from
+SQLSTATE and constraint name to the property the schema module derived the constraint from (9); the SQL error is
+the cause.
+
+---
+
+## 5. One statement per operation
+
+### 5.1 Reading a graph
+
+`s.get[Order](id, Order.detail)` is this statement (table names as in the laboratory schema, tenant predicates left
+out, 8.1; the measured form, with a second owned collection, is `lab/bench/read-N.sql`):
+
+```sql
+select json_build_array(o.id, o.version::text, o.status, o.note, o.created_at,
+         (select json_build_array(c.id, c.version::text, c.name) from customers c where c.id = o.customer_id),
+         (select coalesce(json_agg(json_build_array(l.id, l.quantity,
+                   (select json_build_array(p.id, p.version::text, p.name, p.price::text)
+                      from products p where p.id = l.product_id)) order by l.position), '[]'::json)
+            from order_lines l where l.order_id = o.id))::text
+from orders o
+where o.id = any($1::uuid[])
+```
+
+**[P]** One row per root; owned children and resolved references nested as positional JSON arrays in the order the
+mapping fixes. The decoder knows that order, so no key names travel. A target that occurs twice (the product of two
+lines) arrives twice and is resolved to one instance by the identity map.
+
+* **[V]** One statement reads one snapshot: no `REPEATABLE READ` transaction is needed for a consistent graph, which
+  a plan of several statements needs (draft 0.1, section 3).
+* **[V]** Cost (E-O4, three series on the same data, `pgbench`, prepared, one client, loopback): this shape 1.2–2.3 ms
+  per page of 50 orders with everything attached; three separate statements 0.7–1.9 ms; one JSON array per table
+  1.2–2.4 ms; a `UNION ALL` of normalised branches 1.4–3.0 ms. The three statements were faster than the nested shape
+  in four of five comparisons, by 0.1 to 0.7 ms, and slower in one, by 0.45 ms; each of their two extra round trips
+  costs what the network costs. The order of the single-statement shapes changed between series, so no ranking among
+  them is claimed.
+* **[P]** The compiler keeps the fetch plan and the statement shape apart: which shape serves an edge (nested, a
+  separate branch, a second statement) is decided per edge. 1.0 ships the nested shape only; the others come when a
+  measurement on real data asks for them.
+
+### 5.2 Writing an aggregate
+
+The save statement of `Order`, fixed text for every save of every order:
+
+```sql
+with guard as (                                    -- the root: version check and bump, masked column update
+  update orders o
+     set version = o.version + 1,
+         status  = case when x.m ? 'status' then x.status else o.status end,
+         note    = case when x.m ? 'note'   then x.note   else o.note   end
+    from jsonb_to_recordset($1::jsonb) as x(id uuid, expected int8, m jsonb, status text, note text)
+   where o.id = x.id and o.version = x.expected
+  returning o.id, o.version
+), del as (                                        -- owned rows that left the list
+  delete from order_lines l using guard g, jsonb_array_elements_text($2::jsonb) d(id)
+   where l.order_id = g.id and l.id = d.id::uuid
+  returning 1
+), upd as (                                        -- owned rows that changed, moved ones included
+  update order_lines l
+     set position = case when x.m ? 'position' then x.position else l.position end,
+         quantity = case when x.m ? 'quantity' then x.quantity else l.quantity end
+    from guard g, jsonb_to_recordset($3::jsonb) as x(id uuid, m jsonb, position int4, quantity int4)
+   where l.order_id = g.id and l.id = x.id
+  returning 1
+), ins as (                                        -- owned rows that are new
+  insert into order_lines (id, order_id, position, product_id, quantity)
+  select x.id, g.id, x.position, x.product_id, x.quantity
+    from guard g, jsonb_to_recordset($4::jsonb) as x(id uuid, position int4, product_id uuid, quantity int4)
+  returning 1
+)
+select (select json_agg(json_build_array(id, version::text)) from guard) as saved,
+       (select count(*) from del) as deleted, (select count(*) from upd) as updated, (select count(*) from ins) as inserted
+```
+
+What makes this correct, each point run on PostgreSQL 18.6 **[V]** E-O2, E-O5. The statement that was run is this one
+without the masks; the masks were run separately (5.3), and the two together are a gate of the first work package:
+
+| Property | Observation |
+|---|---|
+| All or nothing | A statement is atomic. A failing insert (unknown product) rolled back the guard's version bump as well |
+| Stale version | The guard returns no row; every child statement joins the guard and touches nothing; data unchanged |
+| Foreign keys in any order | A new aggregate was inserted with the children's statements written before the parent's; keys are checked when the statement ends. A missing parent failed the whole statement |
+| Mutual foreign keys | Two rows that reference each other, both `NOT NULL`, went in with one statement |
+| Reordering | Deleting position 0, moving 1→0 and 2→1 and inserting a new position 2 worked in one statement, with `unique (order_id, position) deferrable initially immediate`. A non-deferrable unique constraint fails on a swap |
+| Forged child id | A line id of another order in the delete list was not deleted: child statements reach only rows of the guarded root |
+| Database values | `RETURNING` hands back defaults (`created_at`) in the same round trip |
+
+The statement for a new aggregate has an `insert` in place of the guard; `delete` is a third. So each root type has
+three statement texts, whatever changed.
+
+### 5.3 Masked updates
+
+**[P]** Each updated row carries a mask `m` of its changed columns, and every column is assigned through
+`case when x.m ? 'col' then x.col else t.col end`. One text serves any subset of columns, so the server prepares one
+statement per table instead of one per combination.
+
+**[V]** E-O6: this is not a full-row update in disguise. With a 100 kB out-of-line value in each of 200 rows, an
+update of another column reused the stored value (same TOAST chunk id) and wrote 55 kB of WAL; sending the unchanged
+value again wrote 41 MB. A masked column keeps heap-only updates: 200 of 200, even when an indexed column is sent with
+an equal value; 0 of 200 when the indexed value changes, as it must. An explicit `null` under the mask sets NULL; a
+key missing from the mask leaves the column.
+
+### 5.4 An assertion inside the statement
+
+The forged-id case shows a gap: the foreign line was not deleted, but the guard had already bumped the version, and
+the statement committed (E-O2, T3b). The same happens whenever the children in the database are not what the
+snapshot said although the root version matched, that is, when something wrote a child without the root.
+
+**[A]** With PostgreSQL 19 the statement checks itself: the final `select` compares the three counts with the
+lengths of the parameter arrays and wraps the result in `error_on_null(…)`, so a mismatch raises an error and the
+whole statement, guard included, is undone; the mapper reports `AggregateDamaged`. The same function makes `saveAll`
+all-or-nothing: no root is written unless every guard matched. Not run: PostgreSQL 19 is not installed here; which
+SQLSTATE the function raises is to be read off in the first work package.
+
+**[V]** A form that works on PostgreSQL 18 exists for `saveAll`: lock the roots whose version matches, compare the
+count with the input, and let every update depend on that gate; with one stale version of two, neither was written
+(E-O2, T7). It needs more text and an extra scan, which is one reason to make 19 the baseline (Q-O4).
+
+### 5.5 What it costs
+
+A save of a root status, two changed lines, one deleted and one inserted line, through pgJDBC 42.7.13 on JDK 25
+**[V]** E-O5:
+
+| Form | Round trips | Mean, commit synchronous | Mean, `synchronous_commit` off | Saves/s, 8 connections (sync / off) |
+|---|---|---|---|---|
+| **One statement** (5.2) | 1 | 338 µs | 205 µs | 19,900 / 34,500 |
+| Classic: five statements and `COMMIT` | 6 | 408 µs | 302 µs | 16,900 / 18,600 |
+| Five plain statements in one round trip | 1 | 229 µs | 117 µs | 26,300 / 54,500 |
+
+Read honestly:
+
+1. **Against what an ORM does today, one statement wins**: 17 to 32 per cent less time per save on loopback. Loopback
+   is the best case for the classic form: with a network round trip of 0.5 ms it needs about 3.3 ms, one statement
+   0.7 ms (the loopback figures plus the round trips).
+2. **The round trip is the win, not the single statement.** Five plain statements pushed through in one round trip
+   are cheaper on the server by about 0.1 ms. That form is not the proposal, because it is atomic only if the driver
+   sends one `Sync` for all of them. pgJDBC does that for a multi-statement `execute` (**[V]** E-O5: a failing fifth
+   statement undid the first), but node-postgres sends a `Sync` after every pipelined query (**[V]** E-O9), so there
+   it needs `BEGIN` and `COMMIT` around it and a guard that raises an error. One statement is atomic on every driver
+   by PostgreSQL's own rule. The write plan (which rows, which columns) is kept apart from its execution, so a
+   pipelined executor can be added later without touching the model (12).
+3. **The plan must be generic.** With a custom plan per execution the save takes 751 µs instead of 209 µs: planning
+   four data-modifying subqueries costs half a millisecond. PostgreSQL switches to the generic plan by itself after
+   five executions of a prepared statement on a connection (planning time then 0.02 ms, E-O6). Connections should
+   live long; whether the mapper sets `plan_cache_mode = force_generic_plan` for its own statements is to be
+   measured **[A]**.
+4. **JSON parameters are the right carrier.** The same statement fed by arrays through `unnest` was slower: 368–477 µs
+   against 209–219 µs.
+
+### 5.6 Limits
+
+| Limit | Consequence |
+|---|---|
+| A row may be changed once per statement; a second change is silently ignored (**[V]** E-O2, T6) | The diff yields one action per row by construction. `saveAll` refuses a child that moves between two of its roots |
+| The parts of one statement do not see each other's changes and run in no defined order | Uniqueness inside an aggregate (positions, a natural key of a child) needs a deferrable constraint; the schema module declares it so (9). A deferrable constraint cannot arbitrate `ON CONFLICT` |
+| The generic plan of 5.2 reads all children of the root to find the changed ones (E-O6) | Fine for hundreds of children. For more, the child statements must be driven by primary key; `pg_plan_advice` can pin that (11). Large collections are separate aggregates anyway (3.1) |
+| The whole difference travels as JSON text | Megabytes are possible, not sensible; bulk work uses the query language (7) |
+| A row lock and the graph cannot come from one statement (**[V]** E-O3, 4.5) | A locking load is two statements inside a transaction |
+| The first five executions per connection and statement are planned individually | See 5.5 |
+
+---
+
+## 6. The wire format
+
+**[P]** Results are JSON built by PostgreSQL (`json_build_array`), parameters are JSON decoded by PostgreSQL
+(`jsonb_to_recordset` with a column list from the mapping). The driver sees text in both directions.
+
+The drivers expose different representations for `bigint`, `numeric`, timestamps, arrays, `bytea` and intervals.
+One shared Scala codec owns the conversion between the positional wire format and mapped values. AP0 G2
+compares the statement, parameters and result text for identical fixtures across runtimes.
+
+Three rules make it lossless **[V]** E-O2 (T8):
+
+| Type | In JSON | Rule |
+|---|---|---|
+| `bigint`, `numeric` | A JSON number, which JavaScript cannot hold exactly beyond 2^53 (`9007199254740993`) | The statement casts both to `text` |
+| `timestamptz` | ISO 8601 with microseconds, in the session's time zone | Connections start with `TimeZone=UTC` |
+| `interval` | `1 day 02:00:00` by default | Connections start with `IntervalStyle=iso_8601`: `P1DT2H` |
+| `uuid`, `date`, `time`, `text`, `boolean`, `int4` | String, number or boolean as expected | — |
+| `bytea` | `\x…` hex | Decoded from hex |
+| Arrays, `jsonb` | JSON arrays; the value itself | — |
+| `float8` `NaN`, `Infinity` | Strings | Decoded by type |
+| Ranges | Strings in PostgreSQL's notation | Decoded by type |
+
+Input: `jsonb_to_recordset` runs each value through the type's input function; a missing key and an explicit `null`
+both give NULL, which is why updates carry a mask (5.3) **[V]** E-O2 (T8b).
+
+**[P]** Evaluate the standalone `scala-ee-json` reader and writer from JSON Mapper J1 as the text layer
+(E-O12, AP0 G3). The ORM owns positional decoding, masks and PostgreSQL type conversion. The object mapper,
+views, identity resolution and access policy belong in the optional adapter (4.3.1). Keep the wire rules above
+regardless of parser choice. Include large integers, exact decimals and nested `jsonb` in the round-trip tests.
+
+---
+
+## 7. The query language
+
+### 7.1 Capturing a query
+
+**[P]** This is the ORM side of Property's Q-P54 proposal. A query parameter names a source in a query.
+Building a query constructs no entities, allocates no entity ids and invokes no model getters. Property
+supplies the structural model. The ORM owns physical names, ownership, foreign keys, SQL aliases, expressions
+and parameters. This revision leaves the sibling projects' decisions unchanged.
+
+```scala
+val ordersByCustomerName = s.query[Order]
+  .where(o => o.customer.get.get.name.like("A%"))
+  .orderBy(o => o.createdAt.desc)
+
+val totals: List[(String, Long)] = s.query[Order]
+  .join(o => o.customer)
+  .where((o, c) => c.name.like("A%") && o.status === OrderStatus.Open && o.note.isEmpty)
+  .groupBy((o, c) => c.name.col)
+  .select((o, c) => (c.name.col, count))
+  .list
+```
+
+`where` and `orderBy` follow the [Property pilot](../../scala-ee-property/pilots/src/main/scala/com/anjunar/scalaee/property/pilots/orm/RefQueries.scala).
+The typed join, grouping and tuple projection above are proposed ORM extensions. Here `.col` captures a
+path as a typed SQL expression. AP0 G4 checks the resulting row type and the SQL.
+
+1. **Capture.** A single-source reference selector such as `join(o => o.customer)` uses a typed selector
+   for `Property[Ref[R]]` and builds a canonical path. Expression lambdas are inline entry points using
+   `PathCapture.rooted1` through `rooted4`. Inline operators such as `like`, `===`, `desc` and `col` call
+   `PathCapture.path[V]` on their operand. Operators expand before the entry point (Property Q-P62).
+   The compiler checks the exact value type and rejects a parameter used as a runtime entity.
+2. **Bind.** A `Captured[V]` contains a `PathScope`, a parameter slot and a `PropertyPath[?, V]`. Each
+   lambda gets a fresh scope. Bind its slots to the query's ordered sources when adding the clause. The
+   first slot of successive clauses denotes the same root. Two slots in a self-join denote distinct sources.
+   A correlated subquery may refer to a registered outer scope. Reject any unbound scope or slot.
+3. **Compile.** Replace bound slots with stable source indices. Allocate deterministic SQL aliases per
+   source and join edge. Bind user values as typed parameters. Reuse a join only for the same source, path,
+   join kind and predicates. The statement cache key includes these structural distinctions and excludes
+   transient scope identities and parameter values. The current protocol supports up to four parameters per
+   lambda. Wider queries need composition or the typed SQL escape in 7.3.
+
+### 7.2 Resolving a path
+
+**[P]** Resolve each canonical path through `PropertyResolver.resolve(path)` against the active mapping.
+Its `ResolvedPath` exposes ordered `ResolvedStep` values with the owner type, optional `LogicalProperty` and
+reached type. The resolver caches structural resolution per path. The ORM binds it separately to each source
+and mapping. For example, a self-join may use the same `User.name` path on both sides.
+
+```scala
+// The same structural path that the like operator captures in 7.1.
+val customerName: PropertyPath[Order, String] = PropertyPath[Order](_.customer.get.get.name)
+val resolved = resolver.resolve(customerName)
+```
+
+| Source expression | Structural meaning | ORM interpretation |
+|---|---|---|
+| `o.status` | Scalar logical property of `Order` | Column of this order source |
+| `o.customer` | Value of type `Ref[Customer]` | Foreign key for identity comparisons, reference edge for `join` or `Fetch` |
+| `o.customer.get.get.name` | Members `customer`, `get`, `name` | Traverse the mapped reference and select the customer's name |
+| `o.lines.each.product` | Member, element, member | Traverse owned rows to a product reference in a fetch plan |
+| `o.lines.each.quantity` | Member, element, scalar | Valid in a collection predicate or projection with explicit row semantics |
+
+Property strips the holder's `get`. Recognise the remaining `PathStep.Member("get")` as a dereference only
+when its resolved owner is the ORM's applied `Ref` type. A member with the same spelling on another class
+keeps its ordinary meaning. Check the type symbol, never a rendered path string. Property needs no ORM
+dependency. Missing `Ref` metadata must fail mapping validation (10.4).
+
+An explicit `join` is an inner join. For optional to-one navigation retain the root with a left join and
+apply ordinary SQL null semantics to predicates. Keep tenant restrictions on the joined side in its `ON`
+clause (8.1). Require explicit collection semantics such as `exists` or a row join before using a to-many
+path in a query. A fetch plan expands the collection only after root filtering and paging. A query join
+alone never marks a reference as loaded.
+
+**[V]** Property's `RefPilot` exercises paths, SQL rendering and an in-memory fetch (E-O11). Draft 0.2's
+E-O7 measured a different implementation that constructed aliases. Its PostgreSQL results and timings
+remain a baseline. AP0 G4 must establish the new implementation's behaviour and cost.
+
+### 7.3 Query operations **[P]**
+
+| Need (2.2) | Form |
+|---|---|
+| Whole aggregates | `query[T].where(…).orderBy(…).limit(…).fetch(plan).list`, also `one`, `option`, `count`, `exists` |
+| Rows | `select` of properties and expressions, into tuples or a case class |
+| Joins | Explicit, along references, or on any predicate; `exists` over an owned collection |
+| Paging | Keyset on a total order by default; offset where a page number is asked for; `count` as a second statement |
+| PostgreSQL itself | Functions and operators as typed expressions (`similarity`, `ilike`, array and `jsonb` operators, `distinct on`, window functions, CTEs) |
+| Anything else | `sql"…"` with bound parameters and a typed result, composable with DSL expressions |
+| Bulk change | `update[T].set(…).where(…)`, `delete[T].where(…)`: on a root table the version is bumped; loaded instances are not touched and say so by a stale save |
+
+---
+
+## 8. Tenant, locale, validation, events
+
+### 8.1 Tenant
+
+**[P]** A tenant-scoped table has a `tenant` column. The session carries the tenant. The compiler constrains
+each mapped source, including joined targets, fetches and subqueries, and supplies the tenant on insert.
+A typed SQL escape must declare its sources to receive those predicates. The schema module makes every
+foreign key between tenant-scoped tables composite, `(tenant, id)`, so a reference across tenants cannot be stored
+even by hand-written SQL. Row-level security on top is possible and not in 1.0 (Q-O10).
+
+### 8.2 Locale and translations
+
+**[P]** `@Localized val title = Property("")` is a `jsonb` column with one key per locale. A load reads the session's
+locale with a fallback (`coalesce(title ->> $l, title ->> $default)`); a save writes that key
+(`title || jsonb_build_object($l, x.title)`). The row count, the single statement and the diff are unchanged; an
+expression index per locale serves search. An administrative view of all translations is `MapProperty[Locale,
+String]` over the same column. The existing table per entity stays possible as a mapping, at the price of one more
+part in each statement (Q-O8).
+
+### 8.3 Validation
+
+**[D]** (Validation 9.6, XR-V4) The mapper validates before it writes. **[P]** It does so in `save`, before any SQL,
+over exactly the aggregate: the root and what it owns. Its `TraversalPolicy` does not follow a `Ref`, loaded or not:
+another aggregate is validated when it is saved. Constraint annotations also feed the schema (`@Required`, lengths)
+where they have a column meaning.
+
+### 8.4 Events, CDI, transactions
+
+* `save` returns its changes (4.3). The CDI module fires them as events, and after commit through the SPI of Scala EE
+  Transaction (CDI N-C6) for transactional observers. Outside a transaction, "after commit" is when the statement
+  returns.
+* **[P]** CDI produces the session from the request's tenant and locale. The ORM integration opens it in a
+  filter or `RequestSetupAction`. Each asynchronous turn restores the request context. Close the session once
+  after completion or failure, including timeout and disconnect. Finish or cancel outstanding work first.
+* **[P]** `@Transactional` wraps `Session.transaction`, in direct style on every platform (Q-O5). There is no
+  asynchronous transaction boundary.
+* An outbox row can be written by the save statement itself, as one more part of it: saved and announced atomically,
+  without a transaction. After 1.0.
+
+---
+
+## 9. Schema
+
+**[P]** The schema is derived from the mapping, as in the existing application (2.2), by a schema module that is the
+successor of today's DDL manager:
+
+* tables, columns, types and nullability from the classes (3); foreign keys from `Ref` and from ownership, the latter
+  `ON DELETE CASCADE`; deferrable unique constraints for positions (5.6); composite tenant keys (8.1); check
+  constraints for enums; indexes on foreign keys and where `@Index` asks;
+* **stable ids** (`@SchemaId`) so that a renamed class or member is a rename, not a drop and an add;
+* three modes: `validate` (compare, report, change nothing), `apply-safe` (additive changes), `plan` (print the SQL
+  for the rest). A build task prints the difference against a database; start-up runs the chosen mode;
+* every constraint gets a name the mapper can map back to a property (4.6).
+
+Hand-written migration files, which draft 0.1 chose, remain possible beside it: `validate` then checks that they
+produced what the mapping expects (Q-O9).
+
+---
+
+## 10. Platforms, modules, build
+
+### 10.1 Shared plans and platform-specific I/O
+
+**[D]** (Q-O5, E-O14) One API in direct style on every platform: `Session`, whose operations return their results.
+On Node.js this requires a program linked to WebAssembly with JSPI; a program linked to JavaScript gets no database
+access. Mapping, query construction, change tracking and result decoding stay synchronous in the shared core;
+only the executor waits, on the JVM by blocking a (virtual) thread, on Node.js by suspending under JSPI. Servlet Q-S1
+settled the HTTP contracts (E-O13); its `ServerOptions.DirectStyle` serves such requests.
+
+| Target | Proposed execution | Evidence still needed |
+|---|---|---|
+| JVM (JDK 25) | Direct `Session` over pgJDBC, normally on a virtual thread | The SQL prototypes ran through pgJDBC (E-O5). Test the integrated session |
+| GraalVM native image | Same `Session` and generated metadata as on the JVM | Driver, mapping and transaction conformance |
+| Node.js on Scala.js linked to WebAssembly with JSPI | The same direct `Session` over node-postgres: the executor awaits the driver's promise (orphan `js.await`) below the request's suspension boundary. Servlet's `ServerOptions.DirectStyle` | AP0 G2 with the real driver and request contexts |
+| Node.js on Scala.js linked to JavaScript | No database access: the core links (browser models, queries as values), the executor does not | None |
+
+#### 10.1.1 One API
+
+**[D]** (Q-O5) `get[Order]` returns `Order`, `save` returns when the statement has committed, on the JVM, in a native
+image and on Node.js with JSPI alike. There is no `AsyncSession` and no second form of `find`, `fetch`, `list`,
+`save`, `delete` or transaction control; the example of 1.2 runs unchanged on every target.
+
+* **Request lifetime.** On Node.js a database-backed request runs under Servlet's `ServerOptions.DirectStyle`, in
+  which each turn of the exchange may suspend (Servlet 7.1). CDI's request context is unbound while a turn waits and
+  bound again when it resumes. Never block the event loop; a program linked to JavaScript cannot reach the executor.
+* **Session lifetime.** Serialise work on one session. A transaction pins one client from `BEGIN` through the final
+  `COMMIT` or `ROLLBACK`. Roll back on failure. Release or discard the client exactly once. Preserve `CommitUnknown`
+  on a lost commit response.
+* **Mutation boundary.** Suspend only outside `Property.batch`, listener delivery and mapper phase 2 (Servlet
+  XR-S3). Apply decoded changes or returned versions in a synchronous step. Another request must never enter a
+  suspended batch.
+
+#### 10.1.2 JSON resolution on Node.js
+
+**[V]** J4's `EntityResolver.resolve` returns `Seq[Resolution]` synchronously. Its reader groups pending
+identities into rounds (E-O12). A buffered body does not make an asynchronous lookup synchronous.
+
+**[D]** (Q-O5) The ORM's `EntityResolver` answers a round with one statement through the direct `Session`; on
+Node.js it suspends under JSPI inside the mapper's phase 1, between rounds, never in phase 2. The mapper needs no
+asynchronous entry point: JSON Mapper R-J13 does not occur, and its A-J10 is no longer needed for 1.0 (XR-O1).
+The adapter must not default to accepting unresolved ids.
+
+#### 10.1.3 Direct style on Node.js
+
+**[A]** The executor awaits the driver's promise below the boundary Servlet's engine sets (`Suspension.run`), as
+Scala EE JAX-RS's `block` does. Check the link and stack constraints recorded in E-O9, especially JavaScript frames
+between the boundary and `js.await`. Test suspension through the servlet, CDI proxies and the synchronous mapper
+resolver with concurrent requests (G2). If it fails, Node.js has no database access until it is fixed: there is no
+`Future` fallback (Q-O5, R-O9).
+
+### 10.2 Modules
+
+| Module | Platforms | Content |
+|---|---|---|
+| `scala-ee-orm-api` | JVM, Scala.js | `Entity`, `Root`, reflected `Ref`, `Fetch`, annotations, exceptions. Uses `scala-ee-property` and `scala-ee-property-path`. Browser models need no driver |
+| `scala-ee-orm-core` | JVM, Scala.js | Reflection registry and `scala-ee-property-resolution`, query capture, relational mapping, plan compilation, diff, wire codec and session state. No driver |
+| `scala-ee-orm-jdbc` | JVM | Direct `Session` over a `DataSource`, transactions |
+| `scala-ee-orm-node` | Scala.js on Node.js, WebAssembly with JSPI | The direct `Session` over node-postgres, suspending under JSPI (Q-O5) |
+| `scala-ee-orm-schema` | JVM | Schema derivation, comparison, change plans (9) |
+| `scala-ee-orm-validator`, `sbt-scala-ee-orm` | Build | Build-time checks (10.4) |
+| `scala-ee-orm-cdi`, `-validation` | JVM, Scala.js | Optional session producer, lifecycle and validation hooks. Asynchronous transaction interception requires the completion semantics of 8.4 |
+| `scala-ee-orm-json-mapper` | JVM, Scala.js | Optional identity registration, resolver, view integration and proposed reference adapter (4.3.1). Depends on the mapper, which remains independent of ORM |
+| `scala-ee-orm-servlet` | JVM, Scala.js on Node.js | Optional request setup and cleanup (Servlet XR-S7). The servlet container stays independent of ORM |
+
+The execution boundary carries statement text, typed text parameters and text rows. The platform adapter
+also owns leasing and transaction control over the application's `DataSource` or `pg.Pool`. The shared core
+never waits on a driver. Optional adapters depend on the core, so a browser using the model needs none of them.
+
+### 10.3 What is identical across platforms
+
+**[P]** For fixed ids, clocks, tenant, locale, data and result ordering, compare canonical paths, SQL aliases,
+statement text, text parameters, returned JSON and final model state across platforms. Compare failures by
+their mapped error and path. Execution scheduling and the direct or asynchronous return type may differ.
+
+### 10.4 Build-time checks
+
+**[P]** `ormValidate`, built like `cdiValidate` (2.3): a forked JVM over the run-time class path builds the mapping
+model and reports with stable codes and source positions. Among the checks: a persistent member that is not a
+stable `val`; an owned type with two owners; a `Ref` to a class that is no `Root`; an entity that cannot be
+constructed without arguments; a type without a column mapping; a hierarchy that is not sealed where a discriminator
+is derived; a unique constraint inside an aggregate that is not deferrable. With a database at hand, `ormVerify`
+additionally prepares every statement the mapper can emit for every root type (load, insert, save, delete) against
+the real schema, so a mapping that does not fit the schema fails the build and not a request.
+
+**[P]** Also resolve the applied `Ref[T].get` member and verify its result type for each mapped reference.
+Validate registered fetch plans and named queries at build time where available. Resolve dynamically
+constructed plans before the first statement is sent. A mapping error identifies the root type, rendered
+path, failing step and reason, including a non-persistent member or an invalid fetch endpoint. Source-level
+capture errors remain compiler diagnostics (7.1).
+
+---
+
+## 11. PostgreSQL 19 in this design
+
+| Feature | Use | State |
+|---|---|---|
+| `error_on_null()` (19) | The assertion inside a save; all-or-nothing `saveAll` (5.4) | **[A]** documented, not run |
+| `INSERT … ON CONFLICT DO SELECT … RETURNING` (19) | `getOrCreate` for aggregates with a natural key (tags, lookup values): one statement, no dummy update. The arbiter must not be deferrable | **[A]** syntax read (E-O1) |
+| `WAIT FOR LSN` (19) | Reads from a standby that see the session's own writes: a save returns the WAL position, a later read on the standby waits for it first. It must be a top-level command before anything takes a snapshot or a lock (E-O1). After 1.0 | **[A]** |
+| `pg_plan_advice`, `pg_stash_advice` (19) | The mapper's statements have fixed texts and so fixed query ids; a plan can be pinned per id without touching the application, for example primary-key access in the child statements (5.6) | **[A]** |
+| Quicker foreign-key checks, `lz4` TOAST by default, aggregation before joins (19) | Nothing to do | — |
+| `NOTIFY` wakes only listeners (19) | Cache invalidation and change feeds, after 1.0 | — |
+| `COPY TO … (FORMAT json)` (19) | Exports through the same decoder, after 1.0 | — |
+| `uuidv7()`, `RETURNING old/new`, virtual generated columns, temporal constraints (18) | Keys created in SQL; old values for the change record; `@Generated`; validity periods later | — |
+| Data-modifying CTEs, `jsonb_to_recordset`, `json_build_array`, deferrable constraints (long-standing) | The core (5) | **[V]** on 18.6 |
+
+**[P]** Baseline: PostgreSQL 19 (Q-O4). The core technique does not need it; the assertion does.
+
+---
+
+## 12. Alternatives considered
+
+| Alternative | Why not |
+|---|---|
+| Stay on Hibernate | No Scala.js; proxies and bytecode enhancement against the family's rules; it is what is being left |
+| Draft 0.1: a transaction per operation, plans of several statements, lazy handles, `merge`, driver codecs | Appendix A |
+| A thin SQL library without a mapper | The existing application has 45 owned collections and 38 entity graphs (2.2); it needs graph loads and aggregate saves |
+| Pipelined plain statements as the write primitive | Cheaper on the server (5.5), but atomic only with the driver's help, and that help differs between pgJDBC and node-postgres. Kept open as a second executor behind the same write plan |
+| State-based save: upsert the whole aggregate, delete what is missing | No snapshot and idempotent, but it sends and compares every row at every save and loses the record of what changed. It remains the natural form for an aggregate without a snapshot (Q-O3) |
+| Dirty tracking by listeners (Property 14.3) | A subscription per property to register and dispose, for a result the diff gives at save time in one pass over one aggregate |
+| Alias instances from draft 0.2 (E-O7) | Constructing aliases runs model constructors and allows accidental reads of initial values. Path capture checks uses of the parameter during compilation (7.1) |
+| A generated query metamodel | Property already supplies the structural descriptor, path macros and resolver. The ORM needs only the relational mapping (7.2) |
+| An `AsyncSession` with `Future` on Node.js beside the direct `Session` | Two forms of every operation, and an asynchronous entry point the JSON mapper would need (R-J13). Rejected by the owner for WebAssembly with JSPI, as Servlet and JAX-RS do (Q-O5) |
+| No session, snapshots only | Two instances of one aggregate in one request drift apart; the guard catches it, but late |
+| Binary protocol with typed codecs | Possibly faster to decode on the JVM; two codec sets, and no byte-identical conformance. To be measured in the first work package before it is closed for good |
+| Arrays instead of JSON as parameters | Measured slower (5.5) |
+
+---
+
+## 13. Risks and assumptions
+
+| Id | Assumption | Gate |
+|---|---|---|
+| A-O1 | On PostgreSQL 19, `error_on_null` in the final `select` undoes the whole statement and raises a recognisable SQLSTATE | AP0 G1 |
+| A-O2 | PostgreSQL 19 behaves as 18.6 did in E-O2 to E-O6 | AP0 G1 |
+| A-O3 | Direct style survives the complete servlet, CDI, mapper and node-postgres call chain on Wasm with JSPI | AP0 G2 |
+| A-O4 | pgJDBC works in a native image with this usage | AP0 G2 |
+| A-O5 | Generated metadata for the ORM's real `Ref[T]` and mapped entities resolves across target builds. Property's pilot establishes the mechanism only (E-O11) | AP0 G2, G4 |
+| A-O6 | Property's collection holders are implemented (E-O11). The ORM must preserve holder identity, ordering and snapshot semantics across load, edit and save | AP0 G2 |
+| A-O7 | Decoding JSON is not the bottleneck on the JVM | AP0 G3 |
+| A-O8 | The nested read shape holds for graphs four levels deep and pages of hundreds of roots | AP0 G3 |
+| A-O9 | Suspension under JSPI preserves session ownership, transaction outcome and request isolation on Node.js | AP0 G2, G5 |
+| A-O10 | A reference adapter and a resolver that suspends between rounds preserve the mapper's identity, access and validation rules | AP0 G5 |
+
+| Id | Risk | Answer |
+|---|---|---|
+| R-O1 | Owned collections of the existing model are too large to load whole | Q-O7 answered with loading on access; how it fits 3.1 is Q-O12. This is modelling work, not mapper work: whether a collection is owned or a separate root with a `Ref` back is a property of the model classes, so it can be set per collection when the owner names them, without a change of the ORM |
+| R-O2 | The proposal reopens three points the owner had set | Section 14; each can be decided separately |
+| R-O3 | A synchronous resolver needs database access on Node.js | Answered by Q-O5: it suspends under JSPI (10.1.2) |
+| R-O4 | One large statement is harder to read than five small ones | The mapper prints the plan in words beside the SQL; fixed texts make `pg_stat_statements` readable per root type |
+| R-O5 | The timings of this document are noisy | Nothing here is a budget; AP0 G3 measures on a quiet machine with a network hop |
+| R-O6 | Code that relies on flush at commit will silently not save | Development mode reports unsaved changes when a session closes (4.1) |
+| R-O7 | A self-join or nested query binds a valid path to the wrong source | Bind scope and slot before caching. Test equal paths on different sources and outer references (7.1, G4) |
+| R-O8 | A suspended request leaks a session or a partially applied change into another request | Per-request ownership, explicit context restoration and synchronous mutation boundaries (10.1, G5) |
+| R-O9 | JSPI is required on Node.js (Q-O5): a runtime without it, or a JavaScript-linked program, has no database access; and a fault in suspension has no fallback | Node.js 26 has JSPI; Servlet and JAX-RS depend on it already. G2 tests it early |
+
+---
+
+## 14. Questions for the owner
+
+The owner decided on 8 December 2026 (E-O14): "alle wie empfohlen, JSPI". To Q-O7 he answered: "Eine Collection
+sollte immer 0 sein, bis man drauf zugreift. dann sollte es wie bei hibernate eine annoation geben wo ich die chunk
+größe angeben kann": every collection empty until it is accessed, then loaded in chunks whose size an annotation sets,
+as Hibernate's `@BatchSize`. That reopens what Q-O2 and 3.1 decided; Q-O12 asks how.
+
+| Id | Question | Decision |
+|---|---|---|
+| Q-O1 | Drop the third Property state? | **[D]** Yes. Ids at construction, `Ref.empty`, `Option` for nullable columns, `@Generated` for database values. It also removes a change request against Property 4.5 |
+| Q-O2 | Fetch plans and `Session.fetch` instead of `relation.load()`? | **[D]** Yes. "Load more later" stays possible, in one statement, without a handle bound to a transaction |
+| Q-O3 | `save` on a carried snapshot instead of `merge`? And should an aggregate without a snapshot but with a version be saveable (state-based)? | **[D]** Yes to the first; no to the second in 1.0 |
+| Q-O4 | PostgreSQL 19 as the baseline? | **[D]** Yes. The 18 path (5.4) is not built |
+| Q-O5 | Must Node.js require WebAssembly with JSPI for direct style? | **[D]** Yes: one direct-style `Session` everywhere, no `AsyncSession` (10.1). The consequence for the JSON mapper is XR-O1 |
+| Q-O6 | Base traits `Entity` and `Root`, or annotations only with the snapshot in the session? | **[D]** Traits |
+| Q-O7 | Which owned collections of the existing model are large? | **Answered differently**: no collection is loaded with its owner; it loads on access, in chunks set by an annotation. Not yet applied: Q-O12 |
+| Q-O12 | Lazy collections on access (Q-O7's answer) against fetch plans (Q-O2), whole aggregates (3.1 rule 1) and no lazy loading (1.4)? | **Open**. Options: (a) both, fetch plans as the default and loading on access with a chunk annotation; (b) loading on access only; (c) fetch plans only, a large collection becoming an aggregate of its own. Conflicts of (a) and (b): a list holder needs a "not loaded" state, the change request against Property that Q-O1 avoided; `save` must tell an unloaded collection from an emptied one; a getter does I/O, so an entity needs a live session (detached state returns) and on Node.js suspends inside a getter, which may run in `Property.batch`, a listener or mapper phase 2 (10.1.1, Servlet XR-S3); the JSON mapper's `write` touches every collection, one load per chunk; an operation is no longer one statement (decision 2) |
+| Q-O8 | Translations as a `jsonb` column, or a table per entity as today? | **[D]** `jsonb` |
+| Q-O9 | Schema from the mapping with stable ids, or migration files? | **[D]** From the mapping; files stay possible beside `validate` |
+| Q-O10 | Composite tenant keys; row-level security as well? | **[D]** Composite keys in 1.0; row-level security later |
+| Q-O11 | An entity cache in 1.0? | **[D]** No. An explicit cache for reference data later; the JSON row is its natural value |
+
+### 14.1 Requests to sibling projects
+
+**XR-O1, to Scala EE JSON Mapper** (Q-O5): with direct style on Node.js the ORM's resolver suspends under JSPI
+inside phase 1, between rounds. The mapper keeps its synchronous `EntityResolver`; no asynchronous `prepare` is
+needed for 1.0. Asked: close R-J13 as not occurring and record A-J10 as not needed for 1.0, and state in 9.4 that a
+resolver may suspend between rounds but never in phase 2. Nothing in the mapper's code changes. Not sent; the
+coordinator passes it on.
+
+---
+
+## 15. Roadmap and gates
+
+**AP0, the Order slice.** Use Order, Customer, OrderLine, Product and Manufacturer on PostgreSQL 19.
+Include a repeated product, an empty optional reference and two tenants. Use identical fixtures on the JVM,
+in a native image and on Node.js. These are proposed acceptance tests for the ORM prototype.
+
+| Gate | Evidence |
+|---|---|
+| G1 PostgreSQL 19 | E-O2 to E-O6 repeated with the same results; a save with a forged child id is undone by the assertion and reported as `AggregateDamaged` |
+| G2 Three runtimes | Run load, edit, save, no-op save, stale conflict, locking read and rollback through pgJDBC on JVM and native image and through the direct `Session` on Node.js linked to WebAssembly with JSPI, suspending through the servlet, CDI and the resolver with two interleaved requests. Compare 10.3, including collection order and holder identity. Assert one leased client per transaction and release on success and failure |
+| G3 Cost | Compare a page of 50 aggregates and a save with Hibernate 7.4 and hand-written JDBC on a quiet machine with a network hop. Record p50, p99, round trips, bytes and allocations. Measure `scala-ee-json` against binary decoding on JVM and check wire fidelity on every target |
+| G4 Queries and fetch plans | Port E-O7 and the twenty most frequent application query shapes. Run the path-based DSL against PostgreSQL. Check the cases below and measure construction and rendering separately from execution |
+| G5 Web integration | Exercise the lifecycle and resolver cases below with the actual adapters. Record unsupported mapper features separately. A stub cannot establish end-to-end support |
+
+**G4 cases.** Assert zero entity constructions and getter calls while building queries and plans. Check
+`o.status === 5`, using the entity as a value, an invalid join and a wrong projection type as compile failures.
+Reject a missing `Ref` descriptor, an unmapped member and a scalar fetch endpoint before SQL. Compare the
+selector and captured path for the same member. Exercise a self-join, a correlated subquery, optional
+navigation and tenant predicates. Fetch through `lines.each.product.get.get.manufacturer`. Verify one
+statement, one object per referenced identity, stable root pagination and no SQL on a repeated, satisfied fetch.
+
+**G5 cases.** Interleave requests from different tenants. Exercise delayed lookups, duplicate identities,
+an already-held but refused id, a foreign child id, invalid input, a stale plan, a stale database version,
+a failed future, timeout and disconnect. Check one answer per request in order, no mutation on preparation
+failure, no I/O during application, correct rollback or unknown outcome and exactly-once cleanup. Test both
+in-memory resolution and, once available, asynchronous rounds. Keep the latter open until the mapper supplies
+the required entry point and reference SPI.
+
+### Implementation phases
+
+| Phase | Content | Needs |
+|---|---|---|
+| 1 | Mapping model, load, save, delete, sessions, transactions, errors on JVM | G1–G4 for the shared design |
+| 2 | Query language, projections, bulk statements, keyset paging | 1 |
+| 3 | Schema module, `ormValidate`, `ormVerify`, the sbt plugin | 1 |
+| 4 | Node.js (WebAssembly with JSPI) and native-image conformance, optional CDI, validation, servlet and mapper integrations | 1 and G2. Require G5 for the corresponding web features |
+| 5 | Tenant, locale and translations; inheritance; pilot: one bounded context of the existing application moved over | 2, 3 |
+| Later | Standby reads with `WAIT FOR LSN`; an explicit cache; outbox; `Deferred` values; a pipelined executor; other read shapes | Measurements |
+
+---
+
+## 16. Evidence
+
+Database experiments E-O2 to E-O7 used PostgreSQL 18.6 on Windows 11 over loopback. The laboratory schema
+held 2,000 customers, 500 products, 100,000 orders, 800,000 order lines and 200,000 shipments. The
+[experiment notes](evidence/README.md) and raw outputs remain unchanged. E-O11 to E-O13 record a sibling
+source and report review on 6 December 2026. No new ORM measurement is claimed.
+
+| Id | Kind | What | Files |
+|---|---|---|---|
+| E-O1 | src | PostgreSQL 19 release notes (released 2026-11-19) and the pages for `INSERT`, `WAIT` and comparison functions, read 2026-12-03: what 19 has and has not | `E-O1-postgresql-19.md` |
+| E-O2 | exp | Semantics of the one-statement save, T1 to T8b: insert of a new aggregate, missing parent, update with reordering, stale version, forged child id, deferrable uniqueness, mutual foreign keys, a row changed twice, the lock-and-count gate, JSON fidelity out and in | `E-O2-write-semantics.txt`, `lab/02-write-semantics.sql` |
+| E-O3 | exp | Two connections, the second writer starting while the first is uncommitted, at READ COMMITTED and REPEATABLE READ, with server timestamps; and a locking graph read against a concurrent writer, as one statement and as lock-then-read | `E-O3-concurrency.txt`, `E-O3b-lock-read.txt`, `lab/03-concurrency.sh`, `lab/04-lock-read.sh` |
+| E-O4 | exp | Read shapes for a page of 50 orders with customer, lines, products and shipments: nested, normalised branches, one JSON array per table, three statements; three series | `E-O4-read-shapes.txt`, `E-O4b-read-shapes.txt`, `E-O4c-read-rounds.txt`, `lab/bench/read-*.sql` |
+| E-O5 | exp | The aggregate save through pgJDBC 42.7.13 on JDK 25: one statement, classic transaction, five statements in one round trip; one and eight connections; plan cache modes; arrays against JSON; atomicity on error | `E-O5-write-bench.txt`, `E-O5b-write-detail.txt`, `lab/bench/WriteBench.java`, `lab/bench/WriteBench2.java` |
+| E-O6 | exp | Masked updates: reuse of an untouched TOAST value and WAL volume, NULL under the mask, heap-only updates; the plan of the save statement at its seventh execution | `E-O6-masked-update.txt`, `E-O6b-hot-and-plan.txt`, `lab/05-masked-update.sql`, `lab/06-hot-and-plan.sql` |
+| E-O7 | exp | The alias-instance DSL: compiled with Scala 3.9.0 and sbt 2.1.2 against a copy of the scalar part of the Property core (working tree of 2026-12-03; three unfinished collection files left out); statements run on PostgreSQL; `Ref` against Property's equality rule | `E-O7-dsl-prototype.txt`, `lab/dsl/` |
+| E-O8 | code | Text survey of the existing application's Hibernate use: counts of mappings, queries, graphs, locks, tenant and locale handling | `E-O8-existing-application.md` |
+| E-O9 | src | Scala.js 1.19 and 1.22 release notes and the WebAssembly backend page (stable since 1.22; JSPI; orphan `js.await`; limits); node-postgres pipelining page (opt-in; a `Sync` after each query), read 2026-12-03 | `E-O9-platform-sources.md` |
+| E-O10 | doc | Original sibling architecture documents as of 2026-12-03, including Property 0.6, Reflection 0.9 revision 10, CDI 0.14 and Validation 0.1 | Historical basis of 2.3 |
+| E-O11 | code, report | Property 23, Q-P60, Q-P62, A-P11. Structural resolution, capture scopes, collection markers and `Ref` pilot. The pilot uses an in-memory fetch store | [Phase 6 report](../../scala-ee-property/docs/phase6/report.md), [PathCapture](../../scala-ee-property/path/src/main/scala/com/anjunar/scalaee/property/path/PathCapture.scala), [ResolvedPath](../../scala-ee-property/resolution/src/main/scala/com/anjunar/scalaee/property/resolution/ResolvedPath.scala), [RefPilot](../../scala-ee-property/pilots/src/main/scala/com/anjunar/scalaee/property/pilots/orm/RefPilot.scala) |
+| E-O12 | code, report | JSON Mapper J4, synchronous resolution, planned writes and validation. Sections 9.4 and 16.4 describe the integration still needed. Validation 9.6 defines the pre-write hook | [Mapper architecture](../../scala-ee-json-mapper/docs/ARCHITECTURE.md), [Resolver](../../scala-ee-json-mapper/mapper/src/main/scala/com/anjunar/scalaee/json/mapper/spi/Resolver.scala), [Changes](../../scala-ee-json-mapper/mapper/src/main/scala/com/anjunar/scalaee/json/mapper/Changes.scala), [J4 report](../../scala-ee-json-mapper/docs/j4/report.md), [Validation](../../scala-ee-validation/docs/ARCHITECTURE.md) |
+| E-O14 | decision | The owner's answer of 2026-12-08 to section 14, "alle wie empfohlen, JSPI", passed on by the project's coordinator; his answer to Q-O7 of the same day, which Q-O12 follows up | This document, section 14 |
+| E-O13 | doc, report | Servlet Q-S1, contracts A–C, request setup, XR-S3 and XR-S7. S0 experiment 1 exercised the shared core on four targets. It included no ORM driver | [Decisions](../../scala-ee-servlet/docs/evidence/E-S3-owner-decisions.md), [Servlet 7.3 and 12.5–12.6](../../scala-ee-servlet/docs/ARCHITECTURE.md), [S0 results](../../scala-ee-servlet/docs/s0/evidence/exp1/summary.txt) |
+
+---
+
+## Appendix A: comparison with draft 0.1
+
+| Topic | Draft 0.1 | This proposal |
+|---|---|---|
+| Unit of work | A transaction: every operation runs inside `db.transaction` | A statement: every operation is atomic alone; transactions for multi-aggregate work and locks |
+| Connection | Pinned for the transaction, across application code | Leased per statement |
+| Graph read | A plan of several statements; a consistent graph needs `REPEATABLE READ` from the start | One statement, one snapshot |
+| Not yet loaded | A relation handle that loads through its live transaction and fails after it | A `Ref` value; resolved by a fetch plan or by `Session.fetch` |
+| Graph write | `merge` with three inputs: new graph, transaction-local graph, sparse command; topological ordering, grouping by statement shape and mask | `save`: one diff, one statement per root type, masked |
+| Dirty tracking | Listeners (`onInvalidate`, list journals) narrowed to candidates, falling back to snapshot comparison | Snapshot comparison only |
+| Property contract | A third state (`Unset`, `Null`, `Value`): a change request against Property 0.6 | Nothing new |
+| Values on the wire | Driver-specific codecs for `bigint`, `numeric`, timestamps, JSON | JSON both ways; one codec |
+| Query aliases | Declared mapping objects (`Orders.alias("o")`) | Canonical paths bound by scope and slot to relational sources. Entity instances were the draft 0.2 prototype |
+| Node.js | `Future` at every I/O boundary | Shared plans and the same direct `Session`, on WebAssembly with JSPI (Q-O5) |
+| Schema | SQL files managed by the application | Derived from the mapping with stable ids |
+| Tenant, locale, validation | Not covered | Part of the mapper |
+| PostgreSQL | 18 | 19 |
+| Kept from draft 0.1 | | UUID version 7 assigned by the application; the versioned root as the concurrency boundary; deferrable uniqueness for positions; keyset paging; no proxies, no flush, no second-level cache; entity classes shared with the browser; the unknown-commit outcome; a Hibernate comparison as a release gate |
+
+## Appendix B: change log
+
+| Draft | Date | What changed |
+|---|---|---|
+| 0.4 | 2026-12-08 | The owner's decisions (E-O14): Q-O1 to Q-O4, Q-O6 and Q-O8 to Q-O11 as recommended, Q-O5 as WebAssembly with JSPI; his answer to Q-O7 (collections on access, chunked) recorded and its conflict with 3.1, 1.4 and Q-O2 asked as Q-O12. Header; 1.1 decided; 2.3's Servlet row; 4.1 and 8.4 without `AsyncSession`; 10.1 to 10.1.3 and 10.2 for one direct-style API; 12; 13 (A-O3, A-O9, A-O10, R-O1, R-O3, new R-O9); 14 with the decisions and XR-O1 to the JSON mapper; 15 (G2 with JSPI, G2a merged into it); E-O14; Appendix A |
+| 0.3 | 2026-12-06 | Property's canonical paths for queries and fetch plans; the execution model for Node.js (Q-O5 open); E-O11 to E-O13 |
+| 0.2 | before 2026-12-06 | Aggregates, snapshots, one statement per operation, JSON wire format; experiments E-O2 to E-O7 |
+| 0.1 | 2026-12-03 | The first draft (`Scala-EE-ORM-Architecture.md`), kept for Appendix A |

@@ -1,0 +1,12 @@
+read-U clients=1 :: latency average = 2.946 ms tps = 339.469663 (without initial connection time) 
+read-U clients=8 :: latency average = 3.228 ms tps = 2478.259818 (without initial connection time) 
+read-N clients=1 :: latency average = 2.316 ms tps = 431.856485 (without initial connection time) 
+read-N clients=8 :: latency average = 2.207 ms tps = 3625.115512 (without initial connection time) 
+read-B clients=1 :: 
+read-B clients=8 :: 
+read-B-tx clients=1 :: 
+read-B-tx clients=8 :: 
+read-B clients=1 :: latency average = 1.705 ms tps = 586.404597 (without initial connection time) 
+read-B clients=8 :: latency average = 1.592 ms tps = 5026.442052 (without initial connection time) 
+read-B-tx clients=1 :: latency average = 1.761 ms tps = 567.818225 (without initial connection time) 
+read-B-tx clients=8 :: latency average = 1.228 ms tps = 6515.744003 (without initial connection time) 

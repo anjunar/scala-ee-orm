@@ -1,0 +1,23 @@
+[info] [dsl] compiling 11 Scala sources (10 of the Property core, 1 prototype) ...
+[info] [dsl] done compiling
+[info] running (fork) proto.demo 
+(a) select json_build_array(t0.id, t0.status, t0.note, t0.created_at)::text from orders t0 where (t0.status = ?::text and t0.created_at < ?::timestamptz) order by t0.created_at desc limit 3
+    params List(open, 2026-01-01T12:00:00Z)
+(b) select json_build_array(t1.name, count(*))::text from orders t0 join customers t1 on t1.id = t0.customer_id where ((t1.name like ?::text and t0.status = ?::text) and t0.note is null) group by t1.name order by t1.name limit 3
+    params List(customer 12%, closed)
+(c) rejected by the compiler:
+    o.status === 5                       -> Some(Found:    (5 : Int))
+    o.name (no such member)              -> Some(value name is not a member of proto.Order - did you mean o.note?)
+    row ascribed with a wrong type       -> Some(Found:    proto.Projection[(java.util.UUID, proto.Status)])
+    join along a non-reference           -> Some(Ambiguous given instances: both given instance given_Table_Customer in package proto and given instance given_Table_Order in package proto match type proto.Table[B] of parameter table of method join in class Query)
+(d) a property of an object that is no alias -> IllegalArgumentException: not a persistent member of an alias of this query
+(e) events after an equal write: 0; after resolving the reference in place: 1; id unchanged: true
+(f) building and rendering a two-alias query: 4,36 us each (sink 62800000)
+(g) rows of (a):
+      ["01a23df6-c349-73ce-8277-eeb46051f0ba", "open", null, "2026-01-01T12:59:55+01:00"]
+      ["01a23df6-c348-7e52-851d-03eeea4a0946", "open", null, "2026-01-01T12:59:50+01:00"]
+      ["01a23df6-c348-78d6-bd2c-a7a5ca13a222", "open", "note 46785", "2026-01-01T12:59:45+01:00"]
+(g) rows of (b):
+      ["customer 12", 32]
+      ["customer 120", 32]
+      ["customer 1200", 32]
