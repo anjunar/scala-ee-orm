@@ -1,0 +1,44 @@
+package com.anjunar.scalaee.orm
+
+import java.util.UUID
+
+/** The ORM's errors (4.6). A database error is the cause where there is one. */
+sealed abstract class OrmException(message: String, cause: Throwable) extends RuntimeException(s"[scala-ee-orm] $message", cause)
+
+/** `get` found no row. */
+final class NotFound(val entity: String, val id: UUID) extends OrmException(s"$entity $id does not exist", null)
+
+/** An access to what is not loaded, where it cannot load: after the session closed, or on a reference that no session
+  * read (4.2). `path` names the member, as Hibernate's `LazyInitializationException` does.
+  */
+final class NotLoaded(val path: String, reason: String) extends OrmException(s"$path is not loaded: $reason", null)
+
+/** The version in the database is not the one expected (4.3), or the root changed between two load steps (4.2). */
+final class StaleAggregate(val entity: String, val id: UUID, val expected: Long, detail: String)
+    extends OrmException(s"$entity $id is not at version $expected: $detail", null)
+
+/** The children in the database are not what the snapshot said although the root version matched: the save's
+  * assertion failed (5.4), and the whole statement was undone.
+  */
+final class AggregateDamaged(val entity: String, val id: Option[UUID], cause: Throwable)
+    extends OrmException(s"$entity${id.fold("")(i => s" $i")}: the rows in the database do not match the snapshot; nothing was written", cause)
+
+/** A load would have to wait inside `Property.batch` or a listener, where it must not (4.2, Q-O13). */
+final class LoadInBatch(val path: String)
+    extends OrmException(s"$path would load inside Property.batch or a listener; load it before (Session.load, or a read before the batch)", null)
+
+/** A delete stopped by a reference from another aggregate (4.4). */
+final class StillReferenced(val constraint: String, cause: Throwable)
+    extends OrmException(s"still referenced ($constraint)", cause)
+
+/** A unique constraint refused the write (4.6). */
+final class UniqueViolation(val constraint: String, cause: Throwable) extends OrmException(s"unique constraint $constraint", cause)
+
+/** The connection broke while `COMMIT` was in flight: the outcome is unknown (4.5). */
+final class CommitUnknown(cause: Throwable) extends OrmException("the commit's outcome is unknown", cause)
+
+/** Any other database error, with its SQLSTATE. */
+final class DatabaseError(val sqlState: String, message: String, cause: Throwable) extends OrmException(s"$sqlState: $message", cause)
+
+/** The mapping of a class is not valid (3, 9): reported before any SQL. */
+final class MappingException(message: String) extends OrmException(message, null)

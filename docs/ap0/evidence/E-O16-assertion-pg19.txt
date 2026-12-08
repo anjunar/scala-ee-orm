@@ -1,0 +1,53 @@
+=== A1: error_on_null(NULL) raises; a non-NULL argument passes through ===
+ passes 
+--------
+      1
+(1 Zeile)
+
+psql:lab/07-assertion.sql:8: ERROR:  22004: null value not allowed
+ORT:  pg_error_on_null, misc.c:201
+=== A2: the save statement of 5.2 with the assertion: counts must equal the array lengths ===
+--- A2a: correct version, own line updated -> ok, version bumped ---
+ guard | outcome 
+-------+---------
+     1 | ok
+(1 Zeile)
+
+ version | status 
+---------+--------
+       2 | paid
+(1 Zeile)
+
+--- A2b: correct version, FORGED child id (a line of another order) in the delete list -> error, nothing changed ---
+psql:lab/07-assertion.sql:48: ERROR:  22004: null value not allowed
+ORT:  pg_error_on_null, misc.c:201
+ version | status | foreign_line_still_there 
+---------+--------+--------------------------
+       2 | paid   |                        1
+(1 Zeile)
+
+--- A2c: stale version -> guard 0, outcome stale, nothing changed ---
+ guard | outcome 
+-------+---------
+     0 | stale
+(1 Zeile)
+
+ version | status 
+---------+--------
+       2 | paid
+(1 Zeile)
+
+=== A3: saveAll, all or nothing with error_on_null (5.4): one stale version of two -> error, neither written ===
+psql:lab/07-assertion.sql:69: ERROR:  22004: null value not allowed
+ORT:  pg_error_on_null, misc.c:201
+        both_unchanged        
+------------------------------
+ [[2, "paid"], [0, "closed"]]
+(1 Zeile)
+
+--- now both expected versions are right ---
+                                           saved                                            
+--------------------------------------------------------------------------------------------
+ [["01a253f5-bbbc-75e7-bbf8-84dbf4e75fa2", 3], ["01a253f5-bbbd-7c59-a8c0-0cdfa6876192", 1]]
+(1 Zeile)
+

@@ -1,0 +1,102 @@
+=== T1: insert a new aggregate in ONE statement; child CTEs are listed BEFORE the parent CTE ===
+ lines | ships |                              roots_with_db_defaults                               
+-------+-------+-----------------------------------------------------------------------------------
+     3 |     1 | [["01a253f6-ac2f-7f2c-903f-46fe760d5d51", 0, "2026-12-08T05:43:24.595019+01:00"]]
+(1 Zeile)
+
+=== T1b: same shape, but the parent row is missing -> the whole statement must fail (FK), nothing inserted ===
+psql:lab/02-write-semantics.sql:42: ERROR:  insert or update on table "order_lines" violates foreign key constraint "order_lines_order_id_fkey"
+DETAIL:  Key (order_id)=(01a253f6-ac35-7d05-9414-7e5457ee556b) is not present in table "orders".
+ ghost_lines_left 
+------------------
+                0
+(1 Zeile)
+
+=== T2: update the aggregate with the CORRECT version: status change, delete pos 0, move pos 1 -> 0 and pos 2 -> 1, insert new pos 2 ===
+                     guard                     | del | upd | ins 
+-----------------------------------------------+-----+-----+-----
+ [["01a253f6-ac2f-7f2c-903f-46fe760d5d51", 1]] |   1 |   2 |   1
+(1 Zeile)
+
+ version | status |            lines            
+---------+--------+-----------------------------
+       1 | paid   | [[0, 20], [1, 30], [2, 40]]
+(1 Zeile)
+
+=== T3: the SAME statement with a STALE expected version (0, row is at 1) -> guard empty, no child DML ===
+ guard | del | upd | ins 
+-------+-----+-----+-----
+       |   0 |   0 |   0
+(1 Zeile)
+
+ version | status |            lines            
+---------+--------+-----------------------------
+       1 | paid   | [[0, 20], [1, 30], [2, 40]]
+(1 Zeile)
+
+=== T3b: forged child id of ANOTHER order in the delete list -> not deleted, because child DML joins the guarded root ===
+                     guard                     | del | upd | ins 
+-----------------------------------------------+-----+-----+-----
+ [["01a253f6-ac2f-7f2c-903f-46fe760d5d51", 2]] |   0 |   0 |   0
+(1 Zeile)
+
+ foreign_line_still_there 
+--------------------------
+                        1
+(1 Zeile)
+
+=== T4: position swap with a NON-deferrable unique constraint fails; with DEFERRABLE INITIALLY IMMEDIATE it works ===
+psql:lab/02-write-semantics.sql:102: ERROR:  duplicate key value violates unique constraint "pos_strict_owner_position_key"
+DETAIL:  Key (owner, "position")=(1, 1) already exists.
+     t     |     json_agg     
+-----------+------------------
+ pos_defer | [[1, 1], [2, 0]]
+(1 Zeile)
+
+=== T5: mutually dependent NOT NULL foreign keys, both rows inserted in one statement ===
+ a_rows | b_rows 
+--------+--------
+      1 |      1
+(1 Zeile)
+
+=== T6: the same row modified by two CTEs of one statement (documented PostgreSQL limitation) ===
+ u1_rows | u2_rows 
+---------+---------
+       1 |       0
+(1 Zeile)
+
+ note  
+-------
+ first
+(1 Zeile)
+
+=== T7: two aggregates, all-or-nothing, PostgreSQL 18 form: lock + count gate; one expected version is stale ===
+ all_guards_ok | updated 
+---------------+---------
+ f             | 
+(1 Zeile)
+
+        both_unchanged        
+------------------------------
+ [[0, "closed"], [2, "paid"]]
+(1 Zeile)
+
+--- now both expected versions are right ---
+ all_guards_ok |                                          updated                                           
+---------------+--------------------------------------------------------------------------------------------
+ t             | [["01a253f6-ac2f-7f2c-903f-46fe760d5d51", 3], ["01a253f5-bbbc-75e7-bbf8-84dbf4e75fa2", 1]]
+(1 Zeile)
+
+=== T8: JSON wire fidelity for values a JavaScript number cannot hold ===
+wire
+[9007199254740993, "9007199254740993", 12345678901234567890.123456789, "12345678901234567890.123456789", "2026-12-03T22:44:01.123456+01:00", "2026-12-03", "10:11:12.123456", "1 day 02:00:00", "\\xdeadbeef", "3q2+7w==", [1,2,null], {"a": [1, null]}, null, true, "NaN", "Infinity", "[1,5)", "a\"b\\c"]
+(1 Zeile)
+wire_utc_iso
+["2026-12-03T21:44:01.123456+00:00", "P1DT2H"]
+(1 Zeile)
+=== T8b: typed decode of JSON input incl. NULL, numeric, timestamptz, text[] and jsonb ===
+                  id                  |           n            |               t               | tags  |      doc      | missing_is_null | not_in_json 
+--------------------------------------+------------------------+-------------------------------+-------+---------------+-----------------+-------------
+ 0193a1b2-0000-7000-8000-000000000001 | 12345678901234567890.5 | 2026-12-03 22:44:01.123456+01 | {a,b} | {"k": [1, 2]} |                 | 
+(1 Zeile)
+

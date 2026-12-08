@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.6 · 8 December 2026**
+**Draft 0.7 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -14,7 +14,9 @@ Q-O6 and Q-O8 to Q-O11 as recommended, and Q-O5 as WebAssembly with JSPI, one di
 platform. Draft 0.5 records his answer to Q-O7 and Q-O12: collections load **on access**, like Hibernate's, in chunks an
 annotation sets, and fetch plans are withdrawn (Q-O2). Section 4.2 is the loading model now; 3.1, 3.2 and 5.1 follow
 it, and where other sections still speak of fetch plans, 4.2 overrides them. Draft 0.6 records Q-O13 and Q-O14 as
-recommended. No question is open. The database experiments belong to draft 0.2. The new evidence comes from
+recommended. No question is open. Draft 0.7 records AP0's first part on PostgreSQL 19 (`docs/ap0/report.md`,
+E-O16 to E-O18): G1 met, the assertion of 5.4 verified, and the Order slice built and tested on the JVM with an
+ORM-side stand-in for XR-O2. The database experiments belong to draft 0.2. The new evidence comes from
 the sibling projects (E-O11 to E-O13), and the integrated ORM still needs the tests in section 15.
 [Draft 0.1](Scala-EE-ORM-Architecture.md) is preserved for comparison in Appendix A.
 
@@ -596,11 +598,13 @@ The forged-id case shows a gap: the foreign line was not deleted, but the guard 
 the statement committed (E-O2, T3b). The same happens whenever the children in the database are not what the
 snapshot said although the root version matched, that is, when something wrote a child without the root.
 
-**[A]** With PostgreSQL 19 the statement checks itself: the final `select` compares the three counts with the
+**[V]** (E-O16) With PostgreSQL 19 the statement checks itself: the final `select` compares the three counts with the
 lengths of the parameter arrays and wraps the result in `error_on_null(…)`, so a mismatch raises an error and the
 whole statement, guard included, is undone; the mapper reports `AggregateDamaged`. The same function makes `saveAll`
-all-or-nothing: no root is written unless every guard matched. Not run: PostgreSQL 19 is not installed here; which
-SQLSTATE the function raises is to be read off in the first work package.
+all-or-nothing: no root is written unless every guard matched. Run on 19.0: `error_on_null` raises SQLSTATE 22004
+(`null_value_not_allowed`); a forged child id undid the whole save, guard included; one stale version of two in a
+`saveAll` wrote neither. A stale version answers NULL without an error, so `StaleAggregate` and `AggregateDamaged`
+stay apart. 22004 is a generic code: the mapper reads it as `AggregateDamaged` only for its own save statements.
 
 **[V]** A form that works on PostgreSQL 18 exists for `saveAll`: lock the roots whose version matches, compare the
 count with the input, and let every update depend on that gate; with one stale version of two, neither was written
@@ -928,7 +932,7 @@ capture errors remain compiler diagnostics (7.1).
 
 | Feature | Use | State |
 |---|---|---|
-| `error_on_null()` (19) | The assertion inside a save; all-or-nothing `saveAll` (5.4) | **[A]** documented, not run |
+| `error_on_null()` (19) | The assertion inside a save; all-or-nothing `saveAll` (5.4) | **[V]** E-O16: SQLSTATE 22004 |
 | `INSERT … ON CONFLICT DO SELECT … RETURNING` (19) | `getOrCreate` for aggregates with a natural key (tags, lookup values): one statement, no dummy update. The arbiter must not be deferrable | **[A]** syntax read (E-O1) |
 | `WAIT FOR LSN` (19) | Reads from a standby that see the session's own writes: a save returns the WAL position, a later read on the standby waits for it first. It must be a top-level command before anything takes a snapshot or a lock (E-O1). After 1.0 | **[A]** |
 | `pg_plan_advice`, `pg_stash_advice` (19) | The mapper's statements have fixed texts and so fixed query ids; a plan can be pinned per id without touching the application, for example primary-key access in the child statements (5.6) | **[A]** |
@@ -965,7 +969,7 @@ capture errors remain compiler diagnostics (7.1).
 
 | Id | Assumption | Gate |
 |---|---|---|
-| A-O1 | On PostgreSQL 19, `error_on_null` in the final `select` undoes the whole statement and raises a recognisable SQLSTATE | AP0 G1 |
+| A-O1 | On PostgreSQL 19, `error_on_null` in the final `select` undoes the whole statement and raises a recognisable SQLSTATE | **[V]** E-O16: 22004, everything undone |
 | A-O2 | PostgreSQL 19 behaves as 18.6 did in E-O2 to E-O6 | AP0 G1 |
 | A-O3 | Direct style survives the complete servlet, CDI, mapper and node-postgres call chain on Wasm with JSPI | AP0 G2 |
 | A-O4 | pgJDBC works in a native image with this usage | AP0 G2 |
@@ -1021,7 +1025,10 @@ as Hibernate's `@BatchSize`. That reopens what Q-O2 and 3.1 decided; Q-O12 asks 
 state "not loaded" and a loader the ORM sets: the first read or write calls the loader, which fills the holder
 without events (as hydration, Property 14.2), then the operation proceeds; `isLoaded` tells the state. The ORM also
 needs to know whether the holder is inside a batch or a listener (Q-O13). This is the kind of change Q-O1 avoided for
-scalar properties; it concerns collections only. Not sent; Property is unchanged.
+scalar properties; it concerns collections only. Not sent; Property is unchanged. AP0 builds a stand-in inside the
+ORM (E-O17, `docs/ap0/report.md` 4): the state beside the holder, access through `Session.load` or `holder.loaded`,
+a write to an unloaded holder refused; it reads Property's `internal.Context` for Q-O13, which a public query would
+replace.
 
 **XR-O3, to Scala EE JSON Mapper** (Q-O12): `write` reads only what the view selects, so a view without a collection
 loads nothing; phase 1 of a merge reads every target collection the document names, so that loads happen there and
@@ -1044,7 +1051,7 @@ in a native image and on Node.js. These are proposed acceptance tests for the OR
 
 | Gate | Evidence |
 |---|---|
-| G1 PostgreSQL 19 | E-O2 to E-O6 repeated with the same results; a save with a forged child id is undone by the assertion and reported as `AggregateDamaged` |
+| G1 PostgreSQL 19 | E-O2 to E-O6 repeated with the same results; a save with a forged child id is undone by the assertion and reported as `AggregateDamaged`. **Met** 2026-12-08 (E-O16, E-O18) |
 | G2 Three runtimes | Run load, edit, save, no-op save, stale conflict, locking read and rollback through pgJDBC on JVM and native image and through the direct `Session` on Node.js linked to WebAssembly with JSPI, suspending through the servlet, CDI and the resolver with two interleaved requests. Compare 10.3, including collection order and holder identity. Assert one leased client per transaction and release on success and failure |
 | G3 Cost | Compare a page of 50 aggregates and a save with Hibernate 7.4 and hand-written JDBC on a quiet machine with a network hop. Record p50, p99, round trips, bytes and allocations. Measure `scala-ee-json` against binary decoding on JVM and check wire fidelity on every target |
 | G4 Queries and loading on access | Port E-O7 and the twenty most frequent application query shapes. Run the path-based DSL against PostgreSQL. Check the cases below and measure construction and rendering separately from execution |
@@ -1064,6 +1071,9 @@ a failed future, timeout and disconnect. Check one answer per request in order, 
 failure, no I/O during application, correct rollback or unknown outcome and exactly-once cleanup. Test both
 in-memory resolution and, once available, asynchronous rounds. Keep the latter open until the mapper supplies
 the required entry point and reference SPI.
+
+**State (2026-12-08, `docs/ap0/report.md`).** G1 met. G2's JVM part (pgJDBC on HotSpot) and G4's loading half met
+with the stand-in for XR-O2 (E-O17). G2 on native image and Node.js, G3, G4's queries and G5 are open.
 
 ### Implementation phases
 
@@ -1100,6 +1110,9 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O11 | code, report | Property 23, Q-P60, Q-P62, A-P11. Structural resolution, capture scopes, collection markers and `Ref` pilot. The pilot uses an in-memory fetch store | [Phase 6 report](../../scala-ee-property/docs/phase6/report.md), [PathCapture](../../scala-ee-property/path/src/main/scala/com/anjunar/scalaee/property/path/PathCapture.scala), [ResolvedPath](../../scala-ee-property/resolution/src/main/scala/com/anjunar/scalaee/property/resolution/ResolvedPath.scala), [RefPilot](../../scala-ee-property/pilots/src/main/scala/com/anjunar/scalaee/property/pilots/orm/RefPilot.scala) |
 | E-O12 | code, report | JSON Mapper J4, synchronous resolution, planned writes and validation. Sections 9.4 and 16.4 describe the integration still needed. Validation 9.6 defines the pre-write hook | [Mapper architecture](../../scala-ee-json-mapper/docs/ARCHITECTURE.md), [Resolver](../../scala-ee-json-mapper/mapper/src/main/scala/com/anjunar/scalaee/json/mapper/spi/Resolver.scala), [Changes](../../scala-ee-json-mapper/mapper/src/main/scala/com/anjunar/scalaee/json/mapper/Changes.scala), [J4 report](../../scala-ee-json-mapper/docs/j4/report.md), [Validation](../../scala-ee-validation/docs/ARCHITECTURE.md) |
 | E-O14 | decision | The owner's answer of 2026-12-08 to section 14, "alle wie empfohlen, JSPI", passed on by the project's coordinator; his answer to Q-O7 of the same day, which Q-O12 follows up | This document, section 14 |
+| E-O16 | exp | PostgreSQL 19.0: `error_on_null` (SQLSTATE 22004), the save statement with the assertion (correct version, forged child id, stale version), `saveAll` all or nothing | `ap0/evidence/E-O16-assertion-pg19.txt`, `ap0/evidence/lab/07-assertion.sql` |
+| E-O17 | code, test | AP0's Order slice on the JVM: `api`, `core`, `jdbc`, `poc-tests` (13 tests against 19.0: mapping, insert, load on access, `@BatchSize`, `Ref.get`, the diff save, unloaded collections, stale writer, stale between steps, the assertion, `LoadInBatch`, `NotLoaded`, delete, transaction); the statement texts | `ap0/report.md`, `ap0/evidence/statements.sql` |
+| E-O18 | exp | E-O2, E-O3, E-O6 repeated on 19.0 with the same results; E-O4 and E-O5 repeated as a pinned load run, same ordering | `ap0/evidence/*-pg19.txt` |
 | E-O15 | decision | The owner's answers of 2026-12-08: Q-O7 ("Eine Collection sollte immer 0 sein, bis man drauf zugreift …"), Q-O12 "B", Q-O13 and Q-O14 "ja passt" (as recommended), passed on by the coordinator | This document, 4.2 and 14 |
 | E-O13 | doc, report | Servlet Q-S1, contracts A–C, request setup, XR-S3 and XR-S7. S0 experiment 1 exercised the shared core on four targets. It included no ORM driver | [Decisions](../../scala-ee-servlet/docs/evidence/E-S3-owner-decisions.md), [Servlet 7.3 and 12.5–12.6](../../scala-ee-servlet/docs/ARCHITECTURE.md), [S0 results](../../scala-ee-servlet/docs/s0/evidence/exp1/summary.txt) |
 
@@ -1128,6 +1141,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 
 | Draft | Date | What changed |
 |---|---|---|
+| 0.7 | 2026-12-08 | AP0's first part (E-O16 to E-O18, `docs/ap0/report.md`): 5.4 and 11 verified on 19 (SQLSTATE 22004), A-O1 verified, G1 met, the state of AP0 in 15, XR-O2's stand-in noted in 14.1 |
 | 0.6 | 2026-12-08 | Q-O13 (`LoadInBatch` on every platform) and Q-O14 (`@BatchSize` counts owners, default 1, `Ref.get` loads on access) decided as recommended (E-O15): header, 4.2, 14 |
 | 0.5 | 2026-12-08 | The owner's answer to Q-O12, (b) (E-O15): loading on access with `@BatchSize`, fetch plans withdrawn (Q-O2). Header; 1.1 decisions 2, 4, 6; 1.2; 1.4; 2.1; 3.1 rule 1; 3.2; 4.2 rewritten; 4.3 (unloaded collections); 5.1; 7.2, 7.3; 10.1; 14 (Q-O2 withdrawn, Q-O7 and Q-O12 decided, new Q-O13, Q-O14, XR-O2 to Property, XR-O3 to the mapper); R-O10; G4; E-O15; Appendix A |
 | 0.4 | 2026-12-08 | The owner's decisions (E-O14): Q-O1 to Q-O4, Q-O6 and Q-O8 to Q-O11 as recommended, Q-O5 as WebAssembly with JSPI; his answer to Q-O7 (collections on access, chunked) recorded and its conflict with 3.1, 1.4 and Q-O2 asked as Q-O12. Header; 1.1 decided; 2.3's Servlet row; 4.1 and 8.4 without `AsyncSession`; 10.1 to 10.1.3 and 10.2 for one direct-style API; 12; 13 (A-O3, A-O9, A-O10, R-O1, R-O3, new R-O9); 14 with the decisions and XR-O1 to the JSON mapper; 15 (G2 with JSPI, G2a merged into it); E-O14; Appendix A |

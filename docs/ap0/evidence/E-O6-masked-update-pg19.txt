@@ -1,0 +1,41 @@
+psql:evidence/lab/05-masked-update.sql:5: NOTICE:  table "toast_t" does not exist, skipping
+=== A: masked update of title only, for all 200 rows (the row carries a 100 kB body) ===
+ toast_value_reused | wal_for_200_rows | title | n_untouched 
+--------------------+------------------+-------+-------------
+ t                  | 55 kB            | new 1 |           1
+(1 Zeile)
+
+=== B: the same change as a full-row update that sends every column, body included ===
+ toast_value_reused | wal_for_200_rows 
+--------------------+------------------
+ f                  | 41 MB
+(1 Zeile)
+
+=== C: an explicit NULL in the mask really sets NULL (nullable column), a missing key leaves the value ===
+ id | note_is_null 
+----+--------------
+  1 | t
+  2 | f
+(2 Zeilen)
+
+=== D: HOT - a masked update that leaves the indexed column untouched stays a heap-only update ===
+ pg_stat_reset_single_table_counters 
+-------------------------------------
+ 
+(1 Zeile)
+
+ pg_stat_force_next_flush 
+--------------------------
+ 
+(1 Zeile)
+
+ pg_sleep 
+----------
+ 
+(1 Zeile)
+
+ n_tup_upd | n_tup_hot_upd 
+-----------+---------------
+       802 |           230
+(1 Zeile)
+

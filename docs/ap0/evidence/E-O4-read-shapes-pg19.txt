@@ -1,0 +1,5 @@
+server 19.0, pgbench -n -M prepared -T 8, pinned 0xFFFF (client side), 2026-12-08T06:09:54
+read-N clients=1 :: latency average = 1.095 ms tps = 913.332134 (without initial connection time)
+read-N clients=8 :: latency average = 1.297 ms tps = 6167.424276 (without initial connection time)
+read-B clients=1 :: latency average = 0.844 ms tps = 1184.949054 (without initial connection time)
+read-B clients=8 :: latency average = 0.887 ms tps = 9017.351853 (without initial connection time)

@@ -1,0 +1,20 @@
+package com.anjunar.scalaee.orm
+
+import scala.annotation.StaticAnnotation
+
+import com.anjunar.scalaee.reflection.annotation.reflect
+
+/** The table of a class, where the snake-case class name is not it (3.6). */
+@reflect final class Table(val name: String) extends StaticAnnotation
+
+/** The column of a member, where the snake-case member name (or `<member>_id` for a reference) is not it (3.6). */
+@reflect final class Column(val name: String) extends StaticAnnotation
+
+/** How many owners one load step serves (4.2, Q-O14): on a collection member, the same collection of up to `size`
+  * owners of the session that still have it unloaded; on a root class, up to `size` references to it (`Ref.get`).
+  * Without it the session's `defaultBatchSize`, 1 unless set. Hibernate's `@BatchSize`.
+  */
+@reflect final class BatchSize(val size: Int) extends StaticAnnotation
+
+/** A column the database fills (a default, a generated column, a trigger): never sent, read back by the save (3.3). */
+@reflect final class Generated() extends StaticAnnotation

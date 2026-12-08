@@ -6,12 +6,19 @@ The ORM of the Scala EE family: aggregates of property-based Scala 3 classes (Sc
 PostgreSQL 19, one atomic SQL statement and one round trip per ordinary operation, on the JVM, in a native image and on
 Node.js (WebAssembly with JSPI).
 
-State (2026-12-08): architecture draft 0.6 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,
+State (2026-12-08): architecture draft 0.7 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,
 Q-O3 to Q-O6 and Q-O8 to Q-O11 as recommended, Q-O5 as WebAssembly with JSPI (one direct-style `Session`, no
 `AsyncSession`; XR-O1 to the JSON mapper, not sent); Q-O7 and Q-O12: collections and references load on access, in
 chunks set by `@BatchSize` like Hibernate's, fetch plans withdrawn (Q-O2; XR-O2 to Property, XR-O3 to the mapper, not
-sent). Q-O13 (LoadInBatch everywhere) and Q-O14 (@BatchSize counts owners, default 1, Ref.get lazy) as recommended. The build has empty `api` and `core` rows; no ORM code yet. AP0 waits for PostgreSQL
-19, which the owner installs himself (18 runs as a service): install nothing, start no PoC before his word.
+sent). Q-O13 (LoadInBatch everywhere) and Q-O14 (@BatchSize counts owners, default 1, Ref.get lazy) as recommended. AP0's first part is done (`docs/ap0/report.md`): G1 met on PostgreSQL 19.0 (`error_on_null` raises
+22004), the Order slice in `api`, `core`, `jdbc` and `poc-tests` on the JVM, with an ORM-side stand-in for XR-O2
+(`Session.load`, `holder.loaded`). Next: phase 1 on the JVM (report section 6), then phases 2 to 5.
+
+The laboratory: a throwaway cluster from PostgreSQL 19's binaries in `target/pg19lab` on 127.0.0.1:54329 (trust; the
+service `postgresql-x64-19` on 5432 and PostgreSQL 18 stay untouched). Start it with
+`pg_ctl -D target/pg19lab -l target/pg19lab.log -o "-p 54329 -c listen_addresses=127.0.0.1 -c shared_buffers=256MB" -w start`
+before `sbt --server "pocTests/test"`. Load runs (benchmarks) only under `C:\Users\Patrick\IdeaProjects\LOADRUN.lock`,
+announced, pinned to the P-cores (0xFFFF). Install nothing.
 
 Everything starts from `docs/ARCHITECTURE.md`; cite its sections and ids (Q-On, A-On, R-On, E-On, XR-On).
 
@@ -23,4 +30,5 @@ Everything starts from `docs/ARCHITECTURE.md`; cite its sections and ids (Q-On, 
 * Documents and code in English; the owner writes German, answer him in German.
 * Local commits only; never push, tag, add a remote or publish without the owner. Nothing goes to Maven Central before
   the family's joint release; the owner signs and uploads.
-* `docs/evidence/` holds the experiments of drafts 0.2 and 0.3 unchanged.
+* `docs/evidence/` holds the experiments of drafts 0.2 and 0.3 unchanged; new evidence goes under the phase's folder
+  (`docs/ap0/evidence/`).

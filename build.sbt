@@ -1,11 +1,12 @@
-// Scala EE ORM: root build (docs/ARCHITECTURE.md 10.2, draft 0.4).
+// Scala EE ORM: root build (docs/ARCHITECTURE.md 10.2, draft 0.7).
 //
 // Layout (10.2; modules are added as the phases of 15 build them)
 //   api/    scala-ee-orm-api: Entity, Root, Ref, Fetch, annotations, exceptions. JVM and Scala.js; browser models need
 //           no driver.
 //   core/   scala-ee-orm-core: the relational mapping, plan compilation, diff, the JSON wire codec, session state.
 //           JVM and Scala.js; no driver, never waits (10.1).
-//   jdbc/   scala-ee-orm-jdbc: the direct Session over pgJDBC (JVM). Added with phase 1.
+//   jdbc/   scala-ee-orm-jdbc: the connection source over pgJDBC (JVM), built with AP0.
+//   poc-tests/ AP0 on PostgreSQL 19 (docs/ap0/report.md); not published.
 //   node/   scala-ee-orm-node: the same direct Session over node-postgres on WebAssembly with JSPI (Q-O5). Phase 4.
 //
 // The siblings come from the local Ivy repository (1.0.0-SNAPSHOT, Reflection 1.0.0) until the family is on Maven
@@ -47,33 +48,74 @@ ThisBuild / versionScheme := Some("early-semver")
 ThisBuild / scalaVersion  := scalaV
 ThisBuild / scalacOptions ++= Seq("-deprecation", "-feature", "-unchecked")
 
-lazy val propertyV = "1.0.0-SNAPSHOT"
+lazy val propertyV   = "1.0.0-SNAPSHOT"
+lazy val reflectionV = "1.0.0"
+lazy val jsonV       = "1.0.0-SNAPSHOT"
+lazy val munitV      = "1.2.0"
+lazy val pgJdbcV     = "42.7.13"
 
+// The API: Entity, Root, Ref, annotations, exceptions. Reflection's plugin describes what carries @reflect, and
+// @reflect is inherited: every entity class of an application is described through Entity.
 lazy val api = projectMatrix
   .in(file("api"))
   .withId("api")
+  .enablePlugins(ScalaEeReflectionPlugin)
   .settings(
-    name := "scala-ee-orm-api",
+    name            := "scala-ee-orm-api",
+    reflectionScope := ReflectionScope.Annotated,
     libraryDependencies ++= Seq(
-      "com.anjunar" %% "scala-ee-property"      % propertyV,
-      "com.anjunar" %% "scala-ee-property-path" % propertyV
+      "com.anjunar" %% "scala-ee-reflection-api" % reflectionV,
+      "com.anjunar" %% "scala-ee-property"       % propertyV,
+      "com.anjunar" %% "scala-ee-property-path"  % propertyV
     )
   )
   .jvmPlatform(scalaVersions = Seq(scalaV))
   .jsPlatform(scalaVersions = Seq(scalaV))
 
+// The core: mapping, statement texts, the session over the connection SPI (10.1). No driver, never waits itself.
 lazy val core = projectMatrix
   .in(file("core"))
   .withId("core")
   .dependsOn(api)
   .settings(
-    name                := "scala-ee-orm-core",
-    libraryDependencies += "com.anjunar" %% "scala-ee-property-resolution" % propertyV
+    name := "scala-ee-orm-core",
+    libraryDependencies ++= Seq(
+      "com.anjunar" %% "scala-ee-property-resolution" % propertyV,
+      "com.anjunar" %% "scala-ee-json"                % jsonV
+    )
   )
   .jvmPlatform(scalaVersions = Seq(scalaV))
   .jsPlatform(scalaVersions = Seq(scalaV))
 
+// The connection source over pgJDBC (JVM).
+lazy val jdbc = projectMatrix
+  .in(file("jdbc"))
+  .withId("jdbc")
+  .dependsOn(core)
+  .settings(
+    name                := "scala-ee-orm-jdbc",
+    libraryDependencies += "org.postgresql" % "postgresql" % pgJdbcV
+  )
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+
+// AP0 (15): the Order slice against PostgreSQL 19, the laboratory cluster on 127.0.0.1:54329 (docs/ap0/report.md).
+// SCALA_EE_ORM_URL overrides the JDBC URL. Not published.
+lazy val pocTests = projectMatrix
+  .in(file("poc-tests"))
+  .withId("pocTests")
+  .dependsOn(jdbc)
+  .enablePlugins(ScalaEeReflectionPlugin)
+  .settings(
+    name                := "scala-ee-orm-poc-tests",
+    publish / skip      := true,
+    reflectionScope     := ReflectionScope.Annotated,
+    libraryDependencies += "org.scalameta" %% "munit" % munitV % Test,
+    Test / fork         := true,
+    Test / parallelExecution := false
+  )
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+
 lazy val root = project
   .in(file("."))
-  .aggregate(api.projectRefs ++ core.projectRefs*)
+  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ pocTests.projectRefs*)
   .settings(name := "scala-ee-orm-root", publish / skip := true)

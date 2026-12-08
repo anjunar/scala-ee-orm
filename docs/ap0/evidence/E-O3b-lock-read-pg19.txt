@@ -1,0 +1,12 @@
+
+=== case 1: lock and graph in ONE statement, read committed
+    order 01a253f5-bbf1-7c35-a70d-3261e1114a7f; [version, lines] before: [0, 8]
+    B: locked read, one statement : [1, 8]
+    B: plain read, next statement : [1, 7]
+    committed state [version, lines]: [1, 7]
+
+=== case 2: lock FIRST, then read the graph, read committed
+    order 01a253f5-bbf1-7d16-a804-0cf4bc830763; [version, lines] before: [0, 8]
+    B: lock on the root taken     : 1
+    B: graph read, next statement : [1, 7]
+    committed state [version, lines]: [1, 7]
