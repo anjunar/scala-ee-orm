@@ -264,8 +264,8 @@ Decision Q-UOW1 (section 9) offers the alternative of members on a new annotatio
 
   `isActive` is `CurrentSession.isOpen && get.inTransaction`, with no session opened only to ask.
 * **No veto through an observer.** As the specification says, a `BeforeCompletion` observer cannot veto the commit: the
-  ORM calls it from `beforeCommit` and lets its exception go to the caller after a rollback, but an application that must
-  refuse a commit registers `session.beforeCommit` itself, which is the veto point. Agreed with the CDI session on
+  ORM calls it from `beforeCommit` for notification only, and an application that must refuse a commit registers
+  `session.beforeCommit` itself, which is the veto point. Agreed with the CDI session on
   2026-12-08: `@Transactional`, `@RequiresNew`, `@ReadOnly`, `@TransactionTimeout` and `@IsolationLevel` are the ORM's
   bindings, read by the ORM's interceptor (`scala-ee-orm-cdi`, 6.2); CDI delivers only this SPI, `@Observes(during)`,
   the deferred notification, `ObserverMethodConfigurator.transactionPhase` and its diagnostics C133 and C209. The
