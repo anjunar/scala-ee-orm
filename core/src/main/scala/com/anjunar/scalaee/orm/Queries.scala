@@ -14,7 +14,8 @@ private[orm] final case class QueryBase(
     preds: Vector[Pred],
     sorts: Vector[Sort],
     lim: Option[Int],
-    off: Option[Int]
+    off: Option[Int],
+    distinct: Vector[Expr[?]] = Vector.empty
 ):
   def compiler = session.compilerOf(mapping)
 
@@ -37,6 +38,12 @@ final class Query[T <: Root] private[orm] (private[orm] val base: QueryBase):
   inline def where(inline body: T => Pred): Query[T]  = withPred(PathCapture.rooted1[T, Pred](body))
   inline def orderBy(inline body: T => Sort): Query[T] = withSort(PathCapture.rooted1[T, Sort](body))
 
+  /** One root per distinct value (1.1, D3): `distinctOn(o => o.customer.col)` keeps of each group the first in the query's
+    * order and answers them ordered by the expression, then that order. PostgreSQL's `distinct on`; elsewhere
+    * `row_number()`. `count` counts the groups; `page` refuses it.
+    */
+  inline def distinctOn(inline body: T => Expr[?]): Query[T] = withDistinct(PathCapture.rooted1[T, Expr[?]](body))
+
   /** A projection: rows of the selected expressions instead of roots (7.3). */
   inline def select[R](inline body: T => Expr[R]): Projection[T, R] = project(PathCapture.rooted1[T, Expr[R]](body))
 
@@ -54,12 +61,15 @@ final class Query[T <: Root] private[orm] (private[orm] val base: QueryBase):
   def project[R](e: Expr[R]): Projection[T, R] = new Projection[T, R](base, e, Vector.empty, Vector.empty)
   def withPred(p: Pred): Query[T] = new Query(base.copy(preds = base.preds :+ p))
   def withSort(s: Sort): Query[T] = new Query(base.copy(sorts = base.sorts :+ s))
+  def withDistinct(e: Expr[?]): Query[T] = new Query(base.copy(distinct = base.distinct :+ e))
   def limit(n: Int): Query[T]     = new Query(base.copy(lim = Some(n)))
   def offset(n: Int): Query[T]    = new Query(base.copy(off = Some(n)))
 
   /** The statement `list` sends, for logs and tests. */
   def compiled: Compiled =
-    base.compiler.roots(base.session.rootRow(base.mapping, "r"), base.preds, base.sorts, base.lim, base.off)
+    if base.distinct.nonEmpty then
+      base.compiler.distinctRoots(base.session.rootRow(base.mapping, "r"), base.distinct, base.preds, base.sorts, base.lim, base.off)
+    else base.compiler.roots(base.session.rootRow(base.mapping, "r"), base.preds, base.sorts, base.lim, base.off)
 
   def list: Vector[T] = base.session.queryRoots(base.mapping, compiled).asInstanceOf[Vector[T]]
 
@@ -71,13 +81,15 @@ final class Query[T <: Root] private[orm] (private[orm] val base: QueryBase):
     if found.size > 1 then throw new IllegalStateException(s"the query found more than one ${base.mapping.descriptor.name}")
     found.headOption
 
-  def count: Long     = base.session.queryCount(base.compiler.count(base.preds))
+  def count: Long =
+    base.session.queryCount(if base.distinct.nonEmpty then base.compiler.distinctCount(base.distinct, base.preds) else base.compiler.count(base.preds))
   def exists: Boolean = limit(1).list.nonEmpty
 
   /** A page by keyset (7.3): `size` roots after the cursor, in the query's order with the id as the last key. The next
     * page's cursor is `None` on the last page. A cursor is opaque text, valid for the same order.
     */
   def page(size: Int, after: Option[String] = None): Page[T] =
+    if base.distinct.nonEmpty then throw new UnsupportedOperationException("page of a distinctOn query: its order starts with the distinct expressions, which keyset paging does not take")
     val keys  = after.map(c => Json.parse(c).asInstanceOf[Json.Arr].elements)
     val c     = base.compiler.page(base.session.rootRow(base.mapping, "r"), base.preds, base.sorts, size + 1, keys)
     val rows  = base.session.queryPage(base.mapping, c)

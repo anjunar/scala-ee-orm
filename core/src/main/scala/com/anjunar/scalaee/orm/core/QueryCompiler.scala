@@ -202,6 +202,16 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
     case Expr.Raw(f, sqlType) => (fragment(f, ctx), Some(Codec.ofSqlType(sqlType)))
     case Expr.Tuple(items) =>
       (jsonArray(items.map(a => expr(a, ctx, scope, None)._1)), None)
+    case Expr.Window(fn, args, partition, order) =>
+      val as = args.map(a => expr(a, ctx, scope, None))
+      val ps = partition.map(p => expr(p, ctx, scope, None)._1)
+      val os = order.map { s => s"${expr(s.e, ctx, scope, None)._1} ${if s.ascending then "asc" else "desc"}" }
+      val over = (if ps.isEmpty then Nil else Seq(ps.mkString("partition by ", ", ", ""))) ++
+        (if os.isEmpty then Nil else Seq(os.mkString("order by ", ", ", "")))
+      val codec = fn match
+        case "lag" | "lead" => as.head._2.map(c => new Codec.Optional(c))
+        case _              => Some(Codec.Int8)
+      (s"$fn(${as.map(_._1).mkString(", ")}) over (${over.mkString(" ")})", codec)
 
   private def pred(p: Pred, ctx: Ctx, scope: Scope): String = p match
     case Pred.Cmp(l, op, r) =>
@@ -277,7 +287,47 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
     if extra.isEmpty && limit.isDefined then
       val (inner, outer) = late(order)
       Compiled(s"select ${asText(row)} from (select r.*$inner from $from$where$ob${suffix(limit, offset)}) r$outer", ctx.params.toVector)
+    else if limit.isDefined then
+      // late rows for joined sources too (P2-F1): the inner select cuts the sources' ids, the outer joins their rows
+      val (inner, _) = late(order)
+      val ids   = s"r.${root.id.quoted} as __r" +: extra.zipWithIndex.map((m, k) => s"s${k + 1}.${m.id.quoted} as __s${k + 1}")
+      val back  = s" join ${root.quotedTable} r on r.${root.id.quoted} = k.__r" +
+        extra.zipWithIndex.map((m, k) => s" join ${m.quotedTable} s${k + 1} on s${k + 1}.${m.id.quoted} = k.__s${k + 1}").mkString
+      val outer = if order.isEmpty then "" else order.zipWithIndex.map { case ((_, a, _), k) => s"k.__k$k ${if a then "asc" else "desc"}" }.mkString(" order by ", ", ", "")
+      Compiled(s"select ${asText(row)} from (select ${ids.mkString(", ")}$inner from $from$where$ob${suffix(limit, offset)}) k$back$outer", ctx.params.toVector)
     else Compiled(s"select ${asText(row)} from $from$where$ob${suffix(limit, offset)}", ctx.params.toVector)
+
+  /** Whether the dialect has `distinct on` (PostgreSQL); otherwise `distinctRoots` keeps the first row by `row_number()`. */
+  protected def nativeDistinctOn: Boolean = true
+
+  override def distinctRoots(row: String, distinct: Seq[Expr[?]], preds: Seq[Pred], sorts: Seq[Sort], limit: Option[Int],
+                             offset: Option[Int]): Compiled =
+    if distinct.isEmpty then throw new IllegalArgumentException("distinctOn needs at least one expression")
+    val ctx   = new Ctx(Vector.empty)
+    val main  = new Scope(None)
+    val ds    = distinct.map { d => ctx.scope = null; expr(d, ctx, main, None)._1 }
+    val order = orderBy(sorts, ctx, main)
+    val (from, where) = fromWhere(preds, ctx, main)
+    val dcols = ds.zipWithIndex.map((d, i) => s", $d as __d$i").mkString
+    val kcols = order.zipWithIndex.map { case ((e, _, _), k) => s", $e as __k$k" }.mkString
+    val keys  = ds.indices.map(i => s"r.__d$i asc") ++ order.zipWithIndex.map { case ((_, a, _), k) => s"r.__k$k ${if a then "asc" else "desc"}" }
+    val within = order.map((e, a, _) => s"$e ${if a then "asc" else "desc"}")
+    if nativeDistinctOn then
+      val ob = (ds.map(_ + " asc") ++ within).mkString(" order by ", ", ", "")
+      Compiled(s"select ${asText(row)} from (select distinct on (${ds.mkString(", ")}) r.*$dcols$kcols from $from$where$ob" +
+        s"${suffix(limit, offset)}) r${keys.mkString(" order by ", ", ", "")}", ctx.params.toVector)
+    else
+      val over = ds.mkString("partition by ", ", ", "") + (if within.isEmpty then "" else within.mkString(" order by ", ", ", ""))
+      Compiled(s"select ${asText(row)} from (select r.*$dcols$kcols, row_number() over ($over) as __rn from $from$where) r" +
+        s" where r.__rn = 1${keys.mkString(" order by ", ", ", "")}${suffix(limit, offset)}", ctx.params.toVector)
+
+  override def distinctCount(distinct: Seq[Expr[?]], preds: Seq[Pred]): Compiled =
+    if distinct.isEmpty then throw new IllegalArgumentException("distinctOn needs at least one expression")
+    val ctx  = new Ctx(Vector.empty)
+    val main = new Scope(None)
+    val ds   = distinct.map { d => ctx.scope = null; expr(d, ctx, main, None)._1 }
+    val (from, where) = fromWhere(preds, ctx, main)
+    Compiled(s"select ${asText("count(*)")} from (select distinct ${ds.mkString(", ")} from $from$where) d", ctx.params.toVector)
 
   /** `count` or `exists` of the roots that match. */
   def count(preds: Seq[Pred], extra: Vector[EntityMapping]): Compiled =

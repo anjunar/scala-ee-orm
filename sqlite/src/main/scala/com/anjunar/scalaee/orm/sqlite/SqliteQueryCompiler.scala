@@ -52,6 +52,9 @@ private[orm] final class SqliteQueryCompiler(root: EntityMapping, locales: Seq[S
     val p = s"'$$.\"' || ${Statements.Locale} || '\"'"
     s"$q = case when $value is null then json_remove(coalesce(t.$q, '{}'), $p) else json_set(coalesce(t.$q, '{}'), $p, $value) end"
 
+  // SQLite has no `distinct on`: distinctRoots keeps the first row of each group by row_number() (1.1, D3)
+  override protected def nativeDistinctOn: Boolean = false
+
   override protected def counted(dml: String, params: Vector[String | Null]): Compiled =
     CountingCompiled(dml + " returning 1", params)
 

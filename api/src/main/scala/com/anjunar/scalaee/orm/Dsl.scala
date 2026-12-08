@@ -44,6 +44,14 @@ object Expr:
   final case class Raw[V](fragment: Fragment, sqlType: String) extends Expr[V]
   /** Several expressions as one tuple-typed result (`tuple(a, b)`). */
   final case class Tuple[V](items: Vector[Expr[?]]) extends Expr[V]
+  /** A window function (7.3, 1.1): `function(arguments) over (partition by … order by …)`, in a projection. Built by
+    * `rowNumber`, `rank`, `denseRank`, `lag` and `lead`, then `partitionBy` and `orderBy`:
+    * `rowNumber.partitionBy(o.status.col).orderBy(o.createdAt.desc)`. PostgreSQL and SQLite (from 3.25) alike.
+    */
+  final case class Window[V](function: String, arguments: Vector[Expr[?]], partition: Vector[Expr[?]], order: Vector[Sort])
+      extends Expr[V]:
+    def partitionBy(es: Expr[?]*): Window[V] = copy(partition = partition ++ es)
+    def orderBy(ss: Sort*): Window[V]        = copy(order = order ++ ss)
 
 /** A condition. Combined with `&&`, `||` and `!`. */
 sealed trait Pred:
@@ -128,6 +136,21 @@ def tuple[A, B](a: Expr[A], b: Expr[B]): Expr[(A, B)]                           
 def tuple[A, B, C](a: Expr[A], b: Expr[B], c: Expr[C]): Expr[(A, B, C)]             = Expr.Tuple(Vector(a, b, c))
 def tuple[A, B, C, D](a: Expr[A], b: Expr[B], c: Expr[C], d: Expr[D]): Expr[(A, B, C, D)] = Expr.Tuple(Vector(a, b, c, d))
 
+// ---- window functions (7.3, 1.1, D3) -------------------------------------------------------------------------------
+
+/** The row's number in its partition, from 1. */
+def rowNumber: Expr.Window[Long] = Expr.Window("row_number", Vector.empty, Vector.empty, Vector.empty)
+/** The row's rank in its partition, with gaps after ties. */
+def rank: Expr.Window[Long] = Expr.Window("rank", Vector.empty, Vector.empty, Vector.empty)
+/** The row's rank in its partition, without gaps. */
+def denseRank: Expr.Window[Long] = Expr.Window("dense_rank", Vector.empty, Vector.empty, Vector.empty)
+/** The value of `e` `offset` rows before this one in the partition's order; `None` before the first. */
+def lag[V](e: Expr[V], offset: Int = 1): Expr.Window[Option[V]] =
+  Expr.Window("lag", Vector(e, Expr.Raw(Fragment(Seq(offset.toString), Nil), "int4")), Vector.empty, Vector.empty)
+/** The value of `e` `offset` rows after this one in the partition's order; `None` after the last. */
+def lead[V](e: Expr[V], offset: Int = 1): Expr.Window[Option[V]] =
+  Expr.Window("lead", Vector(e, Expr.Raw(Fragment(Seq(offset.toString), Nil), "int4")), Vector.empty, Vector.empty)
+
 // ---- PostgreSQL itself: sql"…" (7.3) -------------------------------------------------------------------------------
 
 /** SQL text with bound arguments, never spliced: `sql"r.note ~ ${pattern}"`. Usable as a condition (`raw`), as a typed
@@ -154,3 +177,15 @@ def raw(f: Fragment): Pred = Pred.Raw(f)
 
 /** A `sql"…"` expression of the SQL type `sqlType` (`text`, `int8`, `numeric`, …). */
 def rawExpr[V](f: Fragment, sqlType: String): Expr[V] = Expr.Raw(f, sqlType)
+
+/** A `sql"…"` statement with its sources declared (7.3, 8.1; 1.1, D4): `s.rows(sql"select n.title from note n".from[Note])`.
+  * In a session of a tenant every declared tenant-scoped source is read through the tenant's rows only, as every other
+  * query is. Without a declaration such a session refuses a fragment that names a tenant-scoped table.
+  */
+final case class DeclaredSql(fragment: Fragment, sources: Vector[com.anjunar.scalaee.reflection.TypeToken[?]]):
+  /** One more source. */
+  def from[T <: Root](using t: com.anjunar.scalaee.reflection.TypeToken[T]): DeclaredSql = copy(sources = sources :+ t)
+
+extension (f: Fragment)
+  /** Declares the root type whose table the fragment reads (D4). */
+  def from[T <: Root](using t: com.anjunar.scalaee.reflection.TypeToken[T]): DeclaredSql = DeclaredSql(f, Vector(t))

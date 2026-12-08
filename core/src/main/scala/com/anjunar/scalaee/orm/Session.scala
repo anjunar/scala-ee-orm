@@ -5,11 +5,11 @@ import java.util.UUID
 import scala.collection.mutable
 
 import com.anjunar.scalaee.json.Json
-import com.anjunar.scalaee.orm.core.{CollectionMapping, Codec, ColumnMapping, Compiled, CountingCompiled, EntityMapping, Mapping, QueryCompiler, RefBinder, RowReader, Schema, SchemaDef, AggregateStatements, WriteCheck, WriteStep}
+import com.anjunar.scalaee.orm.core.{CollectionMapping, Codec, ColumnMapping, Compiled, CountingCompiled, EntityMapping, Mapping, QueryCompiler, RefBinder, RowReader, Schema, SchemaDef, Statements, AggregateStatements, WriteCheck, WriteStep}
 import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, Dialect, FailureKind, SqlFailure, Validator}
 import com.anjunar.scalaee.property.{Observable, Property, ReadOnlyListProperty, ReadOnlySetProperty}
 import com.anjunar.scalaee.property.resolution.PropertyResolver
-import com.anjunar.scalaee.reflection.{ClassDescriptor, Reflection, TypeToken}
+import com.anjunar.scalaee.reflection.{ClassDescriptor, ClassKind, Reflection, TypeToken}
 
 /** The application-scoped part (4.1): the mapping model, the statement texts, the connection source, the
   * validation that runs before every save (8.3) and the observers that hear of every save (8.4). `dialect` is the SQL
@@ -38,6 +38,19 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
     bound.getOrElseUpdate((sql, params), dialect.bind(sql, params))
 
   def mappingOf(d: ClassDescriptor[?]): EntityMapping = synchronized(mapping.of(d))
+
+  private var tenantTablesFound: Set[String] | Null = null
+
+  /** The tables of every described, concrete, tenant-scoped root (8.1), found once: what an undeclared `sql"…"` in a
+    * session of a tenant may not name (D4).
+    */
+  private[orm] def tenantTables: Set[String] = synchronized:
+    if tenantTablesFound == null then
+      tenantTablesFound = Reflection.registry.classes.iterator
+        .filter(c => c.kind == ClassKind.Class && !c.modifiers.isAbstract && mapping.isRoot(c) && Mapping.annotatedUp[TenantScoped](c))
+        .flatMap(c => scala.util.Try(mapping.of(c).table).toOption)
+        .toSet
+    tenantTablesFound.nn
 
   /** A session (4.1). `readOnly`: what it loads carries no snapshot to diff against, and `save` refuses it (4.2).
     * `scope`: the tenant (8.1) and the locale (8.2) the session works in.
@@ -514,14 +527,49 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     * the identity map.
     */
   def rows(f: Fragment): Vector[Json.Obj] =
+    val text = fragmentText(f)
+    checkTenantTables(text._1, Set.empty)
+    runQuery(Compiled(db.dialect.rowsAsJson(text._1), text._2), "sql").map(r => Json.parse(r.nn).asInstanceOf[Json.Obj])
+
+  /** `rows` with declared sources (D4, 8.1): in a session of a tenant each declared tenant-scoped table is shadowed by a
+    * common table expression of the same name that holds the tenant's rows only, `with "note" as (select * from "note"
+    * where "tenant" = …) select * from (<the fragment>) q`, so that the fragment, its subqueries and its own `with`
+    * read the tenant's rows. A tenant-scoped table the fragment names but does not declare is refused.
+    */
+  def rows(d: DeclaredSql): Vector[Json.Obj] =
+    val (sql, params) = fragmentText(d.fragment)
+    val tenantTables  = d.sources.map(t => db.mappingOf(Reflection.of(using t.asInstanceOf[TypeToken[Any]])))
+      .filter(_.tenantScoped).map(_.table).distinct
+    checkTenantTables(sql, tenantTables.toSet)
+    val text =
+      if tenantTables.isEmpty || scope.tenant.isEmpty then sql
+      else
+        val tc   = Mapping.quote(Statements.TenantColumn)
+        val ctes = tenantTables.map { t => val q = Mapping.quote(t); s"$q as (select * from $q where $tc = ${Statements.Tenant})" }
+        s"with ${ctes.mkString(", ")} select * from ($sql) q"
+    runQuery(Compiled(db.dialect.rowsAsJson(text), params), "sql").map(r => Json.parse(r.nn).asInstanceOf[Json.Obj])
+
+  private def fragmentText(f: Fragment): (String, Vector[String | Null]) =
     val b      = new StringBuilder
     val params = Vector.newBuilder[String | Null]
     f.parts.zipWithIndex.foreach { (part, i) =>
       if i > 0 then { params += Fragment.text(f.args(i - 1)); b.append(db.dialect.placeholder(i)) }
       b.append(part)
     }
-    runQuery(Compiled(db.dialect.rowsAsJson(b.toString), params.result()), "sql")
-      .map(r => Json.parse(r.nn).asInstanceOf[Json.Obj])
+    (b.toString, params.result())
+
+  /** In a session of a tenant, a fragment that names a tenant-scoped table it has not declared is refused (D4, 8.1): its
+    * rows would be every tenant's.
+    */
+  private def checkTenantTables(sql: String, declared: Set[String]): Unit =
+    if scope.tenant.isDefined then
+      val tenant = db.tenantTables
+      if tenant.nonEmpty then
+        val named = Session.Identifier.findAllMatchIn(sql).map(m => if m.group(1) != null then m.group(1).replace("\"\"", "\"") else m.group(2).toLowerCase)
+        named.find(n => tenant.contains(n) && !declared.contains(n)).foreach { t =>
+          throw new IllegalArgumentException(
+            s"sql\"…\" names the tenant-scoped table $t in a session of a tenant; declare its root type with .from[…] (D4, 8.1)")
+        }
 
   private[orm] def queryPairs(a: EntityMapping, b: EntityMapping, c: Compiled): Vector[(Root, Root)] =
     runQuery(c, s"query ${a.descriptor.name} join ${b.descriptor.name}").map { r =>
@@ -958,3 +1006,6 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 object Session:
   /** The session in scope: `summon[Session]`. */
   def current(using s: Session): Session = s
+
+  /** A quoted or a plain SQL identifier (`checkTenantTables`). */
+  private[orm] val Identifier: scala.util.matching.Regex = """"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$]*)""".r

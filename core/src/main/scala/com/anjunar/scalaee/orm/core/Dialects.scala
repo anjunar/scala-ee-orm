@@ -66,6 +66,16 @@ trait QueryCompiler:
                  offset: Option[Int], extra: Vector[EntityMapping] = Vector.empty): (Compiled, Vector[Option[Codec]])
   def update(assigns: Seq[Assign], preds: Seq[Pred], extra: Vector[EntityMapping] = Vector.empty): Compiled
   def delete(preds: Seq[Pred], extra: Vector[EntityMapping] = Vector.empty): Compiled
+  /** Whole roots, one per distinct value of `distinct` (1.1, D3; PostgreSQL's `distinct on`): of each group the first in
+    * `sorts`, the result ordered by `distinct`, then `sorts`. A dialect without `distinct on` keeps the first row by
+    * `row_number()`. New in 1.1, so concrete here: a compiler of 1.0 does not have it.
+    */
+  def distinctRoots(row: String, distinct: Seq[Expr[?]], preds: Seq[Pred], sorts: Seq[Sort], limit: Option[Int],
+                    offset: Option[Int]): Compiled =
+    throw new UnsupportedOperationException(s"${getClass.getName} has no distinctOn (1.1)")
+  /** How many distinct values of `distinct` the matching roots have (`count` of a `distinctOn` query). */
+  def distinctCount(distinct: Seq[Expr[?]], preds: Seq[Pred]): Compiled =
+    throw new UnsupportedOperationException(s"${getClass.getName} has no distinctOn (1.1)")
 
 /** PostgreSQL 19, the ORM's dialect since draft 0.2 (11): one statement per save with its assertion inside (5.4),
   * parameters as text cast in the statement (`$1::jsonb`), SQLSTATEs for failures.
