@@ -137,6 +137,25 @@ lazy val validation = projectMatrix
   .jvmPlatform(scalaVersions = Seq(scalaV))
   .jsPlatform(scalaVersions = Seq(scalaV))
 
+// The CDI integration (8.3, 10.4): the request's session, @Transactional, save events, on Scala EE CDI 1.0.0-SNAPSHOT
+// from the local Ivy repository until the family is published together.
+lazy val cdiV = "1.0.0-SNAPSHOT"
+
+lazy val cdi = projectMatrix
+  .in(file("cdi"))
+  .withId("cdi")
+  .dependsOn(core)
+  .enablePlugins(ScalaEeReflectionPlugin)
+  .settings(
+    name                  := "scala-ee-orm-cdi",
+    reflectionScope       := ReflectionScope.Annotated,
+    libraryDependencies   += "com.anjunar" %% "scala-ee-cdi-api" % cdiV,
+    // the client proxy of the request-scoped CurrentSession is generated here, so that an application registers no shape
+    reflectionProxyShapes := Seq(Seq("com.anjunar.scalaee.orm.cdi.CurrentSession"))
+  )
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jsPlatform(scalaVersions = Seq(scalaV))
+
 // The connection source over node-postgres (10.1): the same direct `Session` on Node.js linked to WebAssembly with
 // JSPI (Q-O5). node-postgres comes from this project's node_modules (`npm install`, 14.2 decision 8), not from sbt.
 lazy val node = projectMatrix
@@ -196,13 +215,17 @@ lazy val conformanceWasm = project
 lazy val pocTests = projectMatrix
   .in(file("poc-tests"))
   .withId("pocTests")
-  .dependsOn(jdbc, schema, validator, validation)
+  .dependsOn(jdbc, schema, validator, validation, cdi)
   .enablePlugins(ScalaEeReflectionPlugin, ScalaEeOrmPlugin)
   .settings(
     name                := "scala-ee-orm-poc-tests",
     publish / skip      := true,
     reflectionScope     := ReflectionScope.Annotated,
-    libraryDependencies += "org.scalameta" %% "munit" % munitV % Test,
+    libraryDependencies ++= Seq(
+      "org.scalameta" %% "munit"                % munitV % Test,
+      "com.anjunar"   %% "scala-ee-cdi-runtime" % cdiV   % Test,
+      "com.anjunar"   %% "scala-ee-cdi-testkit" % cdiV   % Test
+    ),
     Test / fork         := true,
     run / fork          := true,      // the benchmarks run in a JVM of their own, which can be pinned
     Test / parallelExecution := false,
@@ -255,7 +278,7 @@ lazy val sbtScalaEeOrm = project
 
 lazy val root = project
   .in(file("."))
-  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
+  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
   .settings(name := "scala-ee-orm-root", publish / skip := true, conformanceCheck := Def.uncached(conformanceCheckImpl.value))
 
 // G2 (15, docs/phase4/report.md): the conformance program on HotSpot, in a native image and on Node.js linked to

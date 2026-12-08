@@ -747,6 +747,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       for changes <- committed do db.observers.foreach(_.saved(this, changes))
       result
 
+  /** Whether a `transaction` of this session is running (4.5). */
+  def inTransaction: Boolean = pinned != null
+
   // ---- end ---------------------------------------------------------------------------------------------------------
 
   /** Writes nothing (4.1 rule 2). Afterwards an unloaded collection or reference fails with `NotLoaded`. */
