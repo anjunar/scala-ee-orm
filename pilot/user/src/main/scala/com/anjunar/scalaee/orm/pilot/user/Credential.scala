@@ -13,9 +13,8 @@ import com.anjunar.scalaee.property.{Property, SetProperty}
   */
 @Table("Core#Credential") @SchemaId("50990b1d") @Discriminator(column = "dtype")
 abstract class Credential extends Entity:
-  // `()`: a parameterless `def` is read as a plain member and refused, "a plain member is not mapped" (F-UP17, A-O2's
-  // `@Transient`)
-  def signInMethod(): String = "Other"
+  /** Derived: the ORM leaves a parameterless `def` alone (WP12, F-UP17). */
+  def signInMethod: String = "Other"
 
   @SchemaId("52e81698") val authenticationVersion = Property(0L)
   @SchemaId("54375909") @JoinTable("Core#Credential_Core#Role", ownerColumn = "Credential_id", targetColumn = "roles_id")

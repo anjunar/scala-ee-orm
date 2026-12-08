@@ -69,3 +69,23 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   */
 @reflect final class JoinTable(val name: String = "", val ownerColumn: String = "", val targetColumn: String = "")
     extends StaticAnnotation
+
+/** A member the ORM leaves alone (1.1, WP12, A-O2): no column, never read or written by a session. JPA's
+  * `@Transient`. A parameterless `def` needs none: it is derived, and the ORM ignores it (F-UP17).
+  */
+@reflect final class Transient() extends StaticAnnotation
+
+/** A member kept through a converter (1.1, WP12, A-O2): the member's type `T` is stored as the converter's column type,
+  * one the ORM has a column for. JPA's `@Convert(converter = …)`; `converter` is an object, e.g.
+  * `@Convert(SecretConverter) val secret = Property(Option.empty[String])`. On an `Option[T]` member the converter
+  * takes the `T`; `None` is SQL NULL.
+  */
+@reflect final class Convert(val converter: ColumnConverter[?, ?]) extends StaticAnnotation
+
+/** A text member whose value is a JSON document (1.1, WP12): a `jsonb` column (JSON text on SQLite). Named
+  * `JsonColumn`, not `Json`, so that it never shadows the JSON type of `com.anjunar.scalaee.json`. The text must
+  * parse; it is read back as the database renders the document (key order and spaces may differ). A member of type
+  * `com.anjunar.scalaee.json.Json` is a `jsonb` column without it; a typed value goes through a [[ColumnConverter]] to
+  * `Json`.
+  */
+@reflect final class JsonColumn() extends StaticAnnotation

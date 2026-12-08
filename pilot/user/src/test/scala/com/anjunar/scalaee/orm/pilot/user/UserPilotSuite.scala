@@ -1,6 +1,6 @@
 package com.anjunar.scalaee.orm.pilot.user
 
-import java.time.{Instant, LocalDate}
+import java.time.{LocalDate, LocalDateTime}
 import java.util.UUID
 
 import com.anjunar.scalaee.orm.*
@@ -59,7 +59,7 @@ class UserPilotSuite extends munit.FunSuite:
 
   private def password(p: String = "secret-password") = { val c = PasswordCredential(); c.password.set(p); c }
   private def passkey(id: String) =
-    val c = WebAuthnCredential(); c.credentialId.set(id); c.publicKey.set("cHVibGlj"); c.publicKeyAlgorithm.set(Some(-7L))
+    val c = WebAuthnCredential(); c.credentialId.set(id); c.publicKey.set("public".getBytes("UTF-8")); c.publicKeyAlgorithm.set(Some(-7L))
     c.aaguid.set(UUID.randomUUID()); c
   private def twitch(id: String) = { val c = TwitchCredential(); c.twitchUserId.set(id); c }
 
@@ -78,7 +78,7 @@ class UserPilotSuite extends munit.FunSuite:
       u.membershipRoles.add(role(UserAdministration.Newsletter))
       Saving.save(u)
       assertEquals(u.nickNameKey.get, "ada", "the lifecycle callback's work, done by Saving (A-O5)")
-      assert(u.created.get.isAfter(Instant.EPOCH), "created filled by the database and read back")
+      assert(u.created.get.isAfter(platform.AbstractGlobalEntity.Never), "created filled by the database and read back")
       u.id.get
     db.sessionIn(scope("site-a")):
       val s = Session.current
@@ -171,7 +171,7 @@ class UserPilotSuite extends munit.FunSuite:
 
   test("flow tokens: redeemed once, until they expire"):
     roles("site-e"); roles("site-f")
-    val now = Instant.parse("2026-12-08T12:00:00Z")
+    val now = LocalDateTime.parse("2026-12-08T12:00:00")
     val (uid, cid) = db.sessionIn(scope("site-e")):
       val u = account("Eve", "eve@example.org", password(), UserAdministration.Guest)
       val c = UserAdministration.credentials(u).head
@@ -203,7 +203,7 @@ class UserPilotSuite extends munit.FunSuite:
 
   test("the registration retention's worker: dry run, protected accounts, deletion"):
     roles("site-g")
-    val now = Instant.now()
+    val now = LocalDateTime.now()
     val (expired, referenced, fresh, member) = db.sessionIn(scope("site-g")):
       def reg(n: String) =
         val u = account(n, s"$n@example.org", password(), UserAdministration.Guest)
@@ -234,10 +234,10 @@ class UserPilotSuite extends munit.FunSuite:
     assertEquals(schema.table("Core#UserMembership").get.columns.map(_.name), Vector("tenant", "user_id", "role_id"),
       "the application's names; the tenant column is the ORM's (8.1), Hibernate's table has none")
     assertEquals(schema.table("Core#Credential_Core#Role").get.columns.map(_.name), Vector("tenant", "Credential_id", "roles_id"))
-    assertEquals(user.column("created").map(_.sqlType), Some("timestamp with time zone"), "timestamp in the application (F-UP1)")
+    assertEquals(user.column("created").map(_.sqlType), Some("timestamp without time zone"), "as in the application (WP12, F-UP1)")
     val credential = schema.table("Core#Credential").get
     assertEquals(credential.column("e_mail_id").isDefined, true, "email_id in the application (F-UP8)")
-    assertEquals(credential.column("public_key").map(_.sqlType), Some("text"), "bytea in the application (F-UP4)")
+    assertEquals(credential.column("public_key").map(_.sqlType), Some("bytea"), "as in the application (WP12, F-UP4)")
     assertEquals(schema.table("Core#UserInfo").get.column("user_id").isDefined, true, "info_id on the user in the application (F-UP15)")
     val diff = com.anjunar.scalaee.orm.schema.SchemaDiff(schema, com.anjunar.scalaee.orm.schema.Catalog.read(source))
     assertEquals(diff, Vector.empty, "the database as derived")

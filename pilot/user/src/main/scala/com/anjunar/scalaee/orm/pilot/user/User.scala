@@ -1,6 +1,6 @@
 package com.anjunar.scalaee.orm.pilot.user
 
-import java.time.Instant
+import java.time.LocalDateTime
 import java.util.{Locale, UUID}
 
 import com.anjunar.scalaee.orm.*
@@ -35,7 +35,7 @@ object User:
     * of the credential's type is not one (F-UP9), so that part stays a condition in SQL on the root's alias; it no
     * longer asks the same credential for both, a wider candidate set that `RegistrationRetention` narrows (one credential).
     */
-  def expiredRegistrationIds(cutoff: Instant, after: Option[UUID], limit: Int)(using s: Session): Vector[UUID] =
+  def expiredRegistrationIds(cutoff: LocalDateTime, after: Option[UUID], limit: Int)(using s: Session): Vector[UUID] =
     var q = s.query[User]
       .where(u => u.created <= cutoff && u.locked === false && u.membershipRoles.hasNone &&
         exists(u.emails.each.credentials.each.roles.each.get.name === UserAdministration.Guest))

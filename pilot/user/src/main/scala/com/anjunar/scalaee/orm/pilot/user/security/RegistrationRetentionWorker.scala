@@ -1,6 +1,6 @@
 package com.anjunar.scalaee.orm.pilot.user.security
 
-import java.time.Instant
+import java.time.LocalDateTime
 import java.util.UUID
 
 import scala.collection.mutable
@@ -10,7 +10,7 @@ import com.anjunar.scalaee.orm.pilot.user.{Credential, RegistrationRetention}
 import com.anjunar.scalaee.orm.pilot.user.platform.TenantTransaction
 
 /** The worker's work for one site, without its scheduling, CDI and mail (the application's platform): batches of the
-  * retention, each in a transaction of its own, then the expired confirmation tokens. `now` is an `Instant` (A-O2).
+  * retention, each in a transaction of its own, then the expired confirmation tokens. `now` is the application's `LocalDateTime` (WP12).
   */
 final class RegistrationRetentionWorker(db: Database, mode: String, cancelMail: Credential => Unit = _ => ()):
   require(Set("off", "dry-run", "delete").contains(mode), "Invalid registration.cleanup.mode")
@@ -18,7 +18,7 @@ final class RegistrationRetentionWorker(db: Database, mode: String, cancelMail: 
 
   final case class Report(accounts: Int, protectedAccounts: Int, expiredConfirmationTokens: Int)
 
-  def runTenant(tenant: String, now: Instant = Instant.now()): Report =
+  def runTenant(tenant: String, now: LocalDateTime = LocalDateTime.now()): Report =
     val cutoff = now.minus(FlowPurpose.EmailConfirmation.lifetime)
     val dryRun = mode == "dry-run"
     var batches = 0

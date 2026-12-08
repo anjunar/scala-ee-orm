@@ -1,6 +1,6 @@
 package com.anjunar.scalaee.orm.pilot.user
 
-import java.time.Instant
+import java.time.LocalDateTime
 import java.util.UUID
 
 import com.anjunar.scalaee.orm.*
@@ -15,7 +15,7 @@ object RegistrationRetention:
 
   final case class Batch(next: Option[UUID], eligible: Int, protectedAccounts: Int)
 
-  def process(cutoff: Instant, after: Option[UUID], dryRun: Boolean)(cancelMail: Credential => Unit)(using s: Session): Batch =
+  def process(cutoff: LocalDateTime, after: Option[UUID], dryRun: Boolean)(cancelMail: Credential => Unit)(using s: Session): Batch =
     val ids = User.expiredRegistrationIds(cutoff, after, BatchSize)
     if ids.isEmpty then Batch(None, 0, 0)
     else
@@ -40,7 +40,7 @@ object RegistrationRetention:
       }
       Batch(Option.when(ids.size == BatchSize)(ids.last), eligible, protectedAccounts)
 
-  private def isExpiredRegistration(user: User, cutoff: Instant)(using Session): Boolean =
+  private def isExpiredRegistration(user: User, cutoff: LocalDateTime)(using Session): Boolean =
     val credentials = UserAdministration.credentials(user)
     !user.created.get.isAfter(cutoff) && !user.locked.get && user.image.get.id.isEmpty && user.info.get.isEmpty &&
     user.address.get.isEmpty && user.membershipRoles.isEmpty && user.emails.size == 1 && credentials.length == 1 &&

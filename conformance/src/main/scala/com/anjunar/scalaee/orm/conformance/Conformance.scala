@@ -77,9 +77,25 @@ final class CArticle extends Root:
   @BatchSize(4)
   val tags  = SetProperty[Ref[CTag]]()
 
+// 1.1, WP12: the new codecs, a converter, a JSON column, members left alone
+object CSecret extends ColumnConverter[String, String]:
+  def toColumn(value: String): String   = value.reverse
+  def fromColumn(stored: String): String = stored.reverse
+
+@Table("c_sample")
+final class CSample extends Root:
+  val at     = Property(java.time.LocalDateTime.of(2000, 1, 1, 0, 0))
+  val time   = Property(java.time.LocalTime.MIDNIGHT)
+  val amount = Property(java.math.BigDecimal.ZERO)
+  val bytes  = Property(Array.emptyByteArray)
+  @JsonColumn val doc = Property("{}")
+  @Convert(CSecret) val secret = Property("")
+  @Transient var cache: String = ""
+  def label: String = secret.get
+
 object Conformance:
 
-  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder], Reflection.of[CNotice], Reflection.of[CTag], Reflection.of[CArticle])
+  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder], Reflection.of[CNotice], Reflection.of[CTag], Reflection.of[CArticle], Reflection.of[CSample])
 
   /** Runs the slice against `source` in `dialect` (14.4), in a freshly created schema, and reports each observation
     * through `out`. Each dialect has its golden file: the statement counts differ (a SQLite save is several steps).
@@ -255,6 +271,25 @@ object Conformance:
         out(s"links: includes blue ${titles(s.query[CArticle].where(_.tags.includesId(tags(2))))}; hasNone ${titles(s.query[CArticle].where(_.tags.hasNone))}; exists green ${titles(s.query[CArticle].where(a => exists(a.tags.each.get.name === "green")))}")
         try { s.delete(s.get[CTag](tags(1))); out("links: a linked tag deleted (wrong)") }
         catch case _: StillReferenced => out("links: a linked tag is StillReferenced")
+
+    // 1.1, WP12: round trips of the new codecs, the converter's stored form, a query on each kind
+    step("codecs"):
+      val at = java.time.LocalDateTime.of(2026, 12, 8, 9, 30, 15, 123456000)
+      val id = db.session:
+        val c = CSample(); c.at.set(at); c.time.set(java.time.LocalTime.of(23, 59, 58)); c.amount.set(new java.math.BigDecimal("1234567890.0123456789"))
+        c.bytes.set(Array[Byte](0, 1, 127, -128, -1)); c.doc.set("""{"a": [1, {"b": null}]}"""); c.secret.set("sesame"); c.cache = "x"
+        Session.current.save(c); c.id.get
+      db.session:
+        val s = Session.current
+        val c = s.get[CSample](id)
+        out(s"codecs: at ${c.at.get}; time ${c.time.get}; amount ${c.amount.get.toPlainString}; bytes ${c.bytes.get.mkString(",")}")
+        out(s"codecs: doc ${com.anjunar.scalaee.json.Json.parse(c.doc.get).render}; secret ${c.secret.get}; label ${c.label}; cache '${c.cache}'; unchanged saves ${s.save(c)}")
+        val stored = s.rows(sql"select secret from c_sample").map(r => r.fields.collectFirst { case ("secret", com.anjunar.scalaee.json.Json.Str(v)) => v }.getOrElse("?"))
+        val found = Seq(
+          s.query[CSample].where(_.at === at).count, s.query[CSample].where(_.time > java.time.LocalTime.NOON).count,
+          s.query[CSample].where(_.amount === new java.math.BigDecimal("1234567890.0123456789")).count,
+          s.query[CSample].where(_.bytes === Array[Byte](0, 1, 127, -128, -1)).count, s.query[CSample].where(_.secret === "sesame").count)
+        out(s"codecs: stored secret ${stored.mkString}; queries ${found.mkString(",")}")
 
     // 7. rules: LoadInBatch, NotLoaded after close, delete
     step("rules"):

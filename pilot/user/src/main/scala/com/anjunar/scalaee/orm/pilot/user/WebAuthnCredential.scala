@@ -6,13 +6,12 @@ import com.anjunar.scalaee.orm.*
 import com.anjunar.scalaee.orm.pilot.user.platform.Rows
 import com.anjunar.scalaee.property.Property
 
-/** `publicKey` is a byte array in the application, `bytea`; the ORM has no codec for it (A-O2, F-UP4), so the pilot keeps
-  * it as Base64 text. The boxed `Long`s are `Option[Long]`: a variant's column is nullable by itself (3.5).
+/** `publicKey` is a byte array, `bytea`, as in the application (WP12, F-UP4). The boxed `Long`s are `Option[Long]`: a variant's column is nullable by itself (3.5).
   */
 @SchemaId("5778869d") @Discriminator("WebAuthnCredential")
 final class WebAuthnCredential extends Credential:
   @SchemaId("57ea2841") @Column("credential_id") val credentialId = Property("")
-  @SchemaId("58790970") val publicKey          = Property("")
+  @SchemaId("58790970") val publicKey          = Property(Array.emptyByteArray)
   @SchemaId("5a7f35ca") val publicKeyAlgorithm = Property(Option.empty[Long])
   @SchemaId("5aab13d9") val counter            = Property(Option.empty[Long])
   @SchemaId("5b94282c") val aaguid             = Property(new UUID(0L, 0L))

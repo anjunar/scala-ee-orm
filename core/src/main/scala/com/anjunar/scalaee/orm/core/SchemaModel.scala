@@ -111,6 +111,8 @@ object Schema:
     case "float8"              => "double precision"
     case "bool"                => "boolean"
     case "timestamptz"         => "timestamp with time zone"
+    case "timestamp"           => "timestamp without time zone"
+    case "time"                => "time without time zone"
     case other                 => other
 
   /** A name of at most 63 bytes, PostgreSQL's limit: a longer one is cut and given a hash, so that it stays unique. */
@@ -158,7 +160,7 @@ object Schema:
     val owner    = parent.toVector.map(p => ColumnDef(p.ownerColumn, "uuid", nullable = false, None, None, p.path))
     val position = parent.filter(_.ordered).toVector.map(p => ColumnDef("position", "integer", nullable = false, None, None, p.path))
     val data = e.data.map { c =>
-      val default = if c.generated && c.codec.sqlType == "timestamptz" then Some("now()") else None
+      val default = if c.generated && (c.codec.sqlType == "timestamptz" || c.codec.sqlType == "timestamp") then Some("now()") else None
       // a localized text is a jsonb object by locale (8.2); a column only some variants have is nullable (3.5)
       val sqlType  = if c.localized then "jsonb" else canonical(c.codec.sqlType)
       val nullable = c.codec.nullable || !e.ownsColumn(c.column)

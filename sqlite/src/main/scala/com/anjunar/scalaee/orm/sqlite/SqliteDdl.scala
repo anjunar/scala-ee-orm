@@ -109,7 +109,7 @@ private[orm] object SqliteDdl extends DdlBackend:
       case Op.CreateTable(t)                  => Sqlite.create(SchemaDef(Vector(t)))
       case Op.DropTable(t)                    => Vector(s"drop table ${quote(t)}")
       case Op.AddColumn(t, c)                 =>
-        val default = c.default.map(d => if d == "now()" then Sqlite.now else d)
+        val default = c.default.map(d => if d == "now()" then Sqlite.nowFor(c.sqlType) else d)
         Vector(s"alter table ${quote(t)} add column ${quote(c.name)} ${Sqlite.columnType(c.sqlType)}" +
           s"${if c.nullable then "" else " not null"}${default.fold("")(d => s" default $d")}")
       case Op.DropColumn(t, c)                => Vector(s"alter table ${quote(t)} drop column ${quote(c)}")

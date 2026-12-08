@@ -134,6 +134,60 @@ object Codec:
     def sqlType                    = "date"
     def encode(v: Any): Json       = Json.Str(v.toString)
     def decode(j: Json, r: RefBinder) = java.time.LocalDate.parse(str(j, "date"))
+  /** `timestamp` (1.1, WP12, D-S2): a date and time without a zone, written with nine digits of fraction, so that
+    * SQLite's text order is time order; read in PostgreSQL's form or this one.
+    */
+  object LocalDateTime extends Codec:
+    def sqlType                    = "timestamp"
+    def encode(v: Any): Json       =
+      val d = v.asInstanceOf[java.time.LocalDateTime]
+      Json.Str(s"${d.toLocalDate}T${Codec.time(d.toLocalTime)}")
+    def decode(j: Json, r: RefBinder) = java.time.LocalDateTime.parse(str(j, "timestamp").replace(' ', 'T'))
+  /** `time` (1.1, WP12): a time of day without a zone, nine digits of fraction. */
+  object LocalTime extends Codec:
+    def sqlType                    = "time"
+    def encode(v: Any): Json       = Json.Str(Codec.time(v.asInstanceOf[java.time.LocalTime]))
+    def decode(j: Json, r: RefBinder) = java.time.LocalTime.parse(str(j, "time"))
+  /** `bytea` (1.1, WP12, F-UP4): `Array[Byte]` in its hex form (`\x…`), on SQLite the same text. A byte array is a
+    * value: a session sees a new array set on the member, not a change inside one.
+    */
+  object Bytea extends Codec:
+    def sqlType                    = "bytea"
+    def encode(v: Any): Json       = Json.Str(Bytes.hex(v.asInstanceOf[Array[Byte]]))
+    def decode(j: Json, r: RefBinder) = Bytes.parse(str(j, "bytea"))
+  /** `jsonb` (1.1, WP12): a member of type `Json`, the document itself. */
+  object JsonValue extends Codec:
+    def sqlType                    = "jsonb"
+    def encode(v: Any): Json       = v.asInstanceOf[Json]
+    def decode(j: Json, r: RefBinder) = j
+  /** `jsonb` (1.1, WP12): a text member marked `@JsonColumn`, the document's text; it must parse. */
+  object JsonText extends Codec:
+    def sqlType                    = "jsonb"
+    def encode(v: Any): Json       = Json.parse(v.asInstanceOf[String])
+    def decode(j: Json, r: RefBinder) = j.render
+
+  /** A type kept as another codec's (1.1, WP12): `java.math.BigDecimal` as `numeric`, and an application's
+    * [[com.anjunar.scalaee.orm.ColumnConverter]]. `to` gives the base codec's value, `from` takes it.
+    */
+  final class Converted(val base: Codec, val label: String, to: Any => Any, from: Any => Any) extends Codec:
+    def sqlType                    = base.sqlType
+    def encode(v: Any): Json       = base.encode(to(v))
+    def decode(j: Json, r: RefBinder) = from(base.decode(j, r))
+    override def toString          = s"Converted($label as ${base.sqlType})"
+
+  val JavaBigDecimal: Codec = new Converted(Numeric, "java.math.BigDecimal",
+    v => BigDecimal(v.asInstanceOf[java.math.BigDecimal]), v => v.asInstanceOf[BigDecimal].bigDecimal)
+
+  /** A codec stripped of `Option` and of conversions: the column's own kind. */
+  def underlying(c: Codec): Codec = c match
+    case o: Optional  => underlying(o.inner)
+    case v: Converted => underlying(v.base)
+    case other        => other
+
+  private[core] def time(t: java.time.LocalTime): String =
+    def two(n: Int) = if n < 10 then "0" + n else n.toString
+    val nanos = t.getNano.toString
+    s"${two(t.getHour)}:${two(t.getMinute)}:${two(t.getSecond)}.${"0" * (9 - nanos.length)}$nanos"
 
   /** A Scala 3 enum without parameters: `text`, the case's name (3.4). */
   final class EnumText(e: EnumDescriptor[Any]) extends Codec:
@@ -173,7 +227,11 @@ object Codec:
     "scala/package.BigDecimal#" -> Numeric,
     "java/util/UUID#"      -> Uuid,
     "java/time/Instant#"   -> Timestamp,
-    "java/time/LocalDate#" -> LocalDate
+    "java/time/LocalDate#" -> LocalDate,
+    "java/time/LocalDateTime#" -> LocalDateTime,
+    "java/time/LocalTime#" -> LocalTime,
+    "java/math/BigDecimal#" -> JavaBigDecimal,
+    "com/anjunar/scalaee/json/Json#" -> JsonValue
   )
 
   /** The codec of a function's declared SQL result type (7.3). */
@@ -187,6 +245,10 @@ object Codec:
     case "uuid"        => Uuid
     case "timestamptz" => Timestamp
     case "date"        => LocalDate
+    case "timestamp"   => LocalDateTime
+    case "time"        => LocalTime
+    case "bytea"       => Bytea
+    case "jsonb"       => JsonValue
     case other         => throw new MappingException(s"no codec for the SQL type $other")
 
   /** The codec of a value type, or `None` where the type is not a column of AP0. */
@@ -196,6 +258,7 @@ object Codec:
         Reflection.registry.bySymbol(s) match
           case Some(e: EnumDescriptor[?]) => Some(new EnumText(e.asInstanceOf[EnumDescriptor[Any]]))
           case _                          => None
+    case Type.Applied(Type.Class(s), Seq(Type.Class(b))) if s.value == "scala/Array#" && b.value == "scala/Byte#" => Some(Bytea)
     case Type.Applied(Type.Class(s), Seq(arg)) if s.value == "scala/Option#" =>
       of(arg, mapping).filterNot(_.nullable).map(new Optional(_))
     case Type.Applied(Type.Class(s), Seq(Type.Class(target))) if s.value == "com/anjunar/scalaee/orm/Ref#" =>
@@ -570,6 +633,39 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
         throw new MappingException(s"${descriptor.name}.${s.name}: the link table $tbl needs distinct columns for the owner ($own), the target ($tgt) and the tenant; name them with @JoinTable")
       linkBuf += new LinkMapping(this, s, target, tbl, own, tgt, annotationOf[BatchSize](s).map(_.size))
 
+  /** A scalar's codec: its type's, through its `@Convert` converter, as a JSON document where `@JsonColumn` (WP12). */
+  private def scalarCodec(s: LogicalProperty.Scalar[Any], where: String): Codec =
+    val plain = annotationOf[Convert](s) match
+      case Some(c) => converted(s, c.converter, where)
+      case None    => Codec.of(s.valueType, mapping).getOrElse(throw new MappingException(s"$where: no column type for ${s.valueType.show}"))
+    if annotationOf[JsonColumn](s).isEmpty then plain
+    else plain match
+      case Codec.Text                                => Codec.JsonText
+      case o: Codec.Optional if o.inner == Codec.Text => new Codec.Optional(Codec.JsonText)
+      case _ => throw new MappingException(
+          s"$where: @JsonColumn is for a String member (a typed value goes through a ColumnConverter to Json), not ${s.valueType.show}")
+
+  private def isString(t: Type): Boolean = t match
+    case Type.Class(s) => s.value == "java/lang/String#" || s.value == "scala/Predef.String#"
+    case _             => false
+
+  /** The codec of a member kept through `conv` (WP12): the converter's column type's codec, the member's `Option`
+    * outside it.
+    */
+  private def converted(s: LogicalProperty.Scalar[Any], conv: ColumnConverter[?, ?], where: String): Codec =
+    val name = conv.getClass.getSimpleName.stripSuffix("$")
+    val (inner, optional) = s.valueType match
+      case Type.Applied(Type.Class(o), Seq(arg)) if o.value == "scala/Option#" => (arg, true)
+      case other                                                              => (other, false)
+    val takes = conv.valueType.tpe
+    if !(inner == takes || isString(inner) && isString(takes)) then
+      throw new MappingException(s"$where: the converter $name takes ${takes.show}, the member holds ${inner.show}")
+    val base = Codec.of(conv.columnType.tpe, mapping).filter(c => !c.nullable).getOrElse(
+      throw new MappingException(s"$where: the converter $name stores ${conv.columnType.tpe.show}, which has no column type (a non-optional value)"))
+    val c     = conv.asInstanceOf[ColumnConverter[Any, Any]]
+    val codec = new Codec.Converted(base, name, v => c.toColumn(v), v => c.fromColumn(v))
+    if optional then new Codec.Optional(codec) else codec
+
   private def refTarget(t: Type): Option[SymbolId] = t match
     case Type.Applied(Type.Class(r), Seq(Type.Class(target))) if r.value == "com/anjunar/scalaee/orm/Ref#" => Some(target)
     case _ => None
@@ -602,6 +698,9 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
       if embedded then throw new MappingException(s"${where(p)}: an @Embedded class holds values, not owned entities")
     for p <- model.properties do
       p match
+        // left alone (1.1, WP12, A-O2): `@Transient`, and a parameterless `def`, which is derived (F-UP17)
+        case x if annotationOf[Transient](x).isDefined => ()
+        case d: LogicalProperty.Plain[Any] if !d.isWritable && !d.isStable && annotationOf[Embedded](d).isEmpty => ()
         case s: LogicalProperty.Scalar[Any] if annotationOf[Owner](s).isDefined =>
           if embedded then throw new MappingException(s"${where(s)}: @Owner in an @Embedded class; it belongs to the owned entity (14.3)")
           if isRoot then
@@ -628,8 +727,7 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
           one match
             case Some(sym) => noOwned(s); collections += owned(s, Holding.One, sym)
             case None =>
-              val codec = Codec.of(s.valueType, mapping).getOrElse(
-                throw new MappingException(s"${where(s)}: no column type for ${s.valueType.show}"))
+              val codec = scalarCodec(s, where(s))
               val base = codec match
                 case _: Codec.Reference => Mapping.snake(s.name) + "_id"
                 case _                  => Mapping.snake(s.name)

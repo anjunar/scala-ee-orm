@@ -193,6 +193,7 @@ object Fragment:
     case r: Ref[?]            => r.id.map(_.toString).orNull
     case e: scala.reflect.Enum => e.toString
     case i: java.time.Instant => i.toString
+    case b: Array[Byte]       => Bytes.hex(b)
     case other                => other.toString
 
 /** A fragment of the database's own SQL (7.3), bound to its dialect by nature (Q-O16); its arguments are parameters. */

@@ -255,14 +255,13 @@ private[orm] object SqliteStatements:
   /** A JSON path's label for a key: `"name"`, quoted for `'…'`. */
   def label(key: String): String = "\"" + key.replace("\"", "\\\"").replace("'", "''") + "\""
 
-  def base(c: Codec): Codec = c match
-    case o: Codec.Optional => o.inner
-    case other             => other
+  /** The column's own kind: without `Option` and conversions (WP12). */
+  def base(c: Codec): Codec = Codec.underlying(c)
 
-  /** A column kept as JSON text: a value array or a map (3.4). */
+  /** A column kept as JSON text: a value array, a map (3.4), a JSON document (WP12). */
   def isJson(c: Codec): Boolean = base(c) match
-    case _: Codec.ArrayOf | _: Codec.JsonbMap => true
-    case _                                    => false
+    case _: Codec.ArrayOf | _: Codec.JsonbMap | Codec.JsonValue | Codec.JsonText => true
+    case _                                                                     => false
 
   /** The value of `key` in the JSON object `obj` as SQLite stores the codec's column (Sqlite.columnType). */
   def field(obj: String, key: String, codec: Codec): String =
@@ -271,4 +270,6 @@ private[orm] object SqliteStatements:
       // the number's own text, not a double: `numeric` is exact (JSON null is SQL NULL)
       case Codec.Numeric   => s"nullif($obj -> $p, 'null')"
       case Codec.Timestamp => Sqlite.instant(s"($obj ->> $p)")
+      // a document as its JSON text, a string too (WP12)
+      case Codec.JsonValue | Codec.JsonText => s"nullif($obj -> $p, 'null')"
       case _               => s"$obj ->> $p"

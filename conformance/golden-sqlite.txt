@@ -26,6 +26,9 @@ links: loaded false; on access statements 1; the chunk true; green,red
 links: change tags; version moved true; statements 3; again false
 links: includes blue a; hasNone c; exists green a,b
 links: a linked tag is StillReferenced
+codecs: at 2026-12-08T09:30:15.123456; time 23:59:58; amount 1234567890.0123456789; bytes 0,1,127,-128,-1
+codecs: doc {"a":[1,{"b":null}]}; secret sesame; label sesame; cache ''; unchanged saves false
+codecs: stored secret emases; queries 1,1,1,1,1
 rules: LoadInBatch inside Property.batch; still not loaded true
 rules: NotLoaded after close
 rules: deleted; find None

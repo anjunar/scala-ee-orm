@@ -40,7 +40,7 @@ object UserAdministration:
       case _: PasswordCredential => "Password"
       case _: WebAuthnCredential => "Passkey"
       case _: TwitchCredential   => "Twitch"
-      case credential            => credential.signInMethod()
+      case credential            => credential.signInMethod
     }.distinct.sorted
 
   def activeAdministrators()(using Session): Long = User.activeAdministrators(Administrator)

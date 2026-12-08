@@ -41,6 +41,12 @@ object Sqlite:
   /** The instant now, as stored. */
   val now: String = "(strftime('%Y-%m-%dT%H:%M:%f', 'now') || '000000Z')"
 
+  /** The local date and time now, as a `timestamp` is stored (WP12): nine digits of fraction, no zone. */
+  val localNow: String = "(strftime('%Y-%m-%dT%H:%M:%f', 'now', 'localtime') || '000000')"
+
+  /** `now()` of a column of the canonical type `sqlType`. */
+  def nowFor(sqlType: String): String = if sqlType == "timestamp without time zone" then localNow else now
+
   /** A localized column read in the session's exact locale, then in `languages` in turn, then in the first language
     * the value has in key order (8.2, D-I3). */
   def localizedRead(column: String, languages: Seq[String]): String =
@@ -60,7 +66,7 @@ object Sqlite:
   /** The `create table` of `t` under the name `name` (a rebuild's new table, 14.6), without its indexes. */
   def createTable(t: TableDef, name: String): String =
     val cols = t.columns.map { c =>
-      val default = c.default.map(d => if d == "now()" then now else d)
+      val default = c.default.map(d => if d == "now()" then nowFor(c.sqlType) else d)
       s"${quote(c.name)} ${columnType(c.sqlType)}${if c.nullable then "" else " not null"}${default.fold("")(d => s" default $d")}"
     }
     val cons = t.constraints.filterNot(c => c.kind == ConstraintKind.Unique && c.deferrable && c.columns.contains("position"))

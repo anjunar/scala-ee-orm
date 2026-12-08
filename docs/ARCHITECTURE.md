@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.44 · 8 December 2026**
+**Draft 0.45 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -304,7 +304,8 @@ Base traits rather than annotations alone, because they give the compiler what a
 | `Property[V]`, `V` an immutable value with a codec | One column | Money, e-mail address, a range |
 | An `@Embedded` member whose class holds properties | Its columns, prefixed | Property 13.6: a plain member is merged into, not replaced |
 | `ListProperty[V]`, `SetProperty[V]` of values | An array column | Replaces `@ElementCollection`: no table, no join |
-| `MapProperty[K, V]`, or any value marked `@Json` | `jsonb` | |
+| `MapProperty[K, V]`, a `Json`, or a `String` marked `@JsonColumn` | `jsonb` | 1.1, WP12 |
+| `Property[T]` with `@Convert(converter)` | The converter's column type | 1.1, WP12: `ColumnConverter[T, C]` |
 | `@Localized val title = Property("")` | `jsonb`, one key per locale | 8.2 |
 | `@Generated val createdAt = Property(Instant.EPOCH)` | Filled by the database, read back | |
 | `computed { … }` | Nothing | Derived values are not persistent |
@@ -335,7 +336,7 @@ declared on the base; an owned collection of a variant type is refused.
 
 Table and column names are the snake-case class and member names, always quoted; a reference's column is
 `<member>_id`, an owner's key `<owner>_id`, a list position `position`. Annotations exist only to deviate or to add
-what a type cannot say: `@Table`, `@Column`, `@Required`, `@Unique`, `@Index`, `@Generated`, `@Embedded`, `@Json`,
+what a type cannot say: `@Table`, `@Column`, `@Required`, `@Unique`, `@Index`, `@Generated`, `@Embedded`, `@JsonColumn`, `@Convert`, `@Transient`, `@JoinTable`,
 `@Localized`, `@OrderBy`, `@Discriminator`, `@SchemaId` (9). They are Scala annotations read through Reflection
 (Reflection 8); the mapper defines no Java annotation.
 
@@ -1493,6 +1494,8 @@ Validation's `PropertyPath` (Q-V21), WP9 the release.
 
 **[V]** WP11 as built (draft 0.44, `docs/wp11/report.md`): a `SetProperty[Ref[T]]` on a root or an owned entity is a link table of the owning aggregate (3.2), `(tenant, owner, target)` keyed by the pair, the owner's key cascading, the target's restricting, both through the tenant (8.1); names by default or by `@JoinTable`. Its rows are written in the save's statement, the difference by sorted id sets; a change of links alone moves the root's version; the record is a `PropertyChange` of id arrays. Loaded on access with the member's `@BatchSize`, checked against the root's version (`StaleAggregate`). Query terms `includes`, `includesId`, `hasAny`, `hasNone` and paths through `each`. `ListProperty[Ref[T]]` stays refused (F-W11-2).
 
+**[V]** WP12 as built (draft 0.45, `docs/wp12/report.md`): codecs for `LocalDateTime` (`timestamp`), `LocalTime` (`time`), `java.math.BigDecimal`, `Array[Byte]` (`bytea`), `Json` and `@JsonColumn` strings (`jsonb`), on both databases. The open SPI is `ColumnConverter[T, C]`, named on a member with `@Convert(object)`; queries compare stored forms. `@Transient` members and parameterless `def`s are left alone. The annotation of 3.6 is `@JsonColumn`, not `@Json`, so that it never shadows the JSON type. Large objects (`Deferred`) are not built: the stack does not need them.
+
 
 
 
@@ -1657,6 +1660,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.45 | 2026-12-08 | WP12: codecs `LocalDateTime`, `LocalTime`, `java.math.BigDecimal`, `bytea`, `Json`; `ColumnConverter` and `@Convert`; `@JsonColumn`; `@Transient` and derived `def`s left alone; G2 lines for codecs; header |
 | 0.44 | 2026-12-08 | WP11: many-to-many as link tables, `@JoinTable`, query terms `includes`/`hasAny`/`hasNone`; G2 lines for links; the user pilot's roles as references; header |
 | 0.23 | 2026-12-08 | SQLite on Node.js, G2's SQLite row (14.4, E-O39); header |
 | 0.22 | 2026-12-08 | SQLite on the JVM built (14.4, E-O37); the ORM DDL manager decided for 1.1 (14.6, E-O38), 14.2 point 17, 14.5 point 6; header |

@@ -96,10 +96,10 @@ finding names the plan item that removes it; the pilot is run again when those i
 
 | Id | What the pilot met | Workaround in the pilot | Removed by |
 |---|---|---|---|
-| F-UP1 | No `LocalDateTime` (8 members, the worker's clock) | `Instant`, `timestamptz`; the application's columns are `timestamp` | A-O2; the data move A-O6 |
+| F-UP1 | No `LocalDateTime` (8 members, the worker's clock) | Closed by WP12 (1.1, `docs/wp12/report.md`): `LocalDateTime`, `timestamp` as in the application | A-O2; the data move A-O6 |
 | F-UP2 | Many-to-many: `SetProperty[Ref[Role]]` was refused ("no array element type": the reference codec is nullable), no link table | Closed by WP11 (1.1, `docs/wp11/report.md`): `SetProperty[Ref[Role]]` in the application's join tables by `@JoinTable`; the role ids are gone | A-O1 |
 | F-UP3 | **New:** `FlowToken.credential` references an entity that another aggregate owns; a `Ref` points at roots only (3.2) | `Ref[User]` plus the credential's id as a plain `uuid` without a foreign key; deletes of the credential no longer reach the tokens by the database | Not in the plan: a decision (see below) |
-| F-UP4 | No `bytea` (`WebAuthnCredential.publicKey: Array[Byte]`) | Base64 text | A-O2 |
+| F-UP4 | No `bytea` (`WebAuthnCredential.publicKey: Array[Byte]`) | Closed by WP12: `Array[Byte]`, `bytea` | A-O2 |
 | F-UP5 | No lifecycle callbacks (`@PrePersist`/`@PreUpdate` keep `nickNameKey` and `modified`); `created` cannot be set by the application, only aged in SQL | `Saving.save` calls `beforeSave()` and sets `modified` before every save | A-O5 |
 | F-UP6 | No unique keys (`uq_user_tenant_nick_name_key`, `uq_email_tenant_value`, `uq_role_tenant_name`, three on credentials), no composite index (`purpose, secret_hash`); a unique index added by hand is drift: `UNSAFE drop index` | `@Index` on single columns; uniqueness unchecked | A-O4 (with "extra indexes are not drift") |
 | F-UP7 | The stable ids of `id` and `version` (`0060340f`, `00917c88`) have no member to sit on: they are the ORM's | None; the schema module would see them as new columns of the same name | A-O11 (small: `@SchemaId` for the inherited members, on the class) |
@@ -112,7 +112,7 @@ finding names the plan item that removes it; the pilot is run again when those i
 | F-UP14 | **New:** `sql"…"` fragments do not compose (a condition added on a branch), and a table named at run time is no declared source | `concat` by hand; `Fragment(Seq(…), …)` for the catalogue's table names | A-O8 (`Fragment ++`), A-O11 |
 | F-UP15 | The owned to-one's key sits in the child (`Core#UserInfo.user_id`); the application keeps `info_id` and `address_id` in `Core#User` | None | A-O6 (the data move) |
 | F-UP16 | No second-level cache (`@Cacheable` on `User` and `Role`, query cache hints) | None; loads go to the database | Not planned; a measurement on the stack decides |
-| F-UP17 | **New:** a parameterless `def` in an entity (`def signInMethod: String`) is read as a plain member and refused, "a plain member is not mapped" | `def signInMethod(): String` | A-O2 (members the ORM ignores) |
+| F-UP17 | **New:** a parameterless `def` in an entity (`def signInMethod: String`) is read as a plain member and refused, "a plain member is not mapped" | Closed by WP12: a parameterless `def` is left alone, `@Transient` too | A-O2 (members the ORM ignores) |
 
 What held without a workaround: the aggregate of three levels with an owned hierarchy, variants' columns nullable by
 themselves (the application's comments on `password` and the boxed `Long`s are the ORM's rule), `Ref` paths in queries
