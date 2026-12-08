@@ -6,8 +6,8 @@ import scala.collection.mutable
 
 import com.anjunar.scalaee.json.Json
 import com.anjunar.scalaee.json.mapper.JsonMapper
-import com.anjunar.scalaee.json.mapper.spi.{EntityResolver, JsonCodec, ReferenceRequest, Resolution}
-import com.anjunar.scalaee.orm.{Entity, Ref, Root, Session}
+import com.anjunar.scalaee.json.mapper.spi.{EntityResolver, JsonCodec, ReferenceAdapter, ReferenceRequest, Resolution}
+import com.anjunar.scalaee.orm.{Entity, Owner, Ref, Root, Session}
 import com.anjunar.scalaee.reflection.{ClassDescriptor, Reflection}
 
 // The session side of JSON Mapper XR-J4 (docs/ARCHITECTURE.md 4.3.1): identities, a resolver over the session, and
@@ -76,13 +76,33 @@ object OrmJson:
     case s: String => scala.util.Try(UUID.fromString(s)).toOption
     case _         => None
 
-  /** The ORM's identities for a mapper: `id` for every entity, root or owned (6.8, 4.3.1). */
-  def configure(builder: JsonMapper.Builder): JsonMapper.Builder = builder.identity[Entity](_.id)
+  /** The ORM's identities for a mapper: `id` for every entity, root or owned (6.8, 4.3.1). Since 1.1 (WP7) also its
+    * references through the mapper's reference SPI ([[RefAdapter]], XR-O4) and `@Owner` members as owner pointers
+    * (XR-O6): an owner pointer is never read from a document and written only where a view names it, as the owner's
+    * identity. A reference without a codec is written as `null` or `{"id": …}` and read through the resolver's rounds;
+    * an application that registers [[ref]] for a reference type keeps 1.0's form for it (the id as a string), since a
+    * codec for the applied type wins (D-W1).
+    */
+  def configure(builder: JsonMapper.Builder): JsonMapper.Builder =
+    builder.identity[Entity](_.id).reference(RefAdapter).ownerPointer[Owner]
+
+  /** The mapper's adapter for [[Ref]] (XR-O4, WP7): never loads; `of` takes what the resolver answered, a root the
+    * session holds, as a loaded reference.
+    */
+  object RefAdapter extends ReferenceAdapter[Ref[?]]:
+    val referenceClass: ClassDescriptor[?]        = Reflection.of[Ref[Root]]
+    def id(reference: Ref[?]): Option[Any]        = reference.id
+    def loaded(reference: Ref[?]): Option[AnyRef] = if reference.isLoaded then Some(reference.get) else None
+    def empty: Ref[?]                             = Ref.empty[Root]
+    def of(target: AnyRef): Ref[?]                = Ref.of(target.asInstanceOf[Root])
+    override def toString: String                 = "OrmJson.RefAdapter"
 
   /** A reference as its id (4.3.1): an empty one writes `null`, another its id; writing never loads. Reading takes an
     * id only where `accept` permits it, since a reference read from a document bypasses the resolver: by default no
     * document changes a reference, and the application changes them through an explicit input model with its own
-    * authorised lookups. Register one per referenced class: `builder.codec[Ref[Customer]](OrmJson.ref())`.
+    * authorised lookups. Register one per referenced class: `builder.codec[Ref[Customer]](OrmJson.ref())`. Since 1.1
+    * it also reads the mapper's form `{"id": …}`, so that clients can move to it before the server does (D-W1); without
+    * this codec a reference goes through the resolver instead ([[configure]]).
     */
   def ref[T <: Root](accept: Option[UUID] => Boolean = _ => false): JsonCodec[Ref[T]] = new JsonCodec[Ref[T]]:
     def encode(value: Ref[T]): Json = value.id.fold(Json.Null)(id => Json.Str(id.toString))
@@ -93,5 +113,6 @@ object OrmJson:
           case Some(id) if accept(Some(id)) => Right(Ref[T](id))
           case Some(_)                => Left("reference-read-only")
           case None                   => Left("not a UUID")
-      case _ => Left("a reference is an id or null")
+      case o: Json.Obj if o.fields.size == 1 && o.get("id").exists(_.isInstanceOf[Json.Str]) => decode(o.get("id").get)
+      case _ => Left("a reference is an id, {\"id\": …} or null")
     override def schema: Json = Json.Obj("type" -> Json.Arr.of(Json.Str("string"), Json.Str("null")), "format" -> Json.Str("uuid"))

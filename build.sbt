@@ -218,8 +218,8 @@ lazy val cdi = projectMatrix
   .jsPlatform(scalaVersions = Seq(scalaV))
 
 // The JSON mapper adapter (4.3.1): identities, a resolver over the session, references as ids. The mapper stays
-// independent of the ORM; 1.0.0-SNAPSHOT from the local Ivy repository until the family is published together.
-lazy val jsonMapperV = "1.0.0-SNAPSHOT"
+// independent of the ORM; 1.1.0-SNAPSHOT (references and owner pointers, WP7) from the local Ivy repository until the family is published together.
+lazy val jsonMapperV = "1.1.0-SNAPSHOT"
 
 lazy val jsonMapper = projectMatrix
   .in(file("json-mapper"))
