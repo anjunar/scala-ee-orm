@@ -5,8 +5,10 @@ by itself.
 
 ## The gap (confirmed)
 
-The mapper treats `version` as read-only; under lenient rules a document's `version` only gets a note, and the change
-goes through. The ORM's save checks the root's version in memory against the row (`StaleAggregate`), but a root loaded
+Where the view leaves `version` out (as `View[Order](_.note)` does), the mapper treats a document's `version` as not
+accepted: under lenient rules it only gets a note, and the change goes through. (Where no view narrows it and access
+is `permitAll`, the mapper plans and applies `version` itself, and the save's guard then refuses it: the audit
+thread's runs of 2026-12-08, `_stack/lab/entity-as-parameter`. The fix holds either way.) The ORM's save checks the root's version in memory against the row (`StaleAggregate`), but a root loaded
 in the same request holds the current version. So a client that read version *n*, while another writer saved *n + 1*,
 overwrote that writer's change without any error. `Wp21Suite` shows it first, with the mapper alone, on PostgreSQL and
 SQLite.
