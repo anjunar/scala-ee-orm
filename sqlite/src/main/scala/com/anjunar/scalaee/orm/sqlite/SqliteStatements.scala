@@ -1,0 +1,220 @@
+package com.anjunar.scalaee.orm.sqlite
+
+import com.anjunar.scalaee.orm.core.{AggregateStatements, Codec, CollectionMapping, ColumnMapping, EntityMapping, Statements, WriteCheck, WriteStep}
+import com.anjunar.scalaee.orm.core.Mapping.quote
+
+/** SQLite's statement texts of a root's aggregate (14.4): the statements of PostgreSQL's (5.1, 5.2, 4.4) for a database
+  * without data-modifying CTEs and without an assertion function. A save is a list of steps (`WriteStep`) that the
+  * session runs in one transaction and checks one by one: the roots' statement answers a row per written root, every
+  * child statement a row per row it touched, and a count that differs from the diff undoes the save (5.4).
+  *
+  * Parameters are the session's, unchanged: JSON text, read with `json_each` and `->>`. Every step gets all of them
+  * (`?1` the roots, then per collection of the tree its parts) and uses those it names. Values are stored as SQLite
+  * has them (Sqlite.columnType): a UUID, a date, a `numeric` as text; an instant as text of a fixed width in UTC
+  * (`2026-12-08T09:52:13.603000000Z`), so that text order is time order; arrays and maps as JSON text.
+  *
+  * A child statement accepts only owners reachable from the guarded roots at the time it runs (the roots of `?1`,
+  * which the first step wrote, and their rows below, including those an earlier step of the save inserted): a forged
+  * owner or child id changes a count, and the session undoes the save.
+  */
+private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[String] = Nil) extends AggregateStatements:
+  require(root.isRoot && !root.isVariant)
+  import Statements.{Locale, Tenant}
+  import SqliteStatements.*
+
+  private val tenant    = root.tenantScoped
+  private val tenantCol = quote(Statements.TenantColumn)
+  private def scoped(alias: String): String = if tenant then s" and $alias.$tenantCol = $Tenant" else ""
+
+  /** A column's value in a JSON row: a localized one in the session's locale (8.2), JSON text as JSON. */
+  private def value(alias: String, c: ColumnMapping): String =
+    if c.localized then Sqlite.localizedRead(s"$alias.${c.quoted}", locales)
+    else if isJson(c.codec) then s"json($alias.${c.quoted})"
+    else s"$alias.${c.quoted}"
+
+  /** A column's new value from the JSON object `x.value`, for an insert. */
+  private def inserted(c: ColumnMapping): String =
+    val v = field("x.value", c.column, c.codec)
+    if c.localized then s"case when $v is null then null else json_object($Locale, $v) end" else v
+
+  /** A column's new value over the row `o`, for an update: a localized one changes its locale only. */
+  private def updated(o: String, c: ColumnMapping): String =
+    val v = field("x.value", c.column, c.codec)
+    if c.localized then
+      val p = s"'$$.\"' || $Locale || '\"'"
+      s"case when $v is null then json_remove(coalesce($o.${c.quoted}, '{}'), $p) else json_set(coalesce($o.${c.quoted}, '{}'), $p, $v) end"
+    else v
+
+  /** Whether the mask `x.value ->> 'm'` names a column. */
+  private def masked(column: String): String = s"json_type(x.value, '$$.m.${label(column)}') is not null"
+
+  val tree: Vector[CollectionMapping] = root.tree
+
+  /** The JSON row of an entity: its columns, then each owned to-one entity's row or NULL (4.2). */
+  private def row(alias: String, m: EntityMapping): String =
+    val cols  = m.columns.map(c => value(alias, c)) ++ m.discriminatorColumn.map(d => s"$alias.${quote(d)}")
+    val eager = m.eager.zipWithIndex.map { (c, k) =>
+      val a = s"${alias}_$k"
+      val e = c.element
+      // json(…): a subquery's JSON loses its subtype, json() gives it back, so that the row nests it as JSON
+      s"json((select ${row(a, e)} from ${e.quotedTable} $a where $a.${quote(c.ownerColumn)} = $alias.${m.id.quoted}))"
+    }
+    (cols ++ eager).mkString("json_array(", ", ", ")")
+
+  val rootRow: String = row("r", root)
+
+  def rootRowAt(alias: String): String = if alias == "r" then rootRow else row(alias, root)
+
+  val loadRoots: String =
+    s"select ${row("r", root)} from ${root.quotedTable} r where r.${root.id.quoted} in (select value from json_each(?1))${scoped("r")}"
+
+  /** The owner's table joined up to the root (alias `o0` the owner, the last alias the root). */
+  private def chain(owner: EntityMapping): (String, String) =
+    var m     = owner
+    var alias = "o0"
+    val from  = new StringBuilder(s"${m.quotedTable} o0")
+    var k     = 0
+    while m.parent.isDefined do
+      val p    = m.parent.get
+      val next = s"o${k + 1}"
+      from.append(s" join ${p.owner.quotedTable} $next on $alias.${quote(p.ownerColumn)} = $next.${p.owner.id.quoted}")
+      m = p.owner
+      alias = next
+      k += 1
+    (from.toString, alias)
+
+  private val loads: Map[String, String] = tree.filterNot(_.eager).map { c =>
+    val e          = c.element
+    val (from, ra) = chain(c.owner)
+    val order      = if c.ordered then "c.\"position\"" else s"c.${e.id.quoted}"
+    c.path -> s"""select json_array(o0.${c.owner.id.quoted}, $ra.${root.version.get.quoted},
+       |  json(case when c.${e.id.quoted} is null then null else ${row("c", e)} end))
+       |from $from left join ${e.quotedTable} c on c.${quote(c.ownerColumn)} = o0.${c.owner.id.quoted}
+       |where o0.${c.owner.id.quoted} in (select value from json_each(?1))${scoped(ra)} order by o0.${c.owner.id.quoted}, $order""".stripMargin
+  }.toMap
+
+  def loadCollection(c: CollectionMapping): String =
+    loads.getOrElse(c.path, throw new IllegalArgumentException(s"${c.path} is not a loadable collection of ${root.descriptor.name}"))
+
+  /** `[id, version, generated columns…]` of a written root, in `RETURNING` (which names the target's own columns). */
+  private val answer: String =
+    (Seq(root.id.quoted, root.version.get.quoted) ++ root.generated.map(c => if isJson(c.codec) then s"json(${c.quoted})" else c.quoted))
+      .mkString("json_array(", ", ", ")")
+
+  /** The ids of the roots of `?1`: every one written by the save's first step, or the save is over. */
+  private val roots: String = s"select x.value ->> '$$.${label(root.id.column)}' from json_each(?1) x"
+
+  /** The owners a row of `c` may name now: the roots of `?1` and the rows below them (14.4). */
+  private def owners(c: CollectionMapping): String = c.owner.parent match
+    case None    => roots
+    case Some(p) => s"select o.${c.owner.id.quoted} from ${c.owner.quotedTable} o where o.${quote(p.ownerColumn)} in (${owners(p)})"
+
+  private def insertStep(c: CollectionMapping, param: Int): WriteStep =
+    val e    = c.element
+    val ec   = Seq(e.id) ++ e.written
+    val own  = quote(c.ownerColumn)
+    val pos  = if c.ordered then Seq("\"position\"") else Nil
+    val dc   = e.discriminatorColumn.toSeq
+    val into = (ec.map(_.quoted) ++ Seq(own) ++ pos ++ dc.map(quote) ++ (if tenant then Seq(tenantCol) else Nil)).mkString(", ")
+    val sel  = (ec.map(inserted) ++ Seq(s"x.value ->> '$$.${label("__owner")}'") ++ pos.map(_ => s"x.value ->> '$$.${label("position")}'") ++
+      dc.map(d => s"x.value ->> '$$.${label(d)}'") ++ (if tenant then Seq(Tenant) else Nil)).mkString(", ")
+    WriteStep(
+      s"""insert into ${e.quotedTable} ($into)
+         |select $sel
+         |from json_each(?$param) x
+         |where (x.value ->> '$$.${label("__owner")}') in (${owners(c)})
+         |returning 1""".stripMargin,
+      WriteCheck.Count(param - 1))
+
+  /** A new aggregate (5.2): the roots, then the new elements of each collection of the tree, each a step. */
+  override val insertSteps: Vector[WriteStep] =
+    val r    = root
+    val dc   = r.discriminatorColumn.toSeq
+    val cols = Seq(r.id.quoted, r.version.get.quoted) ++ dc.map(quote) ++ (if tenant then Seq(tenantCol) else Nil) ++ r.written.map(_.quoted)
+    val vals = Seq(field("x.value", r.id.column, r.id.codec), "0") ++ dc.map(d => s"x.value ->> '$$.${label(d)}'") ++
+      (if tenant then Seq(Tenant) else Nil) ++ r.written.map(inserted)
+    val first = WriteStep(
+      s"""insert into ${r.quotedTable} (${cols.mkString(", ")})
+         |select ${vals.mkString(", ")}
+         |from json_each(?1) x
+         |where true
+         |returning $answer""".stripMargin,
+      WriteCheck.Roots)
+    first +: tree.zipWithIndex.map((c, i) => insertStep(c, 2 + i))
+
+  /** A save of aggregates that exist (5.2 with the masks of 5.3): the guard on the roots, then per collection of the
+    * tree its deletes, updates and inserts, each a step. The guard is also the tenant's (8.1).
+    */
+  override val updateSteps: Vector[WriteStep] =
+    val r = root
+    val v = r.version.get.quoted
+    val sets = (s"$v = o.$v + 1" +: r.written.map(c => s"${c.quoted} = case when ${masked(c.column)} then ${updated("o", c)} else o.${c.quoted} end"))
+      .mkString(",\n    ")
+    val guard = WriteStep(
+      s"""update ${r.quotedTable} as o set $sets
+         |from (select value from json_each(?1)) x
+         |where o.${r.id.quoted} = (x.value ->> '$$.${label(r.id.column)}') and o.$v = (x.value ->> '$$.${label("expected")}')${scoped("o")}
+         |returning $answer""".stripMargin,
+      WriteCheck.Roots)
+    val children = tree.zipWithIndex.flatMap { (c, i) =>
+      val e   = c.element
+      val own = quote(c.ownerColumn)
+      val (pd, pu, pi) = (2 + 3 * i, 3 + 3 * i, 4 + 3 * i)
+      val idOf    = s"x.value ->> '$$.${label(e.id.column)}'"
+      val ownerOf = s"x.value ->> '$$.${label("__owner")}'"
+      val delete = WriteStep(
+        s"""delete from ${e.quotedTable}
+           |where (${e.id.quoted}, $own) in (select $idOf, $ownerOf from json_each(?$pd) x)
+           |  and $own in (${owners(c)})
+           |returning 1""".stripMargin,
+        WriteCheck.Count(pd - 1))
+      val pos     = if c.ordered then Seq("\"position\"") else Nil
+      val assigns = pos.map(p => s"$p = case when ${masked("position")} then x.value ->> '$$.${label("position")}' else c.$p end") ++
+        e.written.map(col => s"${col.quoted} = case when ${masked(col.column)} then ${updated("c", col)} else c.${col.quoted} end")
+      val update =
+        if assigns.isEmpty then WriteStep(s"select 1 from json_each(?$pu) where 0", WriteCheck.Count(pu - 1))
+        else WriteStep(
+          s"""update ${e.quotedTable} as c set ${assigns.mkString(",\n    ")}
+             |from (select value from json_each(?$pu)) x
+             |where c.${e.id.quoted} = ($idOf) and c.$own = ($ownerOf) and c.$own in (${owners(c)})
+             |returning 1""".stripMargin,
+          WriteCheck.Count(pu - 1))
+      Vector(delete, update, insertStep(c, pi))
+    }
+    guard +: children
+
+  /** Not used: SQLite's writes are `insertSteps`. */
+  def insert: String = insertSteps.head.sql
+  /** Not used: SQLite's writes are `updateSteps`. */
+  def update: String = updateSteps.head.sql
+
+  val delete: String =
+    s"delete from ${root.quotedTable} where ${root.id.quoted} = ?1 and ${root.version.get.quoted} = ?2${if tenant then s" and $tenantCol = $Tenant" else ""} returning ${root.id.quoted}"
+
+  /** A locking load (4.5): SQLite has no row locks; the transaction holds the database's write lock from its start
+    * (`BEGIN IMMEDIATE`, the sources'), so this only finds the root.
+    */
+  val lock: String =
+    s"select r.${root.id.quoted} from ${root.quotedTable} r where r.${root.id.quoted} = ?1${scoped("r")}"
+
+private[orm] object SqliteStatements:
+  /** A JSON path's label for a key: `"name"`, quoted for `'…'`. */
+  def label(key: String): String = "\"" + key.replace("\"", "\\\"").replace("'", "''") + "\""
+
+  def base(c: Codec): Codec = c match
+    case o: Codec.Optional => o.inner
+    case other             => other
+
+  /** A column kept as JSON text: a value array or a map (3.4). */
+  def isJson(c: Codec): Boolean = base(c) match
+    case _: Codec.ArrayOf | _: Codec.JsonbMap => true
+    case _                                    => false
+
+  /** The value of `key` in the JSON object `obj` as SQLite stores the codec's column (Sqlite.columnType). */
+  def field(obj: String, key: String, codec: Codec): String =
+    val p = s"'$$.${label(key)}'"
+    base(codec) match
+      // the number's own text, not a double: `numeric` is exact (JSON null is SQL NULL)
+      case Codec.Numeric   => s"nullif($obj -> $p, 'null')"
+      case Codec.Timestamp => Sqlite.instant(s"($obj ->> $p)")
+      case _               => s"$obj ->> $p"

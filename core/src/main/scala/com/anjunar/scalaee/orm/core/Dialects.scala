@@ -26,10 +26,33 @@ trait AggregateStatements:
   def insert: String
   /** A save of aggregates that exist (5.2, 5.3, 5.4). */
   def update: String
+  /** A new aggregate as several statements in one transaction, for a dialect without data-modifying CTEs (SQLite,
+    * 14.4); empty where `insert` is the one statement. Each step gets every parameter of `insert`.
+    */
+  def insertSteps: Vector[WriteStep] = Vector.empty
+  /** A save of aggregates that exist as several statements, as `insertSteps`; empty where `update` is the one. */
+  def updateSteps: Vector[WriteStep] = Vector.empty
   /** A delete with its version guard (4.4). */
   def delete: String
   /** The lock of a locking load (4.5). */
   def lock: String
+
+/** One statement of a save that is several (14.4): its text, and what its rows must be. The session runs the steps in
+  * order in one transaction and checks each, so that a save keeps the guarantees of 5.4 without an assertion inside
+  * the database: a count that differs from the diff is `AggregateDamaged`, a root not written is `StaleAggregate`, and
+  * nothing of the save stays.
+  */
+final case class WriteStep(sql: String, check: WriteCheck)
+
+enum WriteCheck:
+  /** The roots' statement: one row `[id, version, generated columns…]` per root written. No row: stale; fewer rows
+    * than roots: a stale root of `saveAll`.
+    */
+  case Roots
+  /** As many rows as the JSON array of the write's parameter `param` (from 0) has elements. */
+  case Count(param: Int)
+  /** No check. */
+  case Unchecked
 
 /** Captured queries of one root type as statements of a dialect (7.1 to 7.3). */
 trait QueryCompiler:

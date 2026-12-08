@@ -54,6 +54,7 @@ lazy val reflectionV = "1.0.0"
 lazy val jsonV       = "1.0.0-SNAPSHOT"
 lazy val munitV      = "1.2.0"
 lazy val pgJdbcV     = "42.7.13"
+lazy val sqliteJdbcV = "3.54.1.0"
 lazy val validationV = "1.0.0-SNAPSHOT"
 
 // The API: Entity, Root, Ref, annotations, exceptions. Reflection's plugin describes what carries @reflect, and
@@ -100,6 +101,27 @@ lazy val jdbc = projectMatrix
   .settings(
     name                := "scala-ee-orm-jdbc",
     libraryDependencies += "org.postgresql" % "postgresql" % pgJdbcV
+  )
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+
+// SQLite beside PostgreSQL (Q-O16, 14.4; 1.1): the dialect, its statements and its query leaves. JVM and Scala.js; no
+// driver.
+lazy val sqlite = projectMatrix
+  .in(file("sqlite"))
+  .withId("sqlite")
+  .dependsOn(core)
+  .settings(name := "scala-ee-orm-sqlite")
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jsPlatform(scalaVersions = Seq(scalaV))
+
+// The connection source over sqlite-jdbc (JVM; its native libraries are in its JAR), from the Coursier cache.
+lazy val sqliteJdbc = projectMatrix
+  .in(file("sqlite-jdbc"))
+  .withId("sqliteJdbc")
+  .dependsOn(sqlite)
+  .settings(
+    name                := "scala-ee-orm-sqlite-jdbc",
+    libraryDependencies += "org.xerial" % "sqlite-jdbc" % sqliteJdbcV
   )
   .jvmPlatform(scalaVersions = Seq(scalaV))
 
@@ -261,7 +283,7 @@ lazy val conformanceWasm = project
 lazy val pocTests = projectMatrix
   .in(file("poc-tests"))
   .withId("pocTests")
-  .dependsOn(jdbc, schema, validator, validation, cdi, jsonMapper, servlet, policy)
+  .dependsOn(jdbc, schema, validator, validation, cdi, jsonMapper, servlet, policy, sqliteJdbc)
   .enablePlugins(ScalaEeReflectionPlugin, ScalaEeOrmPlugin)
   .settings(
     name                := "scala-ee-orm-poc-tests",
@@ -346,7 +368,7 @@ lazy val sbtScalaEeOrm = project
 
 lazy val root = project
   .in(file("."))
-  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ jsonMapper.projectRefs ++ servlet.projectRefs ++ policy.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
+  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ sqlite.projectRefs ++ sqliteJdbc.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ jsonMapper.projectRefs ++ servlet.projectRefs ++ policy.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
   .settings(name := "scala-ee-orm-root", publish / skip := true, conformanceCheck := Def.uncached(conformanceCheckImpl.value))
 
 // G2 (15, docs/phase4/report.md): the conformance program on HotSpot, in a native image and on Node.js linked to

@@ -7,10 +7,15 @@ import com.anjunar.scalaee.orm.*
 import com.anjunar.scalaee.orm.core.Mapping.quote
 import com.anjunar.scalaee.property.path.{Captured, PathScope, PathStep}
 
-/** A compiled statement: its text and its parameters as text (NULL as `null`), in `$n` order. */
-final case class Compiled(sql: String, params: Vector[String | Null])
+/** A compiled statement: its text and its parameters as text (NULL as `null`), in `$n` order. `countRows`: a count is the
+  * number of rows it answers, not its one row's value (a dialect whose DML cannot sit in a CTE, 14.4).
+  */
+final case class Compiled(sql: String, params: Vector[String | Null], countRows: Boolean = false)
 
-/** PostgreSQL's rendering of captured queries for one root type (docs/ARCHITECTURE.md 7.1 to 7.3; the dialect seam, 14.4).
+/** PostgreSQL's rendering of captured queries (the leaves of [[SqlQueryCompiler]] as they are). */
+private[orm] final class PostgresQueryCompiler(root: EntityMapping, locales: Seq[String] = Nil) extends SqlQueryCompiler(root, locales)
+
+/** The rendering of captured queries for one root type (docs/ARCHITECTURE.md 7.1 to 7.3; the dialect seam, 14.4).
   *
   * A path is walked over the mapping, never over objects: a column ends it; a reference followed by its `get` (the
   * step after a `Ref` column, so the ORM's own type, 7.2) is a left join on the target's key; an owned to-one entity a
@@ -21,8 +26,36 @@ final case class Compiled(sql: String, params: Vector[String | Null])
   * Every source, join and `exists` source of a tenant-scoped aggregate carries the tenant condition (8.1); a variant of
   * a hierarchy its discriminator (3.5); a localized column is read in the session's locale (8.2).
   */
-private[orm] final class PostgresQueryCompiler(val root: EntityMapping, locales: Seq[String] = Nil) extends QueryCompiler:
+private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val locales: Seq[String] = Nil) extends QueryCompiler:
   require(root.isRoot)
+
+  // ---- the dialect's leaves: PostgreSQL's here, another dialect overrides them (14.4) -------------------------------
+
+  /** The `n`th parameter as a value of `sqlType` (the mapping's PostgreSQL name). */
+  protected def cast(n: Int, sqlType: String): String = "$" + n + "::" + sqlType
+  /** A parameter's text as the dialect binds a value of `sqlType`. */
+  protected def paramText(v: String | Null, sqlType: String): String | Null = v
+  /** A `sql"…"` fragment's `n`th parameter. */
+  protected def placeholder(n: Int): String = "$" + n
+  protected def jsonArray(items: Seq[String]): String = items.mkString("json_build_array(", ", ", ")")
+  /** An expression answered as text. */
+  protected def asText(e: String): String = e + "::text"
+  /** A localized column read in the session's locale (8.2). */
+  protected def localized(column: String): String = Statements.localizedRead(column, locales)
+  /** A column of a row, as queries compare, order and select it. */
+  protected def columnSql(qualified: String, c: ColumnMapping): String = qualified
+  protected def like(s: String, pattern: String, ci: Boolean): String = s + (if ci then " ilike " else " like ") + pattern
+  /** `s` among `values`, one parameter of JSON. */
+  protected def among(s: String, codec: Codec, values: Vector[Json], param: (String | Null, String) => String): String =
+    val arr = Json.Arr(values).render
+    s + " in (select x::" + codec.sqlType + " from jsonb_array_elements_text(" + param(arr, "jsonb") + ") x)"
+  /** A localized column `q` of the root at `t` set to `value` in the session's locale (8.2). */
+  protected def localizedSet(q: String, value: String): String =
+    q + " = case when " + value + " is null then coalesce(t." + q + ", '{}'::jsonb) - " + Statements.Locale +
+      " else coalesce(t." + q + ", '{}'::jsonb) || jsonb_build_object(" + Statements.Locale + ", " + value + ") end"
+  /** A bulk write (`dml` answers `returning 1` per row) whose answer is the count. */
+  protected def counted(dml: String, params: Vector[String | Null]): Compiled =
+    Compiled("with w as (" + dml + " returning 1) select count(*)::text from w", params)
 
   /** The conditions every row of `m` at `alias` meets: its tenant's (8.1), its variant's (3.5). */
   private def conds(m: EntityMapping, alias: String): Seq[String] =
@@ -46,13 +79,13 @@ private[orm] final class PostgresQueryCompiler(val root: EntityMapping, locales:
     var scope: PathScope | Null = null
     def alias(): String = { aliases += 1; s"j$aliases" }
     def param(v: String | Null, sqlType: String): String =
-      params += v
-      s"$$${params.size}::$sqlType"
+      params += paramText(v, sqlType)
+      cast(params.size, sqlType)
 
   /** What a path ends at: the column and the alias of its table. */
   private final case class Column(alias: String, column: ColumnMapping):
     def sql: String =
-      if column.localized then Statements.localizedRead(s"$alias.${column.quoted}", locales) else s"$alias.${column.quoted}"
+      if column.localized then localized(s"$alias.${column.quoted}") else columnSql(s"$alias.${column.quoted}", column)
 
   private def checkScope(c: Captured[?], ctx: Ctx): Unit =
     if c.slot > ctx.extra.size then throw new MappingException(s"${c.path.render}: a path at parameter ${c.slot}; this query has ${ctx.extra.size + 1} sources (7.1)")
@@ -160,7 +193,7 @@ private[orm] final class PostgresQueryCompiler(val root: EntityMapping, locales:
       (s"$a.${m.id.quoted}", Some(m.id.codec))
     case Expr.Raw(f, sqlType) => (fragment(f, ctx), Some(Codec.ofSqlType(sqlType)))
     case Expr.Tuple(items) =>
-      (items.map(a => expr(a, ctx, scope, None)._1).mkString("json_build_array(", ", ", ")"), None)
+      (jsonArray(items.map(a => expr(a, ctx, scope, None)._1)), None)
 
   private def pred(p: Pred, ctx: Ctx, scope: Scope): String = p match
     case Pred.Cmp(l, op, r) =>
@@ -175,15 +208,14 @@ private[orm] final class PostgresQueryCompiler(val root: EntityMapping, locales:
           s"$ls $op $rs"
     case Pred.Like(e, pattern, ci) =>
       val (s, _) = expr(e, ctx, scope, None)
-      s"$s ${if ci then "ilike" else "like"} ${ctx.param(pattern, "text")}"
+      like(s, ctx.param(pattern, "text"), ci)
     case Pred.IsNull(e, negated) =>
       val (s, _) = expr(e, ctx, scope, None)
       s"$s is ${if negated then "not " else ""}null"
     case Pred.In(e, values) =>
       val (s, c) = expr(e, ctx, scope, None)
       val codec = c.getOrElse(throw new MappingException("isIn on an expression without a column type"))
-      val arr   = Json.Arr(values.map(codec.encode)).render
-      s"$s in (select x::${codec.sqlType} from jsonb_array_elements_text(${ctx.param(arr, "jsonb")}) x)"
+      among(s, codec, values.map(codec.encode).toVector, (v, t) => ctx.param(v, t))
     case Pred.Raw(f)    => s"(${fragment(f, ctx)})"
     case Pred.And(a, b) => s"(${pred(a, ctx, scope)} and ${pred(b, ctx, scope)})"
     case Pred.Or(a, b)  => s"(${pred(a, ctx, scope)} or ${pred(b, ctx, scope)})"
@@ -200,7 +232,7 @@ private[orm] final class PostgresQueryCompiler(val root: EntityMapping, locales:
     val b = new StringBuilder(f.parts.head)
     for (arg, part) <- f.args.zip(f.parts.tail) do
       ctx.params += Fragment.text(arg)
-      b.append('$').append(ctx.params.size).append(part)
+      b.append(placeholder(ctx.params.size)).append(part)
     b.toString
 
   private def fromWhere(preds: Seq[Pred], ctx: Ctx, main: Scope): (String, String) =
@@ -236,15 +268,15 @@ private[orm] final class PostgresQueryCompiler(val root: EntityMapping, locales:
     val ob = if order.isEmpty then "" else order.map((e, a, _) => s"$e ${if a then "asc" else "desc"}").mkString(" order by ", ", ", "")
     if extra.isEmpty && limit.isDefined then
       val (inner, outer) = late(order)
-      Compiled(s"select $row::text from (select r.*$inner from $from$where$ob${suffix(limit, offset)}) r$outer", ctx.params.toVector)
-    else Compiled(s"select $row::text from $from$where$ob${suffix(limit, offset)}", ctx.params.toVector)
+      Compiled(s"select ${asText(row)} from (select r.*$inner from $from$where$ob${suffix(limit, offset)}) r$outer", ctx.params.toVector)
+    else Compiled(s"select ${asText(row)} from $from$where$ob${suffix(limit, offset)}", ctx.params.toVector)
 
   /** `count` or `exists` of the roots that match. */
   def count(preds: Seq[Pred], extra: Vector[EntityMapping]): Compiled =
     val ctx  = new Ctx(extra)
     val main = new Scope(None)
     val (from, where) = fromWhere(preds, ctx, main)
-    Compiled(s"select count(*)::text from $from$where", ctx.params.toVector)
+    Compiled(s"select ${asText("count(*)")} from $from$where", ctx.params.toVector)
 
   /** A page of roots by keyset (7.3): the order keys and the id as the last one, so that the order is total; the
     * cursor is the last row's keys. Each row answers `[root row, [keys]]`.
@@ -274,11 +306,11 @@ private[orm] final class PostgresQueryCompiler(val root: EntityMapping, locales:
     val ob   = order.map((e, a, _) => s"$e ${if a then "asc" else "desc"}").mkString(" order by ", ", ", "")
     if extra.isEmpty then
       val (inner, outer) = late(order)
-      val keys = order.indices.map(k => s"r.__k$k").mkString("json_build_array(", ", ", ")")
-      Compiled(s"select json_build_array($row, $keys)::text from (select r.*$inner from $from$where$ob limit $size) r$outer", ctx.params.toVector)
+      val keys = jsonArray(order.indices.map(k => s"r.__k$k"))
+      Compiled(s"select ${asText(jsonArray(Seq(row, keys)))} from (select r.*$inner from $from$where$ob limit $size) r$outer", ctx.params.toVector)
     else
-      val keys = order.map(_._1).mkString("json_build_array(", ", ", ")")
-      Compiled(s"select json_build_array($row, $keys)::text from $from$where$ob limit $size", ctx.params.toVector)
+      val keys = jsonArray(order.map(_._1))
+      Compiled(s"select ${asText(jsonArray(Seq(row, keys)))} from $from$where$ob limit $size", ctx.params.toVector)
 
   /** A projection (7.3): one JSON array per row with the selected expressions; their codecs decode it. */
   def projection(select: Expr[?], preds: Seq[Pred], groups: Seq[Expr[?]], sorts: Seq[Sort], limit: Option[Int],
@@ -294,7 +326,7 @@ private[orm] final class PostgresQueryCompiler(val root: EntityMapping, locales:
     val (from, where) = fromWhere(preds, ctx, main)
     val gb = if gs.isEmpty then "" else gs.mkString(" group by ", ", ", "")
     val ob = if order.isEmpty then "" else order.map((e, a, _) => s"$e ${if a then "asc" else "desc"}").mkString(" order by ", ", ", "")
-    (Compiled(s"select ${cols.map(_._1).mkString("json_build_array(", ", ", ")")}::text from $from$where$gb$ob${suffix(limit, offset)}",
+    (Compiled(s"select ${asText(jsonArray(cols.map(_._1)))} from $from$where$gb$ob${suffix(limit, offset)}",
       ctx.params.toVector), cols.map(_._2))
 
   /** A bulk update of the root table (7.3): the version of every row it changes is bumped; answers the count. */
@@ -310,20 +342,18 @@ private[orm] final class PostgresQueryCompiler(val root: EntityMapping, locales:
       val value = ctx.param(text(col.column.codec.encode(a.value)), col.column.codec.sqlType)
       val q     = col.column.quoted
       // a localized column changes in the session's locale only (8.2)
-      if col.column.localized then
-        s"$q = case when $value is null then coalesce(t.$q, '{}'::jsonb) - ${Statements.Locale} else coalesce(t.$q, '{}'::jsonb) || jsonb_build_object(${Statements.Locale}, $value) end"
+      if col.column.localized then localizedSet(q, value)
       else s"$q = $value"
     }
     if main.joins.nonEmpty then throw new MappingException("a bulk update sets columns of the root's own table")
     val (from, where) = fromWhere(preds, ctx, main)
     val v = root.version.get.quoted
-    Compiled(s"with u as (update ${root.quotedTable} t set ${sets.mkString(", ")}, $v = t.$v + 1 where t.${root.id.quoted} in " +
-      s"(select r.${root.id.quoted} from $from$where) returning 1) select count(*)::text from u", ctx.params.toVector)
+    counted(s"update ${root.quotedTable} as t set ${sets.mkString(", ")}, $v = t.$v + 1 where t.${root.id.quoted} in " +
+      s"(select r.${root.id.quoted} from $from$where)", ctx.params.toVector)
 
   /** A bulk delete of roots (7.3); their owned rows go by cascade. Answers the count. */
   def delete(preds: Seq[Pred], extra: Vector[EntityMapping]): Compiled =
     val ctx  = new Ctx(extra)
     val main = new Scope(None)
     val (from, where) = fromWhere(preds, ctx, main)
-    Compiled(s"with d as (delete from ${root.quotedTable} t where t.${root.id.quoted} in (select r.${root.id.quoted} from $from$where) " +
-      "returning 1) select count(*)::text from d", ctx.params.toVector)
+    counted(s"delete from ${root.quotedTable} as t where t.${root.id.quoted} in (select r.${root.id.quoted} from $from$where)", ctx.params.toVector)

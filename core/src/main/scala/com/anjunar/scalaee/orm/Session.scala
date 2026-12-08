@@ -5,7 +5,7 @@ import java.util.UUID
 import scala.collection.mutable
 
 import com.anjunar.scalaee.json.Json
-import com.anjunar.scalaee.orm.core.{CollectionMapping, Codec, ColumnMapping, Compiled, EntityMapping, Mapping, QueryCompiler, RefBinder, RowReader, Schema, SchemaDef, AggregateStatements}
+import com.anjunar.scalaee.orm.core.{CollectionMapping, Codec, ColumnMapping, Compiled, EntityMapping, Mapping, QueryCompiler, RefBinder, RowReader, Schema, SchemaDef, AggregateStatements, WriteCheck, WriteStep}
 import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, Dialect, FailureKind, SqlFailure, Validator}
 import com.anjunar.scalaee.property.{Observable, Property, ReadOnlyListProperty, ReadOnlySetProperty}
 import com.anjunar.scalaee.property.resolution.PropertyResolver
@@ -502,7 +502,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val m = db.mappingOf(Reflection.of[T])
     val c = compilerOf(m).delete(Seq(p))
     checkOpen(s"delete ${m.descriptor.name}")
-    run(c.sql, c.params.asInstanceOf[Seq[String]], deleteError).head.nn.toInt
+    val rows = run(c.sql, c.params.asInstanceOf[Seq[String]], deleteError)
+    if c.countRows then rows.size else rows.head.nn.toInt
 
   private[orm] def compilerOf(m: EntityMapping): QueryCompiler = db.compiler(m)
   private[orm] def rootRow(m: EntityMapping, alias: String): String = db.statements(m).rootRowAt(alias)
@@ -542,7 +543,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       (hydrateRoot(m, v(0).asInstanceOf[Json.Arr].elements), v(1).asInstanceOf[Json.Arr].elements)
     }
 
-  private[orm] def queryCount(c: Compiled): Long = runQuery(c, "count").head.nn.toLong
+  private[orm] def queryCount(c: Compiled): Long =
+    val rows = runQuery(c, "count")
+    if c.countRows then rows.size.toLong else rows.head.nn.toLong
 
   private[orm] def queryRows(c: Compiled): Vector[Vector[Json]] =
     runQuery(c, "select").map(r => rowReader.elements(r.nn))
@@ -785,12 +788,16 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         params += Json.Arr(diff.del(k).toVector).render
         params += Json.Arr(diff.upd(k).toVector).render
         params += Json.Arr(diff.ins(k).toVector).render
-    val text   = if insert then diff.statements.insert else diff.statements.update
-    val answer = run(text, params.result(), f => mapWriteError(m, plans, f))
-    if answer.isEmpty || answer.head == null then
-      val p = plans.head
-      throw new StaleAggregate(m.descriptor.name, p.root.id.get, p.root.version.get, "another writer saved it, or it was deleted")
-    val rows = rowReader.elements(answer.head.nn).map(_.asInstanceOf[Json.Arr].elements)
+    val steps = if insert then diff.statements.insertSteps else diff.statements.updateSteps
+    val rows =
+      if steps.nonEmpty then executeSteps(m, plans, steps, params.result())
+      else
+        val text   = if insert then diff.statements.insert else diff.statements.update
+        val answer = run(text, params.result(), f => mapWriteError(m, plans, f))
+        if answer.isEmpty || answer.head == null then
+          val p = plans.head
+          throw new StaleAggregate(m.descriptor.name, p.root.id.get, p.root.version.get, "another writer saved it, or it was deleted")
+        rowReader.elements(answer.head.nn).map(_.asInstanceOf[Json.Arr].elements)
     val byId = rows.map(r => m.id.codec.decode(r(0), binder).asInstanceOf[UUID] -> r).toMap
     val changes = mutable.ArrayBuffer.empty[(Entity, EntitySnapshot | Null, EntitySnapshot)]
     val versions = mutable.ArrayBuffer.empty[(Root, Long)]
@@ -805,6 +812,38 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         byMapping.getOrElseUpdate(m.table, mutable.ArrayBuffer.empty) += p.root
     changes ++= diff.after
     commitSnapshots(changes.toVector, versions.toVector)
+
+  /** A save as several statements (14.4): run in one transaction (or the caller's), each step's rows checked against
+    * the diff. Answers one `[id, version, generated…]` per root. A failed check undoes the save: its own transaction
+    * rolls back, a caller's becomes rollback-only, as after PostgreSQL's assertion (5.4).
+    */
+  private def executeSteps(m: EntityMapping, plans: Vector[Planned], steps: Vector[WriteStep], params: Vector[String]): Vector[Vector[Json]] =
+    def elements(k: Int): Int = rowReader.elements(params(k)).size
+    def failed(t: Throwable): Throwable =
+      rollbackOnly = true
+      t
+    def body: Vector[Vector[Json]] =
+      var roots = Vector.empty[Vector[Json]]
+      for step <- steps do
+        val out = run(step.sql, params, f => mapWriteError(m, plans, f))
+        step.check match
+          case WriteCheck.Roots =>
+            roots = out.map(r => rowReader.elements(r.nn))
+            if roots.size != plans.size then
+              val written = roots.map(r => m.id.codec.decode(r(0), binder).asInstanceOf[UUID]).toSet
+              val p       = plans.find(p => !written.contains(p.root.id.get)).getOrElse(plans.head)
+              if roots.isEmpty then
+                throw new StaleAggregate(m.descriptor.name, p.root.id.get, p.root.version.get, "another writer saved it, or it was deleted")
+              throw failed(new StaleAggregate(m.descriptor.name, p.root.id.get, p.root.version.get,
+                "saveAll wrote nothing: this root was saved or deleted by another writer"))
+          case WriteCheck.Count(k) =>
+            val expected = elements(k)
+            if out.size != expected then
+              throw failed(new AggregateDamaged(m.descriptor.name, if plans.size == 1 then Some(plans.head.root.id.get) else None,
+                new IllegalStateException(s"a statement of the save touched ${out.size} row(s), the diff named $expected: ${step.sql.linesIterator.next()}")))
+          case WriteCheck.Unchecked => ()
+      roots
+    if pinned == null then transaction(body) else body
 
   /** The new snapshots take effect; inside a transaction they and the versions are provisional and are put back on
     * rollback (4.3 step 5).

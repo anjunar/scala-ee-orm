@@ -1,0 +1,64 @@
+package com.anjunar.scalaee.orm.sqlite
+
+import com.anjunar.scalaee.json.Json
+import com.anjunar.scalaee.orm.core.{Codec, ColumnMapping, Compiled, EntityMapping, SqlQueryCompiler, Statements}
+
+/** SQLite's leaves of the query language (7; 14.4): `?n` parameters cast to SQLite's types, `json_array`, `json_each`
+  * for `isIn`, `json_set` and `json_remove` for a localized column, and bulk writes that answer a row per changed row.
+  * A case-insensitive `like` compares `lower` of both sides (ASCII and what SQLite's `lower` knows); `like` itself is
+  * case-sensitive, as the sources set `case_sensitive_like`. A `numeric` column is kept as exact text and compared,
+  * ordered and selected as `real` in a query.
+  */
+private[orm] final class SqliteQueryCompiler(root: EntityMapping, locales: Seq[String] = Nil) extends SqlQueryCompiler(root, locales):
+
+  override protected def cast(n: Int, sqlType: String): String = sqlType match
+    case "int4" | "int8" | "bool"  => s"cast(?$n as integer)"
+    case "float8" | "numeric"      => s"cast(?$n as real)"
+    case _                         => s"?$n"
+
+  override protected def paramText(v: String | Null, sqlType: String): String | Null =
+    if v == null then null
+    else sqlType match
+      case "bool"        => if v == "true" then "1" else if v == "false" then "0" else v
+      case "timestamptz" => SqliteQueryCompiler.instant(v)
+      case _             => v
+
+  override protected def placeholder(n: Int): String = "?" + n
+
+  override protected def jsonArray(items: Seq[String]): String = items.mkString("json_array(", ", ", ")")
+
+  override protected def asText(e: String): String = e
+
+  override protected def localized(column: String): String = Sqlite.localizedRead(column, locales)
+
+  override protected def columnSql(qualified: String, c: ColumnMapping): String =
+    SqliteStatements.base(c.codec) match
+      case Codec.Numeric                         => s"cast($qualified as real)"
+      case _ if SqliteStatements.isJson(c.codec) => s"json($qualified)"
+      case _                                     => qualified
+
+  override protected def like(s: String, pattern: String, ci: Boolean): String =
+    if ci then s"lower($s) like lower($pattern)" else s"$s like $pattern"
+
+  override protected def among(s: String, codec: Codec, values: Vector[Json], param: (String | Null, String) => String): String =
+    val stored = values.map {
+      case Json.Bool(b)                                                       => Json.Num(if b then 1 else 0)
+      case Json.Str(t) if SqliteStatements.base(codec) == Codec.Timestamp => Json.Str(SqliteQueryCompiler.instant(t))
+      case other                                                              => other
+    }
+    s"$s in (select value from json_each(${param(Json.Arr(stored).render, "jsonb")}))"
+
+  override protected def localizedSet(q: String, value: String): String =
+    val p = s"'$$.\"' || ${Statements.Locale} || '\"'"
+    s"$q = case when $value is null then json_remove(coalesce(t.$q, '{}'), $p) else json_set(coalesce(t.$q, '{}'), $p, $value) end"
+
+  override protected def counted(dml: String, params: Vector[String | Null]): Compiled =
+    Compiled(dml + " returning 1", params, countRows = true)
+
+private[orm] object SqliteQueryCompiler:
+  /** An instant's text as SQLite's tables keep it (`Sqlite.instant`): nine digits of fraction, `Z`. */
+  def instant(v: String): String =
+    val i = java.time.Instant.parse(v)
+    val s = java.time.Instant.ofEpochSecond(i.getEpochSecond).toString.dropRight(1) // yyyy-MM-ddTHH:mm:ss
+    val n = i.getNano.toString
+    s + "." + ("0" * (9 - n.length)) + n + "Z"

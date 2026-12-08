@@ -116,6 +116,7 @@ object Codec:
     def encode(v: Any): Json       = Json.Bool(v.asInstanceOf[Boolean])
     def decode(j: Json, r: RefBinder) = j match
       case Json.Bool(b) => b
+      case n: Json.Num  => n.lexeme != "0" // SQLite keeps a boolean as 0 or 1 (14.4)
       case other        => throw new IllegalStateException(s"expected a boolean, got $other")
   object Numeric extends Codec:
     def sqlType                    = "numeric"
