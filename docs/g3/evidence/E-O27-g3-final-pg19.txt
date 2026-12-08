@@ -1,0 +1,61 @@
+E-O27: G3 after G3-F1 (flat load steps) and G3-F2 (no UUID draw during hydration), three runs, the ORM against Hibernate 7.4.11.Final and hand-written JDBC (docs/g3/report.md)
+command: sbt --server -batch "g3Bench/runMain g3.g3Bench 21 50" (run 1; runs 2 and 3 with "reuse"); forked JVM and the laboratory's postmaster pinned to 0xFFFF; under LOADRUN.lock, 2026-12-08 07:47 to 07:49
+load: NOT quiet. Another session's java process used about 2.6 cores during the runs; absolute times vary by a factor of 1.7 between runs. Compare contenders within a run only.
+network: loopback, no network hop (G3 asks for one; see the report)
+
+== run 1
+statement shapes, one load step of Order.lines for 16 orders, 3000 executions each on one connection:
+  ORM path, nested json_agg per owner (load step before G3-F1)    111.6 us
+  ORM path, one json row per element (load step since G3-F1)    124.3 us
+  plain JDBC, typed columns, uuid[] bound as an array            71.3 us
+  plain JDBC, the ORM's nested statement, text parameter        126.7 us
+java 25.0.4.1, orders 5000, rounds 21 (first discarded), 50 operations per round, workload and contender
+(P) a page of 50 orders with shipment, lines (chunks of 16 owners) and discounts (chunks of 32 owners)
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  2685.1     5120.9       12.00     1813.1
+Hibernate 7.4        2540.4     4766.9       12.00      595.9
+JDBC by hand         1073.9     2161.0       10.00      148.2
+(S) load one order with its lines, change a line and the note, add a line with a discount or remove the last, save
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1349.4     2708.0        3.00       69.1
+Hibernate 7.4        1484.1     3677.6        8.52       45.8
+JDBC by hand          483.8     1417.6        5.52        5.2
+ORM: waiting for statements (lease, round trip, text rows) 71 % of the page time, 83 % of the save time
+
+== run 2
+statement shapes, one load step of Order.lines for 16 orders, 3000 executions each on one connection:
+  ORM path, nested json_agg per owner (load step before G3-F1)    218.9 us
+  ORM path, one json row per element (load step since G3-F1)    123.8 us
+  plain JDBC, typed columns, uuid[] bound as an array            65.2 us
+  plain JDBC, the ORM's nested statement, text parameter        104.1 us
+java 25.0.4.1, orders 5000, rounds 21 (first discarded), 50 operations per round, workload and contender
+(P) a page of 50 orders with shipment, lines (chunks of 16 owners) and discounts (chunks of 32 owners)
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  2099.1     4155.2       12.00     1853.7
+Hibernate 7.4        1771.9     4711.5       12.00      597.1
+JDBC by hand          816.6     1172.5       10.19      145.4
+(S) load one order with its lines, change a line and the note, add a line with a discount or remove the last, save
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  1164.7     2388.5        3.00       72.8
+Hibernate 7.4         853.9     3283.4        8.52       46.4
+JDBC by hand          339.7      678.3        5.52        5.3
+ORM: waiting for statements (lease, round trip, text rows) 71 % of the page time, 84 % of the save time
+
+== run 3
+statement shapes, one load step of Order.lines for 16 orders, 3000 executions each on one connection:
+  ORM path, nested json_agg per owner (load step before G3-F1)    181.0 us
+  ORM path, one json row per element (load step since G3-F1)    211.4 us
+  plain JDBC, typed columns, uuid[] bound as an array            88.5 us
+  plain JDBC, the ORM's nested statement, text parameter        189.8 us
+java 25.0.4.1, orders 5000, rounds 21 (first discarded), 50 operations per round, workload and contender
+(P) a page of 50 orders with shipment, lines (chunks of 16 owners) and discounts (chunks of 32 owners)
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  3607.6     6830.9       12.00     1873.6
+Hibernate 7.4        3064.2     7324.9       12.00      607.0
+JDBC by hand         1259.2     2138.7       10.40      147.4
+(S) load one order with its lines, change a line and the note, add a line with a discount or remove the last, save
+contender            p50 us     p99 us  statements  KiB alloc
+ORM                  2144.3     4264.1        3.00       75.0
+Hibernate 7.4        1684.2     5725.9        8.52       47.4
+JDBC by hand          531.0     1249.0        5.52        5.4
+ORM: waiting for statements (lease, round trip, text rows) 70 % of the page time, 79 % of the save time
