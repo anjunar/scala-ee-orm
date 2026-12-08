@@ -46,10 +46,12 @@ object ApiCheckMain:
 
   private def tastyMiMa(label: String, oldEntry: Path, newEntry: Path, shared: List[Path], privates: List[String],
                         excluded: String => Boolean): Unit =
-    // The JDK as java.base only: walking all of jrt:/modules fails on GraalVM's own modules (a MatchError in
-    // tasty-query 1.10.0, E-P42); the checked code uses java.base only (22.4).
-    val jdk    = FileSystems.getFileSystem(URI.create("jrt:/")).getPath("modules", "java.base")
-    val cp     = jdk :: shared
+    // The JDK as named modules only: walking all of jrt:/modules fails on GraalVM's own modules (a MatchError in
+    // tasty-query 1.10.0, E-P42). java.base, and java.sql with what it refers to, since `JdbcSource.over` and `pool` take
+    // a `javax.sql.DataSource` (1.1, WP17).
+    val jrt    = FileSystems.getFileSystem(URI.create("jrt:/"))
+    val jdk    = List("java.base", "java.sql", "java.logging", "java.transaction.xa", "java.xml").map(m => jrt.getPath("modules", m))
+    val cp     = jdk ::: shared
     val config = tastymima.intf.Config().withMoreArtifactPrivatePackages(privates.asJava)
     val tool: tastymima.intf.TastyMiMa = tastymima.TastyMiMa(config)
     val all    = tool.analyze((cp :+ oldEntry).asJava, oldEntry, (cp :+ newEntry).asJava, newEntry).asScala.toList

@@ -23,10 +23,12 @@ type wins in the mapper (its 6.5).
 * An application that leaves the codec out gets the mapper's form, `null` or `{"id": …}`, written without loading and
   read through the resolver. That is the switch; the plan's `OrmJson.references(objectForm = true)` is not needed and
   not built.
-* **F-W7-1 (to the mapper, not changed there):** without the codec, the mapper reads a reference only as `null` or an
-  object; a string id at a reference position is a problem. D-W1's "a server that switches still accepts the string"
-  needs the mapper to read a bare identity there (as `{"id": "…"}`). Until then a server switches together with its
-  clients, or keeps the codec.
+* **F-W7-1 (to the mapper), fixed there** (json-mapper master 74dd034, 1.1.0-SNAPSHOT): a bare string or number at a
+  reference position reads as `{"id": …}`, decoded by the identity's own form, in a merge, a new object and a patch;
+  `""` is `reference-not-found`. Writing and schemas are unchanged. So D-W1's promise holds: a server that drops the
+  codec still accepts the string, and client and server move separately (`Wp7Suite`, "input").
+* The mapper's 1.1 also refuses a view of an unrelated class where a form takes a `Type` (its C45). The ORM builds no
+  such view: its main code builds no views at all, and its suites pass views of their own class.
 
 ## Decided on the way (by recommendation)
 
@@ -47,7 +49,7 @@ ORM's types):
 |---|---|
 | write | `{"id": …}` without the codec, nothing loaded; a view through a loaded reference expands it, an unloaded one stays an identity; with `OrmJson.ref` the string of 1.0 |
 | merge | the written document sent back asks the resolver nothing; another customer in one round and one statement, applied as a loaded `Ref`, saved as the foreign key; an unknown id and one the policy refuses are `reference-refused`; an unchanged one asks nothing |
-| input | a key beside the identity: a `not-accepted` note, refused under strict rules; a string id without the codec is a problem (F-W7-1); the codec reads `{"id"}` and the string |
+| input | a key beside the identity: a `not-accepted` note, refused under strict rules; without the codec a bare string id reads as `{"id"}`, in a merge and in a patch, and `""` is `reference-not-found` (F-W7-1 fixed in the mapper); the codec reads `{"id"}` and the string |
 | create | `prepareNew` with a reference: resolved in the round, saved |
 | tracking | a reference loaded since is no change |
 | owner pointers | not written by `View.all`, the owner's identity where named; another owner in a document is ignored (lenient) or refused (`read-only`, strict); the document sent back asks nothing |

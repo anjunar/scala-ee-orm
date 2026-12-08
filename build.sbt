@@ -9,8 +9,8 @@
 //   poc-tests/ AP0 on PostgreSQL 19 (docs/ap0/report.md); not published.
 //   node/   scala-ee-orm-node: the same direct Session over node-postgres on WebAssembly with JSPI (Q-O5). Phase 4.
 //
-// The siblings come from the local Ivy repository (1.0.0-SNAPSHOT, Reflection 1.0.1-SNAPSHOT) until the family is on
-// Maven Central. PostgreSQL 19 is the baseline (Q-O4).
+// The siblings come from the local Ivy repository (master, the 1.1 line: every sibling at 1.1.0-SNAPSHOT, Reflection
+// 1.0.1 released) until the family is on Maven Central. PostgreSQL 19 is the baseline (Q-O4).
 //
 // The Scala Next axis: SCALA_EE_SCALA_VERSION, read when the build is loaded, sets the Scala version of the whole
 // build, as in the siblings. Default: 3.9.0 (LTS).
@@ -62,7 +62,7 @@ lazy val propertyV   = "1.1.0-SNAPSHOT"
 // The family's Reflection 1.0.1 since 2026-12-08 (the owner's decision: every member moves at once), its release since
 // master moved to Property 1.1 (which needs it).
 lazy val reflectionV = "1.0.1"
-lazy val jsonV       = "1.0.0-SNAPSHOT"
+lazy val jsonV       = "1.1.0-SNAPSHOT"
 lazy val munitV      = "1.2.0"
 lazy val pgJdbcV     = "42.7.13"
 lazy val sqliteJdbcV = "3.54.1.0"
@@ -233,8 +233,8 @@ lazy val jsonMapper = projectMatrix
   .jsPlatform(scalaVersions = Seq(scalaV))
 
 // The servlet integration (8.3, Servlet XR-S7): a session per request in a filter. The container stays independent of
-// the ORM; Servlet 1.0.0-SNAPSHOT from the local Ivy repository until the family is published together.
-lazy val servletV = "1.0.0-SNAPSHOT"
+// the ORM; Servlet 1.1.0-SNAPSHOT from the local Ivy repository until the family is published together.
+lazy val servletV = "1.1.0-SNAPSHOT"
 
 lazy val servlet = projectMatrix
   .in(file("servlet"))
@@ -387,7 +387,9 @@ lazy val pocTests = projectMatrix
       "com.anjunar"   %% "scala-ee-cdi-testkit" % cdiV   % Test,
       "com.anjunar"   %% "scala-ee-servlet"         % servletV % Test,
       "com.anjunar"   %% "scala-ee-servlet-testkit" % servletV % Test,
+      "io.agroal"     % "agroal-pool" % "3.2.1" % Test, // WP17: the stack's pool, from the Coursier cache
       "com.anjunar"   %% "scala-ee-jax-rs"          % jaxRsV   % Test,
+      "com.anjunar"   %% "scala-ee-jax-rs-servlet"  % jaxRsV   % Test, // F-ORS-1: OrmFilter in front of the REST servlet
       "com.anjunar"   %% "scala-ee-property-policy-testkit" % propertyV
     ),
     Test / fork         := true,

@@ -83,7 +83,7 @@ class Wp7Suite extends LabSuite:
       assertEquals(codes(refusing.prepare(j(s"{'customer': {'id': '$third'}}"), o, orderView)), Seq("/customer reference-refused"))
       assertEquals(codes(refusing.prepare(j(s"{'customer': {'id': '$other'}}"), o, orderView)), Nil, "the same identity asks nothing")
 
-  test("input: keys beside the identity are not accepted; strict refuses them; a string id needs the codec"):
+  test("input: keys beside the identity are not accepted; strict refuses them; a bare string id reads as {id}"):
     val (ids, _) = fixture(1, 1)
     db.session:
       val s     = Session.current
@@ -94,8 +94,18 @@ class Wp7Suite extends LabSuite:
       assert(lenient.ok && lenient.notes.exists(_.code == "not-accepted"), lenient.notes.toString)
       val strict = mapper(new SessionResolver(s), InputRules.strict).prepare(doc, o, orderView)
       assertEquals(codes(strict), Seq("/customer/name not-accepted"))
-      val text = mapper(new SessionResolver(s)).prepare(j(s"{'customer': '$other'}"), o, orderView)
-      assert(!text.ok, "without the codec a reference is {id} or null (reported to the mapper, F-W7-1)")
+      // F-W7-1, fixed in the mapper's 1.1: without the codec a bare identity at a reference position is {"id": …}
+      val bare     = mapper(new SessionResolver(s))
+      val text     = bare.prepare(j(s"{'customer': '$other'}"), o, orderView)
+      assert(text.ok, codes(text).toString)
+      text.apply()
+      assertEquals(o.customer.get.id, Some(other))
+      val third    = customer("Third")
+      val patched  = bare.prepare(bare.patch[Order](j(s"{'customer': '$third'}"), orderView), o)
+      assert(patched.ok, codes(patched).toString)
+      patched.apply()
+      assertEquals(o.customer.get.id, Some(third), "a patch with a bare id")
+      assertEquals(codes(bare.prepare(j("{'customer': ''}"), o, orderView)), Seq("/customer reference-not-found"))
       val accepting = OrmJson.ref[Customer](_ => true)
       assertEquals(accepting.decode(j(s"{'id': '$other'}")), Right(Ref[Customer](other)), "the codec reads {id} too (D-W1)")
       assertEquals(accepting.decode(Json.Str(other.toString)), Right(Ref[Customer](other)))

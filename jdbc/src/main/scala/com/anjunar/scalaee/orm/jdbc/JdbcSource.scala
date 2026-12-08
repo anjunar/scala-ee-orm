@@ -1,35 +1,71 @@
 package com.anjunar.scalaee.orm.jdbc
 
-import java.sql.{Connection, DriverManager, SQLException}
+import java.sql.{Connection, DriverManager, SQLException, Types}
 import java.util.Properties
+import javax.sql.DataSource
 
 import scala.collection.mutable
 
+import org.postgresql.{PGConnection, PGStatement}
+
 import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, SqlFailure}
 
-/** The connection source over pgJDBC (10.2, `scala-ee-orm-jdbc`): a small pool of long-lived connections that use
-  * the generic plan of every statement from its first execution (`plan_cache_mode`, 5.5 point 3, E-O19; an `options`
-  * property of the caller's replaces it). Statements are prepared and cached by
-  * the driver (`prepareThreshold`); parameters are sent as untyped text and cast in the statement.
+/** The connection source over pgJDBC (10.2, `scala-ee-orm-jdbc`): connections that use the generic plan of every
+  * statement from its first execution (`plan_cache_mode`, 5.5 point 3, E-O19). Statements are prepared on the server
+  * from their first execution (`prepareThreshold` 1) and cached by the driver; parameters are bound as untyped text
+  * (`Types.OTHER`) and cast in the statement.
+  *
+  * Three kinds (1.1, WP17, A-O10):
+  *  - `new JdbcSource(url, properties)`: the driver's connections from a URL, kept idle here (up to `maxIdle`); an
+  *    `options` property of the caller's replaces the plan setting.
+  *  - [[JdbcSource.over]]`(dataSource)`: connections from a `javax.sql.DataSource` that opens a new one each time
+  *    (`PGSimpleDataSource`), kept idle here the same way.
+  *  - [[JdbcSource.pool]]`(dataSource)`: a pool (Agroal, HikariCP) does the pooling. A lease borrows a connection, its
+  *    release closes it (back to the pool), and a broken one is aborted (`Connection.abort`), so that the pool
+  *    discards it. The plan setting is sent once per physical connection the pool hands out.
+  *
+  * A data source must hand out pgJDBC's connections, or wrappers that unwrap to `PGConnection`. With `genericPlans`
+  * false no setting is sent, for a data source whose `options` set it already.
   */
-final class JdbcSource(url: String, properties: Properties = new Properties, maxIdle: Int = 8) extends ConnectionSource:
+final class JdbcSource private (connect: () => Connection, maxIdle: Int, pooled: Boolean, genericPlans: Boolean)
+    extends ConnectionSource:
   private val idle = mutable.ArrayDeque.empty[Connection]
+  // the physical connections of a pool that have the plan setting already
+  private val configured = java.util.Collections.synchronizedMap(new java.util.WeakHashMap[AnyRef, java.lang.Boolean])
+
+  /** Connections from pgJDBC's `url` with `properties`, up to `maxIdle` of them kept idle. */
+  def this(url: String, properties: Properties = new Properties, maxIdle: Int = 8) =
+    this(() => JdbcSource.byUrl(url, properties), maxIdle, false, false)
 
   def lease(): DbConnection =
-    val c = synchronized(if idle.isEmpty then null else idle.removeHead())
-    new Leased(if c == null then open() else c)
+    if pooled then
+      val c = try connect() catch case e: SQLException => throw failure(e)
+      try
+        if !c.getAutoCommit then c.setAutoCommit(true)
+        if genericPlans then
+          val physical: AnyRef = if c.isWrapperFor(classOf[PGConnection]) then c.unwrap(classOf[PGConnection]) else c
+          if !configured.containsKey(physical) then
+            JdbcSource.generic(c)
+            configured.put(physical, java.lang.Boolean.TRUE)
+      catch
+        case e: SQLException =>
+          JdbcSource.discard(c)
+          throw failure(e)
+      new Leased(c)
+    else
+      val c = synchronized(if idle.isEmpty then null else idle.removeHead())
+      new Leased(if c != null then c else try open() catch case e: SQLException => throw failure(e))
 
   private def open(): Connection =
-    val p = new Properties
-    p.putAll(properties)
-    p.putIfAbsent("stringtype", "unspecified")
-    p.putIfAbsent("prepareThreshold", "1")
-    // The generic plan from the first execution (5.5 point 3, E-O19): the save of a deep aggregate costs about 2.2 ms
-    // while PostgreSQL plans its first five executions on a connection one by one, 0.8 ms with the generic plan.
-    p.putIfAbsent("options", "-c plan_cache_mode=force_generic_plan")
-    val c = DriverManager.getConnection(url, p)
-    c.setAutoCommit(true)
-    c
+    val c = connect()
+    try
+      if genericPlans then JdbcSource.generic(c)
+      c.setAutoCommit(true)
+      c
+    catch
+      case e: SQLException =>
+        JdbcSource.discard(c)
+        throw e
 
   override def close(): Unit = synchronized:
     idle.foreach(c => try c.close() catch case _: SQLException => ())
@@ -43,13 +79,21 @@ final class JdbcSource(url: String, properties: Properties = new Properties, max
 
   private final class Leased(c: Connection) extends DbConnection:
     private var released = false
+    // the connection broke or the server ended it (08xxx, 57P0x): never back to the idle list or the pool
+    private var lost = false
+
+    private def failed(e: SQLException, commit: Boolean = false): SqlFailure =
+      val state = Option(e.getSQLState).getOrElse("")
+      if state.startsWith("08") || state.startsWith("57P0") then lost = true
+      failure(e, lost = commit && state.startsWith("08"))
 
     def query(sql: String, parameters: Seq[String]): Vector[String | Null] =
       val (text, order) = JdbcSource.translate(sql)
       try
         val st = c.prepareStatement(text)
         try
-          for (n, i) <- order.zipWithIndex do st.setString(i + 1, parameters(n - 1))
+          if pooled && st.isWrapperFor(classOf[PGStatement]) then st.unwrap(classOf[PGStatement]).setPrepareThreshold(1)
+          for (n, i) <- order.zipWithIndex do st.setObject(i + 1, parameters(n - 1), Types.OTHER)
           if !st.execute() then Vector.empty // DDL and other statements without rows
           else
             val rs = st.getResultSet
@@ -59,11 +103,11 @@ final class JdbcSource(url: String, properties: Properties = new Properties, max
               out.result()
             finally rs.close()
         finally st.close()
-      catch case e: SQLException => throw failure(e)
+      catch case e: SQLException => throw failed(e)
 
     def begin(): Unit =
       try c.setAutoCommit(false)
-      catch case e: SQLException => throw failure(e)
+      catch case e: SQLException => throw failed(e)
     def commit(): Unit =
       try
         c.commit()
@@ -71,17 +115,20 @@ final class JdbcSource(url: String, properties: Properties = new Properties, max
       catch
         case e: SQLException =>
           // 08xxx: the connection broke; whether COMMIT reached the server is unknown (4.5).
-          throw failure(e, lost = Option(e.getSQLState).exists(_.startsWith("08")))
+          throw failed(e, commit = true)
     def rollback(): Unit =
       try
         c.rollback()
         c.setAutoCommit(true)
-      catch case e: SQLException => throw failure(e)
+      catch case e: SQLException => throw failed(e)
 
     def release(broken: Boolean): Unit =
       if released then throw new IllegalStateException("released twice")
       released = true
-      if broken || c.isClosed then (try c.close() catch case _: SQLException => ())
+      if pooled then
+        if broken || lost then JdbcSource.discard(c)
+        else (try c.close() catch case _: SQLException => ())
+      else if broken || lost || c.isClosed then (try c.close() catch case _: SQLException => ())
       else
         val keep = JdbcSource.this.synchronized:
           if idle.size < maxIdle then
@@ -92,6 +139,40 @@ final class JdbcSource(url: String, properties: Properties = new Properties, max
 
 object JdbcSource:
   private val cache = new java.util.concurrent.ConcurrentHashMap[String, (String, Vector[Int])]
+
+  /** Connections from `dataSource`, which opens a new one each time (`PGSimpleDataSource`); up to `maxIdle` kept idle
+    * here. Each gets the plan setting when it is opened, unless `genericPlans` is false (1.1, WP17).
+    */
+  def over(dataSource: DataSource, maxIdle: Int = 8, genericPlans: Boolean = true): JdbcSource =
+    new JdbcSource(() => dataSource.getConnection, maxIdle, false, genericPlans)
+
+  /** Connections borrowed from the pool `dataSource` (Agroal, HikariCP) for each lease and given back on release; a
+    * broken one is aborted. Each physical connection gets the plan setting once, unless `genericPlans` is false (1.1,
+    * WP17, A-O10).
+    */
+  def pool(dataSource: DataSource, genericPlans: Boolean = true): JdbcSource =
+    new JdbcSource(() => dataSource.getConnection, 0, true, genericPlans)
+
+  private def byUrl(url: String, properties: Properties): Connection =
+    val p = new Properties
+    p.putAll(properties)
+    p.putIfAbsent("stringtype", "unspecified")
+    p.putIfAbsent("prepareThreshold", "1")
+    // The generic plan from the first execution (5.5 point 3, E-O19): the save of a deep aggregate costs about 2.2 ms
+    // while PostgreSQL plans its first five executions on a connection one by one, 0.8 ms with the generic plan.
+    p.putIfAbsent("options", "-c plan_cache_mode=force_generic_plan")
+    DriverManager.getConnection(url, p)
+
+  /** The generic plan from the first execution (E-O19) on a connection a data source opened. */
+  private def generic(c: Connection): Unit =
+    val st = c.createStatement()
+    try st.execute("set plan_cache_mode = force_generic_plan")
+    finally st.close()
+
+  /** A connection that must not be used again: aborted, so that a pool discards it; closed if that fails. */
+  private def discard(c: Connection): Unit =
+    try c.abort((r: Runnable) => r.run())
+    catch case _: Throwable => (try c.close() catch case _: SQLException => ())
 
   /** The core writes PostgreSQL's `$n` parameters (the same text goes to node-postgres); pgJDBC wants `?`. Each `$n`
     * becomes `?` bound to parameter n (a parameter used twice is bound twice), and the `?` operator of `jsonb` becomes
