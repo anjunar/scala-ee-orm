@@ -16,7 +16,7 @@ has no import map; `conformanceBrowserBundle` shows the rewrite).
 
 ```scala
 // in a module worker
-BrowserSqlite.open("app.db").toFuture.foreach { source =>
+BrowserSqlite.open("app.db").`then`[Unit] { source =>
   val db = new Database(source, dialect = Sqlite.dialect)
   new DdlManager(db, Sqlite.ddl).migrate(Reflection.of[Note])
   db.session { … }   // synchronous from here on
@@ -66,11 +66,11 @@ for the DDL line.
 **Not checked here.** Safari on macOS and iOS supports the synchronous handles from version 17 on; it needs a Mac, and
 there is none here. Edge is Chromium.
 
-**Finding F-B1 (Reflection): fixed in Reflection 1.0.1 (510ca35); this build switches with the family's move to
-1.0.1.** In a module with Reflection's sbt plugin, a call of `js.Promise#then`
-breaks the plugin's TASTy reading: "undefined: opened.then" (R111). `then` is overloaded. The sample program uses
-`toFuture` instead; on Reflection 1.0.0 applications that call `then` in such a module meet it. Until the move the
-sample keeps `toFuture`; from 1.0.1 on `then` is fine.
+**Finding F-B1 (Reflection): fixed in Reflection 1.0.1 (510ca35); this build moved to 1.0.1 with the family on
+2026-12-08.** In a module with Reflection 1.0.0's sbt plugin, a call of `js.Promise#then` broke the plugin's TASTy
+reading: "undefined: opened.then" (R111). `then` is overloaded. The sample program used `toFuture` instead until the
+move; since then it calls `then` (`BrowserMain`), and `conformanceCheck`'s row `node-wasm-sqlite` and the page in
+Chromium and Firefox pass with it. Applications on Reflection 1.0.0 that call `then` in such a module still meet it.
 
 ## Running it
 

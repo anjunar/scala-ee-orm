@@ -18,8 +18,8 @@ final class OpenInAnotherTab(val directory: String)
   * WebAssembly module, the VFS, the lock); everything after it is synchronous.
   *
   * {{{
-  * // in a module worker (`toFuture`: with Reflection 1.0.0's plugin a module cannot call `then`, F-B1; fixed in 1.0.1)
-  * BrowserSqlite.open("app.db").toFuture.foreach { source =>
+  * // in a module worker (`then` needs Reflection 1.0.1's plug-in in a described module, F-B1)
+  * BrowserSqlite.open("app.db").`then`[Unit] { source =>
   *   val db = new Database(source, dialect = Sqlite.dialect)
   *   …
   * }

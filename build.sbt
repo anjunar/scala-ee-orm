@@ -9,8 +9,8 @@
 //   poc-tests/ AP0 on PostgreSQL 19 (docs/ap0/report.md); not published.
 //   node/   scala-ee-orm-node: the same direct Session over node-postgres on WebAssembly with JSPI (Q-O5). Phase 4.
 //
-// The siblings come from the local Ivy repository (1.0.0-SNAPSHOT, Reflection 1.0.0) until the family is on Maven
-// Central. PostgreSQL 19 is the baseline (Q-O4).
+// The siblings come from the local Ivy repository (1.0.0-SNAPSHOT, Reflection 1.0.1-SNAPSHOT) until the family is on
+// Maven Central. PostgreSQL 19 is the baseline (Q-O4).
 //
 // The Scala Next axis: SCALA_EE_SCALA_VERSION, read when the build is loaded, sets the Scala version of the whole
 // build, as in the siblings. Default: 3.9.0 (LTS).
@@ -50,7 +50,9 @@ ThisBuild / scalaVersion  := scalaV
 ThisBuild / scalacOptions ++= Seq("-deprecation", "-feature", "-unchecked")
 
 lazy val propertyV   = "1.0.0-SNAPSHOT"
-lazy val reflectionV = "1.0.0"
+// The family's Reflection 1.0.1 since 2026-12-08 (the owner's decision: every member moves at once), its snapshot until
+// Reflection's release commit, which drops "-SNAPSHOT" here and in project/plugins.sbt.
+lazy val reflectionV = "1.0.1-SNAPSHOT"
 lazy val jsonV       = "1.0.0-SNAPSHOT"
 lazy val munitV      = "1.2.0"
 lazy val pgJdbcV     = "42.7.13"

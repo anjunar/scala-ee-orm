@@ -1380,7 +1380,8 @@ schema: PASS in Chromium 153 and Firefox 161, the second tab refused; WebKit (Pl
 synchronous access handles in OPFS and passes with a database in memory; Safari on macOS is not checked here (no Mac).
 On Node.js the same module runs in memory as a row of `conformanceCheck` (`node-wasm-sqlite`). Plain JavaScript, an
 ES module; WebAssembly output later (point 5). Reflection 1.0.0's plugin cannot read a call of `js.Promise#then`
-(F-B1); it is fixed in Reflection 1.0.1 (510ca35), and this build switches with the family's move to 1.0.1.
+(F-B1); it is fixed in Reflection 1.0.1 (510ca35), to which this build moved with the family on 2026-12-08, so the
+sample calls `then`.
 
 ### 14.6 The ORM DDL manager (1.1)
 
