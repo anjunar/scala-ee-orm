@@ -31,6 +31,10 @@ trait Dialect:
   def create(schema: SchemaDef): Vector[String]
   /** Drops a table and what depends on it, if it exists. */
   def dropTable(table: String): String
+  /** A table as the body of a common table expression of the same name reads it (D4, 1.1): PostgreSQL's `with` without
+    * `recursive` already reads the table, SQLite needs the schema (`main."t"`), or it finds a circular reference.
+    */
+  def tableBehindCte(table: String): String = com.anjunar.scalaee.orm.core.Mapping.quote(table)
 
 object Dialect:
   /** PostgreSQL 19 (11), the default. */

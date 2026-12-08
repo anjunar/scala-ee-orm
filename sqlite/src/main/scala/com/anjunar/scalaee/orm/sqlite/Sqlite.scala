@@ -91,6 +91,8 @@ private[orm] object SqliteDialect extends Dialect:
 
   def rowsAsJson(select: String): String = Sqlite.RowsAsJson + select
 
+  override def tableBehindCte(table: String): String = "main." + com.anjunar.scalaee.orm.core.Mapping.quote(table)
+
   /** A JSON array of the ids' text, read with `json_each`. */
   def ids(ids: Iterable[java.util.UUID]): String =
     val b  = new java.lang.StringBuilder(2 + 39 * ids.size)

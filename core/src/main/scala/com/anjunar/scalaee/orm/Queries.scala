@@ -115,7 +115,7 @@ final class Query2[A <: Root, B <: Root] private[orm] (private[orm] val base: Qu
 
   def compiled: Compiled =
     val s   = base.session
-    val row = s"json_build_array(${s.rootRow(base.mapping, "r")}, ${s.rootRow(base.extra(0), "s1")})"
+    val row = base.compiler.pairRow(s.rootRow(base.mapping, "r"), s.rootRow(base.extra(0), "s1"))
     base.compiler.roots(row, base.preds, base.sorts, base.lim, base.off, base.extra)
 
   /** The pairs; both sides come into the identity map. */

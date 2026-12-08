@@ -76,6 +76,8 @@ trait QueryCompiler:
   /** How many distinct values of `distinct` the matching roots have (`count` of a `distinctOn` query). */
   def distinctCount(distinct: Seq[Expr[?]], preds: Seq[Pred]): Compiled =
     throw new UnsupportedOperationException(s"${getClass.getName} has no distinctOn (1.1)")
+  /** The row of a joined query (`Query2`): the two sources' rows as one JSON array, in the dialect's function (1.1). */
+  def pairRow(a: String, b: String): String = s"json_build_array($a, $b)"
 
 /** PostgreSQL 19, the ORM's dialect since draft 0.2 (11): one statement per save with its assertion inside (5.4),
   * parameters as text cast in the statement (`$1::jsonb`), SQLSTATEs for failures.

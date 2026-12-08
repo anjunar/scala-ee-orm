@@ -168,6 +168,10 @@ object Conformance:
         out(s"query: first page ${page.items.map(_.name.get).mkString(",")}; more ${page.next.isDefined}")
         val n = s.query[CProduct].where(p => p.price > BigDecimal(5)).select(p => p.name.col).list
         out(s"query: projection ${n.sorted.mkString(",")}")
+        // 1.1, D3: a window function, the same on both databases
+        val w = s.query[CProduct].where(p => p.price > BigDecimal(5)).select(p => tuple(p.name.col, rowNumber.orderBy(p.price.desc)))
+          .orderBy(_.price.desc).list
+        out(s"query: window ${w.map((name, r) => s"$r=$name").mkString(",")}")
 
     // 7. rules: LoadInBatch, NotLoaded after close, delete
     step("rules"):

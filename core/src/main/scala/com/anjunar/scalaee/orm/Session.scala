@@ -550,7 +550,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       if tenantTables.isEmpty || scope.tenant.isEmpty then sql
       else
         val tc   = Mapping.quote(Statements.TenantColumn)
-        val ctes = tenantTables.map { t => val q = Mapping.quote(t); s"$q as (select * from $q where $tc = ${Statements.Tenant})" }
+        val ctes = tenantTables.map { t => s"${Mapping.quote(t)} as (select * from ${db.dialect.tableBehindCte(t)} where $tc = ${Statements.Tenant})" }
         s"with ${ctes.mkString(", ")} select * from ($sql) q"
     runQuery(Compiled(db.dialect.rowsAsJson(text), params), "sql").map(r => Json.parse(r.nn).asInstanceOf[Json.Obj])
 

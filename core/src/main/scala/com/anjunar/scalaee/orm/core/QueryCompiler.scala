@@ -46,6 +46,7 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
   /** A `sql"…"` fragment's `n`th parameter. */
   protected def placeholder(n: Int): String = "$" + n
   protected def jsonArray(items: Seq[String]): String = items.mkString("json_build_array(", ", ", ")")
+  override def pairRow(a: String, b: String): String = jsonArray(Seq(a, b))
   /** An expression answered as text. */
   protected def asText(e: String): String = e + "::text"
   /** A localized column read in the session's locale (8.2). */
