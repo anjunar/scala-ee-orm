@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.37 · 8 December 2026**
+**Draft 0.38 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1481,6 +1481,8 @@ Validation's `PropertyPath` (Q-V21), WP9 the release.
 **[V]** `scala-ee-orm-rs` as built (draft 0.35, `docs/orm-rs/report.md`): `OrmUnitOfWork`, a request filter and a `RequestCompletion` on JAX-RS 1.1's stages (A-RS2): the unit opens after matching in the method's mode (`@Transactional`, `@ReadOnly` of the CDI module, `@ConsistentRead`, else the HTTP method), a write commits in `beforeWrite` before the status goes out, a failing commit becomes the error response, `afterCompletion` ends the unit; `OrmSessionBinder` for a `Session` parameter. F-ORS-1 to JAX-RS: a request's properties are not the servlet request's attributes, so the REST and the servlet unit cannot see each other.
 **[V]** CDI 6.1 as built (draft 0.36, `docs/wp10/report.md`): `CurrentSession.get` answers the session of the request's unit of work, whichever integration opened it, found through `Database.onUnitOfWork`, which the CDI extension registers; without a unit the request's own session in the scope of the application's `SessionScopes` bean; a second unit in one request is refused. WP10 is complete.
 **[V]** WP7 as built (draft 0.37, `docs/wp7/report.md`): on the JSON mapper's 1.1, `OrmJson.configure` registers `OrmJson.RefAdapter` (XR-O4) and marks `@Owner` as an owner pointer (XR-O6); `SessionResolver` resolves references in its rounds; a registered `OrmJson.ref` keeps 1.0's string form and now reads `{"id": …}` too (D-W1 as built: the form follows the codec). F-W7-1 to the mapper: without the codec a string id is not read.
+**[V]** WP8 as built (draft 0.38, `docs/wp8/report.md`): on Validation 1.1, a save's violations carry Validation's canonical `PropertyPath`; `UniqueKeys` turns a unique key the database refuses into a `Violation` with the same path, `propertyPath` and root as Validation's for that member, so `Violations.at` finds both. Keys are named by the application until WP13's `@Unique`.
+
 
 
 
@@ -1636,6 +1638,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.35 | 2026-12-08 | `scala-ee-orm-rs`: the REST unit of work on JAX-RS 1.1 (`OrmUnitOfWork`, `OrmSessionBinder`, `@ConsistentRead`), F-ORS-1 (14.7); header |
 | 0.36 | 2026-12-08 | CDI 6.1: `CurrentSession` answers the request's unit of work, `Database.onUnitOfWork`, `SessionScopes` for the own session; WP10 complete (14.7); header |
 | 0.37 | 2026-12-08 | WP7: references and owner pointers on the JSON mapper's 1.1 (`OrmJson.RefAdapter`, `@Owner`), D-W1 as built, F-W7-1 (14.7); header |
+| 0.38 | 2026-12-08 | WP8: Validation 1.1's canonical paths, `UniqueKeys` for the database's unique keys (14.7); header |
 | 0.23 | 2026-12-08 | SQLite on Node.js, G2's SQLite row (14.4, E-O39); header |
 | 0.22 | 2026-12-08 | SQLite on the JVM built (14.4, E-O37); the ORM DDL manager decided for 1.1 (14.6, E-O38), 14.2 point 17, 14.5 point 6; header |
 | 0.21 | 2026-12-08 | Q-O17, the browser (14.5, E-O36), 14.2 point 16; a lost `@Localized` in 14.4; header |

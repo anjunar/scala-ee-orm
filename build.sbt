@@ -66,7 +66,7 @@ lazy val jsonV       = "1.0.0-SNAPSHOT"
 lazy val munitV      = "1.2.0"
 lazy val pgJdbcV     = "42.7.13"
 lazy val sqliteJdbcV = "3.54.1.0"
-lazy val validationV = "1.0.0-SNAPSHOT"
+lazy val validationV = "1.1.0-SNAPSHOT"
 
 // The API: Entity, Root, Ref, annotations, exceptions. Reflection's plugin describes what carries @reflect, and
 // @reflect is inherited: every entity class of an application is described through Entity.
