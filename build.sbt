@@ -49,6 +49,15 @@ ThisBuild / versionScheme := Some("early-semver")
 ThisBuild / scalaVersion  := scalaV
 ThisBuild / scalacOptions ++= Seq("-deprecation", "-feature", "-unchecked")
 
+// 1.1 (14.7, D1; WP0): the JVM row of every module published in 1.0 is compared with 1.0 (MiMa's plug-in resolves it;
+// `apiCheck` runs MiMa and TASTy-MiMa on it), as in the JSON mapper and Property. 1.0 is the `1.0.x` branch's
+// publishLocal (1.0.0-SNAPSHOT) until the owner releases 1.0.0 (project/ApiCheck.scala). Only on the Scala version
+// releases are built with: another compiler writes other generic signatures. The modules new in 1.1 have no baseline.
+ThisBuild / mimaFailOnNoPrevious := false
+lazy val apiBaselineSettings = Seq(
+  mimaPreviousArtifacts := ApiCheck.releaseFor(scalaVersion.value).map(v => organization.value %% moduleName.value % v).toSet
+)
+
 lazy val propertyV   = "1.0.0-SNAPSHOT"
 // The family's Reflection 1.0.1 since 2026-12-08 (the owner's decision: every member moves at once), its snapshot until
 // Reflection's release commit, which drops "-SNAPSHOT" here and in project/plugins.sbt.
@@ -74,7 +83,7 @@ lazy val api = projectMatrix
       "com.anjunar" %% "scala-ee-property-path"  % propertyV
     )
   )
-  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jvmPlatform(scalaVersions = Seq(scalaV), settings = apiBaselineSettings)
   .jsPlatform(scalaVersions = Seq(scalaV))
 
 // The core: mapping, statement texts, the session over the connection SPI (10.1). No driver, never waits itself.
@@ -89,7 +98,7 @@ lazy val core = projectMatrix
       "com.anjunar" %% "scala-ee-json"                % jsonV
     )
   )
-  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jvmPlatform(scalaVersions = Seq(scalaV), settings = apiBaselineSettings)
   .jsPlatform(scalaVersions = Seq(scalaV), settings = Seq(
     // java.time on Scala.js (the codecs of timestamps and dates), as the family's time modules use it
     libraryDependencies += "io.github.cquiroz" %% "scala-java-time" % "2.6.0"
@@ -104,7 +113,7 @@ lazy val jdbc = projectMatrix
     name                := "scala-ee-orm-jdbc",
     libraryDependencies += "org.postgresql" % "postgresql" % pgJdbcV
   )
-  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jvmPlatform(scalaVersions = Seq(scalaV), settings = apiBaselineSettings)
 
 // The ORM DDL manager (14.6; 1.1): the schema migrated from the last applied model, kept in a history table; after the
 // application's hibernate-ddl-manager. JVM and Scala.js (it runs over the ConnectionSource); PostgreSQL's backend here.
@@ -161,7 +170,7 @@ lazy val schema = projectMatrix
   .withId("schema")
   .dependsOn(core)
   .settings(name := "scala-ee-orm-schema")
-  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jvmPlatform(scalaVersions = Seq(scalaV), settings = apiBaselineSettings)
   .jsPlatform(scalaVersions = Seq(scalaV)) // the catalogue reader runs in the DDL manager on Node.js too (14.6)
 
 // The build-time checks (10.4): `ormValidate` without a database, `ormVerify` with one, `ormMigrationPreview` (14.6) the DDL
@@ -171,7 +180,7 @@ lazy val validator = projectMatrix
   .withId("validator")
   .dependsOn(jdbc, schema, ddl, sqliteJdbc)
   .settings(name := "scala-ee-orm-validator")
-  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jvmPlatform(scalaVersions = Seq(scalaV), settings = apiBaselineSettings)
 
 // Scala EE Validation before every save (8.3, Validation 9.6, XR-V4): the hook, the value access and a traversal policy that
 // never loads and never follows a Ref.
@@ -186,7 +195,7 @@ lazy val validation = projectMatrix
       "com.anjunar" %% "scala-ee-validation-property" % validationV
     )
   )
-  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jvmPlatform(scalaVersions = Seq(scalaV), settings = apiBaselineSettings)
   .jsPlatform(scalaVersions = Seq(scalaV))
 
 // The CDI integration (8.3, 10.4): the request's session, @Transactional, save events, on Scala EE CDI 1.0.0-SNAPSHOT
@@ -205,7 +214,7 @@ lazy val cdi = projectMatrix
     // the client proxy of the request-scoped CurrentSession is generated here, so that an application registers no shape
     reflectionProxyShapes := Seq(Seq("com.anjunar.scalaee.orm.cdi.CurrentSession"))
   )
-  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jvmPlatform(scalaVersions = Seq(scalaV), settings = apiBaselineSettings)
   .jsPlatform(scalaVersions = Seq(scalaV))
 
 // The JSON mapper adapter (4.3.1): identities, a resolver over the session, references as ids. The mapper stays
@@ -220,7 +229,7 @@ lazy val jsonMapper = projectMatrix
     name                := "scala-ee-orm-json-mapper",
     libraryDependencies += "com.anjunar" %% "scala-ee-json-mapper" % jsonMapperV
   )
-  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jvmPlatform(scalaVersions = Seq(scalaV), settings = apiBaselineSettings)
   .jsPlatform(scalaVersions = Seq(scalaV))
 
 // The servlet integration (8.3, Servlet XR-S7): a session per request in a filter. The container stays independent of
@@ -235,7 +244,7 @@ lazy val servlet = projectMatrix
     name                := "scala-ee-orm-servlet",
     libraryDependencies += "com.anjunar" %% "scala-ee-servlet-api" % servletV
   )
-  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jvmPlatform(scalaVersions = Seq(scalaV), settings = apiBaselineSettings)
   .jsPlatform(scalaVersions = Seq(scalaV))
 
 // The adapter for Property Policy (policy 9.4, 11.3, XR-PP2; its phase PP4): a store of sharings, conditions as query
@@ -251,7 +260,7 @@ lazy val policy = projectMatrix
     reflectionScope     := ReflectionScope.Annotated,
     libraryDependencies += "com.anjunar" %% "scala-ee-property-policy" % propertyV
   )
-  .jvmPlatform(scalaVersions = Seq(scalaV))
+  .jvmPlatform(scalaVersions = Seq(scalaV), settings = apiBaselineSettings)
   .jsPlatform(scalaVersions = Seq(scalaV))
 
 // The connection source over node-postgres (10.1): the same direct `Session` on Node.js linked to WebAssembly with
@@ -433,10 +442,73 @@ lazy val sbtScalaEeOrm = project
     }.taskValue
   )
 
+// 1.1 (WP0): the program that runs MiMa and TASTy-MiMa for `apiCheck` (project/ApiCheck.scala), in its own JVM, copied
+// from the JSON mapper's J6. TASTy-MiMa reads the TASTy of Scala 3.9 and 3.10 only with tasty-query 1.10.0, whose own
+// TASTy needs Scala 3.10 to compile against, so the tool is built with 3.10.1. Not aggregated.
+lazy val apiCheckTool = project
+  .in(file("api-check/tool"))
+  .settings(
+    name           := "scala-ee-orm-api-check",
+    scalaVersion   := "3.10.1",
+    publish / skip := true,
+    libraryDependencies ++= Seq(
+      "com.typesafe"  %% "mima-core"   % "1.2.1",
+      "ch.epfl.scala" %% "tasty-mima"  % "1.4.1",
+      "ch.epfl.scala" %% "tasty-query" % "1.10.0"
+    )
+  )
+
+// The API check's self-test: two versions of one fixture, incompatible in both the class files and the TASTy.
+lazy val apiFixtureV1 = project.in(file("api-check/fixtures/v1")).settings(name := "api-fixture-v1", publish / skip := true)
+lazy val apiFixtureV2 = project.in(file("api-check/fixtures/v2")).settings(name := "api-fixture-v2", publish / skip := true)
+
 lazy val root = project
   .in(file("."))
   .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ ddl.projectRefs ++ sqlite.projectRefs ++ sqliteJdbc.projectRefs ++ sqliteNode.projectRefs ++ sqliteBrowser.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ jsonMapper.projectRefs ++ servlet.projectRefs ++ policy.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
   .settings(name := "scala-ee-orm-root", publish / skip := true, conformanceCheck := Def.uncached(conformanceCheckImpl.value),
+    // 1.1 (14.7, D1): MiMa and TASTy-MiMa: the self-test, each module of 1.0 against itself and against 1.0.
+    ApiCheck.apiCheck := Def.uncached {
+      val conv = fileConverter.value
+      val log  = streams.value.log
+      def files(cp: Classpath): Seq[File] = cp.map(e => conv.toPath(e.data).toFile)
+      val tool = files((apiCheckTool / Runtime / fullClasspath).value)
+      val _    = (apiFixtureV1 / Compile / compile).value
+      val __   = (apiFixtureV2 / Compile / compile).value
+      val out  = (ThisBuild / baseDirectory).value / "target" / "api-check"
+      // What is not API: api-check/exclusions.txt. The fixture is compared without it, so that the self-test sees every
+      // difference.
+      val notApi   = ApiCheck.exclusions((ThisBuild / baseDirectory).value / "api-check" / "exclusions.txt")
+      val selfTest = ApiCheck.compare(tool, "fixture", (apiFixtureV1 / Compile / classDirectory).value,
+        (apiFixtureV2 / Compile / classDirectory).value, files((apiFixtureV1 / Compile / dependencyClasspath).value), Nil, out, log)
+      val modules = Seq(
+        ("api", (api.jvm(scalaV) / Compile / compile).value, (api.jvm(scalaV) / Compile / classDirectory).value,
+          files((api.jvm(scalaV) / Compile / dependencyClasspath).value), (api.jvm(scalaV) / mimaPreviousClassfiles).value.values.toSeq),
+        ("core", (core.jvm(scalaV) / Compile / compile).value, (core.jvm(scalaV) / Compile / classDirectory).value,
+          files((core.jvm(scalaV) / Compile / dependencyClasspath).value), (core.jvm(scalaV) / mimaPreviousClassfiles).value.values.toSeq),
+        ("jdbc", (jdbc.jvm(scalaV) / Compile / compile).value, (jdbc.jvm(scalaV) / Compile / classDirectory).value,
+          files((jdbc.jvm(scalaV) / Compile / dependencyClasspath).value), (jdbc.jvm(scalaV) / mimaPreviousClassfiles).value.values.toSeq),
+        ("schema", (schema.jvm(scalaV) / Compile / compile).value, (schema.jvm(scalaV) / Compile / classDirectory).value,
+          files((schema.jvm(scalaV) / Compile / dependencyClasspath).value), (schema.jvm(scalaV) / mimaPreviousClassfiles).value.values.toSeq),
+        ("validator", (validator.jvm(scalaV) / Compile / compile).value, (validator.jvm(scalaV) / Compile / classDirectory).value,
+          files((validator.jvm(scalaV) / Compile / dependencyClasspath).value), (validator.jvm(scalaV) / mimaPreviousClassfiles).value.values.toSeq),
+        ("validation", (validation.jvm(scalaV) / Compile / compile).value, (validation.jvm(scalaV) / Compile / classDirectory).value,
+          files((validation.jvm(scalaV) / Compile / dependencyClasspath).value), (validation.jvm(scalaV) / mimaPreviousClassfiles).value.values.toSeq),
+        ("cdi", (cdi.jvm(scalaV) / Compile / compile).value, (cdi.jvm(scalaV) / Compile / classDirectory).value,
+          files((cdi.jvm(scalaV) / Compile / dependencyClasspath).value), (cdi.jvm(scalaV) / mimaPreviousClassfiles).value.values.toSeq),
+        ("json-mapper", (jsonMapper.jvm(scalaV) / Compile / compile).value, (jsonMapper.jvm(scalaV) / Compile / classDirectory).value,
+          files((jsonMapper.jvm(scalaV) / Compile / dependencyClasspath).value), (jsonMapper.jvm(scalaV) / mimaPreviousClassfiles).value.values.toSeq),
+        ("servlet", (servlet.jvm(scalaV) / Compile / compile).value, (servlet.jvm(scalaV) / Compile / classDirectory).value,
+          files((servlet.jvm(scalaV) / Compile / dependencyClasspath).value), (servlet.jvm(scalaV) / mimaPreviousClassfiles).value.values.toSeq),
+        ("policy", (policy.jvm(scalaV) / Compile / compile).value, (policy.jvm(scalaV) / Compile / classDirectory).value,
+          files((policy.jvm(scalaV) / Compile / dependencyClasspath).value), (policy.jvm(scalaV) / mimaPreviousClassfiles).value.values.toSeq)
+      )
+      val same     = modules.map { case (n, _, dir, cp, _) => ApiCheck.compare(tool, s"$n-itself", dir, dir, cp, notApi, out, log) }
+      // A released JAR without what Reflection's plug-in generates (ApiCheck.withoutGenerated).
+      val released = modules.flatMap { case (n, _, dir, cp, prev) =>
+        prev.map(f => ApiCheck.compare(tool, s"$n-1.0", ApiCheck.withoutGenerated(f, out / "baseline" / n), dir, cp, notApi, out, log))
+      }
+      ApiCheck.report(selfTest, same, released, notApi, scalaVersion.value, out, log)
+    },
     conformanceBrowserBundle := Def.uncached {
       val _   = (conformanceBrowser / Compile / fastLinkJS).value
       val dir = (conformanceBrowser / Compile / fastLinkJS / scalaJSLinkerOutputDirectory).value

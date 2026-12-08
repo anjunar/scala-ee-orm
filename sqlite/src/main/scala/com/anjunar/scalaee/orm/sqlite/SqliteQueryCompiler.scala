@@ -1,7 +1,7 @@
 package com.anjunar.scalaee.orm.sqlite
 
 import com.anjunar.scalaee.json.Json
-import com.anjunar.scalaee.orm.core.{Codec, ColumnMapping, Compiled, EntityMapping, SqlQueryCompiler, Statements}
+import com.anjunar.scalaee.orm.core.{Codec, ColumnMapping, Compiled, CountingCompiled, EntityMapping, SqlQueryCompiler, Statements}
 
 /** SQLite's leaves of the query language (7; 14.4): `?n` parameters cast to SQLite's types, `json_array`, `json_each`
   * for `isIn`, `json_set` and `json_remove` for a localized column, and bulk writes that answer a row per changed row.
@@ -53,7 +53,7 @@ private[orm] final class SqliteQueryCompiler(root: EntityMapping, locales: Seq[S
     s"$q = case when $value is null then json_remove(coalesce(t.$q, '{}'), $p) else json_set(coalesce(t.$q, '{}'), $p, $value) end"
 
   override protected def counted(dml: String, params: Vector[String | Null]): Compiled =
-    Compiled(dml + " returning 1", params, countRows = true)
+    CountingCompiled(dml + " returning 1", params)
 
 private[orm] object SqliteQueryCompiler:
   /** An instant's text as SQLite's tables keep it (`Sqlite.instant`): nine digits of fraction, `Z`. */

@@ -1,0 +1,11 @@
+# What the API check (project/ApiCheck.scala; docs/ARCHITECTURE.md 14.7, D1) does not count as API. One rule per line:
+#   private-package <package>  TASTy-MiMa treats `private[<last segment>]` members of the package as private to the
+#                              artifact (its `artifactPrivatePackages`)
+#   exclude <regex>            a problem whose name (MiMa's `matchName`, TASTy-MiMa's path) matches is not counted
+#   api <regex>                ... unless the name also matches an `api` rule: then it is counted after all
+# Members that are `private[orm]`, `private[core]`, `private[json]` or `private[policy]` need no rule for MiMa, which
+# reads their Scala visibility, and the private-package lines for TASTy-MiMa.
+private-package com.anjunar.scalaee.orm
+private-package com.anjunar.scalaee.orm.core
+private-package com.anjunar.scalaee.orm.json
+private-package com.anjunar.scalaee.orm.policy

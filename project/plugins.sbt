@@ -31,3 +31,6 @@ Compile / sourceGenerators += Def.task {
   )
   Seq(file)
 }.taskValue
+
+// 1.1 (docs/ARCHITECTURE.md 14.7, D1): MiMa's plug-in resolves 1.0, which the API is compared with (project/ApiCheck.scala).
+addSbtPlugin("com.typesafe" % "sbt-mima-plugin" % "1.2.1")

@@ -1468,6 +1468,8 @@ The work packages, in order: WP0 the branches, WP1 queries (D3, D4), WP2 i18n (D
 limits, WP4 tooling, WP5 the open G2 and G3 points, WP6 `@Owner` (14.3, XR-O5), WP7 the mapper's XR-O4 and XR-O6, WP8
 Validation's `PropertyPath` (Q-V21), WP9 the release.
 
+**[V]** WP0 as built: `1.0.x` from eb9b2fa with the 1.0 part of the move to Reflection 1.0.1 (76 tests, `ormValidate`, `conformanceCheck` PASS, `publishLocal` of 1.0.0-SNAPSHOT); `master` at `1.1.0-SNAPSHOT` with `apiCheck` (MiMa and TASTy-MiMa against that `publishLocal`, the JVM rows of the ten modules of 1.0). Its first run found one break, `core.Compiled`, which 1.1 had given a third field: it keeps 1.0's shape again, the counting statements of SQLite are a subclass, `CountingCompiled`. TASTy-MiMa also reported the generated `toString` of `Compiled` missing in each of the four variants tried with an explicit companion (not in the one without), so it has none.
+
 ---
 
 ## 15. Roadmap and gates

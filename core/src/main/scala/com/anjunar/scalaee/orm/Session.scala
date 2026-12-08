@@ -5,7 +5,7 @@ import java.util.UUID
 import scala.collection.mutable
 
 import com.anjunar.scalaee.json.Json
-import com.anjunar.scalaee.orm.core.{CollectionMapping, Codec, ColumnMapping, Compiled, EntityMapping, Mapping, QueryCompiler, RefBinder, RowReader, Schema, SchemaDef, AggregateStatements, WriteCheck, WriteStep}
+import com.anjunar.scalaee.orm.core.{CollectionMapping, Codec, ColumnMapping, Compiled, CountingCompiled, EntityMapping, Mapping, QueryCompiler, RefBinder, RowReader, Schema, SchemaDef, AggregateStatements, WriteCheck, WriteStep}
 import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, Dialect, FailureKind, SqlFailure, Validator}
 import com.anjunar.scalaee.property.{Observable, Property, ReadOnlyListProperty, ReadOnlySetProperty}
 import com.anjunar.scalaee.property.resolution.PropertyResolver
@@ -503,7 +503,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val c = compilerOf(m).delete(Seq(p))
     checkOpen(s"delete ${m.descriptor.name}")
     val rows = run(c.sql, c.params.asInstanceOf[Seq[String]], deleteError)
-    if c.countRows then rows.size else rows.head.nn.toInt
+    if c.isInstanceOf[CountingCompiled] then rows.size else rows.head.nn.toInt
 
   private[orm] def compilerOf(m: EntityMapping): QueryCompiler = db.compiler(m)
   private[orm] def rootRow(m: EntityMapping, alias: String): String = db.statements(m).rootRowAt(alias)
@@ -545,7 +545,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   private[orm] def queryCount(c: Compiled): Long =
     val rows = runQuery(c, "count")
-    if c.countRows then rows.size.toLong else rows.head.nn.toLong
+    if c.isInstanceOf[CountingCompiled] then rows.size.toLong else rows.head.nn.toLong
 
   private[orm] def queryRows(c: Compiled): Vector[Vector[Json]] =
     runQuery(c, "select").map(r => rowReader.elements(r.nn))

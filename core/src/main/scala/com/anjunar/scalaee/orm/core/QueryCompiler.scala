@@ -7,10 +7,18 @@ import com.anjunar.scalaee.orm.*
 import com.anjunar.scalaee.orm.core.Mapping.quote
 import com.anjunar.scalaee.property.path.{Captured, PathScope, PathStep}
 
-/** A compiled statement: its text and its parameters as text (NULL as `null`), in `$n` order. `countRows`: a count is the
-  * number of rows it answers, not its one row's value (a dialect whose DML cannot sit in a CTE, 14.4).
+/** A compiled statement: its text and its parameters as text (NULL as `null`), in `$n` order.
+  *
+  * 1.1 keeps 1.0's shape, so that 1.1 links where 1.0 did (`apiCheck`, 14.7 D1): a third field would change the
+  * constructor, `apply` and `copy`, and TASTy-MiMa reported the generated `toString` missing in each variant with an
+  * explicit companion. So the counting statements are a subclass, [[CountingCompiled]], and the class is no longer final.
   */
-final case class Compiled(sql: String, params: Vector[String | Null], countRows: Boolean = false)
+case class Compiled(sql: String, params: Vector[String | Null])
+
+/** A statement whose count is the number of rows it answers, not its one row's value (a dialect whose DML cannot sit in a
+  * CTE, 14.4; SQLite's `update … returning 1`).
+  */
+private[orm] final class CountingCompiled(sql: String, params: Vector[String | Null]) extends Compiled(sql, params)
 
 /** PostgreSQL's rendering of captured queries (the leaves of [[SqlQueryCompiler]] as they are). */
 private[orm] final class PostgresQueryCompiler(root: EntityMapping, locales: Seq[String] = Nil) extends SqlQueryCompiler(root, locales)
