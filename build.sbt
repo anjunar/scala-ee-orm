@@ -291,7 +291,11 @@ lazy val policy = projectMatrix
   .settings(
     name                := "scala-ee-orm-policy",
     reflectionScope     := ReflectionScope.Annotated,
-    libraryDependencies += "com.anjunar" %% "scala-ee-property-policy" % propertyV
+    libraryDependencies ++= Seq(
+      "com.anjunar" %% "scala-ee-property-policy" % propertyV,
+      // OrmSharingFacts implements its PolicyFacts (1.1): the policy and CDI's api, no CDI runtime
+      "com.anjunar" %% "scala-ee-property-policy-cdi" % propertyV
+    )
   )
   .jvmPlatform(scalaVersions = Seq(scalaV), settings = apiBaselineSettings)
   .jsPlatform(scalaVersions = Seq(scalaV))

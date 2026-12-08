@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.50 · 8 December 2026**
+**Draft 0.51 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1027,7 +1027,7 @@ proxies and the resolver is still to be tested (P4-F1).
 | `scala-ee-orm-cdi`, `-validation` | JVM, Scala.js | Optional request session, `@Transactional`, save events (8.4) and validation hooks (8.3). **[V]** (E-O29) |
 | `scala-ee-orm-json-mapper` | JVM, Scala.js | Optional identity registration, resolver, view integration and proposed reference adapter (4.3.1). Depends on the mapper, which remains independent of ORM. **[V]** (E-O29) |
 | `scala-ee-orm-servlet` | JVM, Scala.js on Node.js | Optional request setup and cleanup (Servlet XR-S7). The servlet container stays independent of ORM. **[V]** (E-O29) |
-| `scala-ee-orm-policy` | JVM, Scala.js | Optional Property Policy adapter (policy XR-PP2): the sharing store and its loader, conditions as predicates and masked expressions, `Ref` as a reference wrapper. **[V]** (E-O31, `docs/pp4/report.md`) |
+| `scala-ee-orm-policy` | JVM, Scala.js | Optional Property Policy adapter (policy XR-PP2): the sharing store and its loader, conditions as predicates and masked expressions, `Ref` as a reference wrapper; since 1.1 `OrmSharingFacts`, the store as a `PolicyFacts` of `scala-ee-property-policy-cdi`. **[V]** (E-O31, `docs/pp4/report.md`, its section 5) |
 
 The execution boundary carries statement text, typed text parameters and text rows. The platform adapter
 also owns leasing and transaction control over the application's `DataSource` or `pg.Pool`. The shared core
@@ -1702,6 +1702,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.51 | 2026-12-08 | Property Policy's CDI module: `OrmSharingFacts` in `scala-ee-orm-policy` (10.2), `poc-tests` without its own policy beans (`docs/pp4/report.md` 5); header |
 | 0.50 | 2026-12-08 | WP13: `@Unique`, `@UniqueAcrossTenants`, composite `@Index`, `@Column(name, length, precision, scale)`, `@SchemaIds` (9); master on Reflection 1.1; extra indexes as no drift on request; widening of sizes; SQLite names a violated key; G2 line for keys; header |
 | 0.49 | 2026-12-08 | WP14: lifecycle callbacks `BeforeSave`, `BeforeDelete`, `AfterLoad` (4.3); G2 line for callbacks; header |
 | 0.48 | 2026-12-08 | WP15 (locks, ahead of WP13's rest at the coordinator's reorder): locking queries `forUpdate`, `skipLocked`, `noWait`, `lockTimeout`; `LockWait` for `get` and `find`; `LockNotAvailable`; the root row only; SQLite's semantics; G2 line for locks; header |

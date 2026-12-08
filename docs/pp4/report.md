@@ -75,3 +75,33 @@ Owner paths are resolved over the ORM's mapping of the query's root by member na
 ## 4. Open
 
 Nothing for 1.0 on the ORM's side. The policy's PP5 sets its budgets and records this phase in its own document.
+
+## 5. 1.1: on `scala-ee-property-policy-cdi`
+
+Draft 0.51, 8 December 2026, the coordinator's switch. The policy's own CDI module (A-P3, Q-PP9; Property 97dc159)
+replaces what `poc-tests` wrote for A-PP3: `PolicyBeans.scala` is gone. The module brings the request's
+`PolicyCaller`, set once by the authentication, and the request-scoped `PolicySession`. It makes the session from the
+application's one `Policy` bean and binds every `PolicyFacts` bean.
+
+The ORM's part is `OrmSharingFacts(fact, session)` in `scala-ee-orm-policy`. It is the store's loader
+(`PolicySharings.loader`) as a `PolicyFacts`, reading through the session `session()` answers when the policy loads.
+The application declares the bean:
+
+```scala
+@reflect @Singleton class Sharings(current: CurrentSession) extends OrmSharingFacts(Access.sharing, () => current.get)
+```
+
+Decisions (mine, recorded):
+* **No ready-made bean.** The policy compares facts by identity, and the fact `sharing` belongs to the application's
+  vocabulary (`PolicyDsl.sharing`). The ORM cannot name it, so it gives a class to extend, not a bean.
+* **In `scala-ee-orm-policy`, not in `scala-ee-orm-cdi`.** The class needs only the `PolicyFacts` trait. As a result,
+  `orm-policy` depends on `scala-ee-property-policy-cdi`, which brings the policy and CDI's api, no CDI runtime. Putting
+  it in `orm-cdi` instead would make every CDI application of the ORM depend on the policy.
+* **The ORM session is a function.** It is read at load time, so a singleton bean serves each request with its own
+  session (`CurrentSession`, the request's unit of work).
+
+`PolicyCdiSuite` (3) covers:
+* A-PP3 through the module's beans (the client proxy, the defaults and the generic methods, a condition as a query);
+* a sharing that the store changes, as the next request's session sees it: public, then shared with nobody, then shared
+  with one member;
+* without the ORM's bean, the policy's own failure: "no loader for the fact sharing".
