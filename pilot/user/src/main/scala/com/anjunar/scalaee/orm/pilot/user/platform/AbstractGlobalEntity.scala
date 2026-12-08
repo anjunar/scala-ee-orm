@@ -10,24 +10,20 @@ import com.anjunar.scalaee.property.Property
 
 /** The stand-in of the application's `AbstractGlobalEntity`. `id` and `version` are the ORM's (`Entity`, `Root`), so
   * their stable ids `0060340f` and `00917c88` have no member to sit on (F-UP7). `created` and `modified` are
-  * `LocalDateTime`s, `timestamp` as in the application (WP12, F-UP1). The database fills `created`; nothing fills
-  * `modified`, so [[Saving]] does what `@PreUpdate` did (A-O5, F-UP5).
+  * `LocalDateTime`s, `timestamp` as in the application (WP12, F-UP1). The database fills `created`; `modified` is
+  * set by `BeforeSave`, the ORM's `@PrePersist`/`@PreUpdate` (1.1, WP14, A-O5, F-UP5).
   */
-abstract class AbstractGlobalEntity extends Root:
+abstract class AbstractGlobalEntity extends Root with BeforeSave:
   @SchemaId("01795adf") @Generated val created = Property(AbstractGlobalEntity.Never)
   @SchemaId("01a86e8f") val modified           = Property(AbstractGlobalEntity.Never)
 
-  /** What `@PrePersist` and `@PreUpdate` did besides the timestamps; [[Saving.save]] calls it (A-O5). */
-  def beforeSave(): Unit = ()
+  /** Before every save that writes the aggregate: `modified` in microseconds, the database's precision, as the
+    * application truncates. A subclass adds its own work and calls this.
+    */
+  def beforeSave(inserting: Boolean): Unit =
+    modified.set(LocalDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS))
 
 object AbstractGlobalEntity:
   /** The value of a timestamp not written yet. */
   val Never: LocalDateTime = LocalDateTime.of(1970, 1, 1, 0, 0)
 
-/** The lifecycle callbacks the ORM does not have yet (A-O5): every save of the pilot goes through here. */
-object Saving:
-  def save[T <: AbstractGlobalEntity](root: T)(using s: Session): Boolean =
-    root.beforeSave()
-    // Microseconds, the database's precision, as the application truncates
-    root.modified.set(LocalDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS))
-    s.save(root)

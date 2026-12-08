@@ -5,7 +5,7 @@ import java.util.UUID
 
 import com.anjunar.scalaee.orm.*
 import com.anjunar.scalaee.orm.jdbc.JdbcSource
-import com.anjunar.scalaee.orm.pilot.user.platform.{Media, Saving, TenantTransaction}
+import com.anjunar.scalaee.orm.pilot.user.platform.{Media, TenantTransaction}
 import com.anjunar.scalaee.orm.pilot.user.security.{FlowPurpose, FlowToken, RegistrationRetentionWorker}
 import com.anjunar.scalaee.reflection.Reflection
 
@@ -43,7 +43,7 @@ class UserPilotSuite extends munit.FunSuite:
   /** The site's four roles, as the application seeds them. */
   private def roles(tenant: String): Unit = db.sessionIn(scope(tenant)):
     for n <- Seq(UserAdministration.Administrator, UserAdministration.Member, UserAdministration.Guest, UserAdministration.Newsletter) do
-      val r = Role(); r.name.set(n); r.description.set(s"The role $n"); Saving.save(r)
+      val r = Role(); r.name.set(n); r.description.set(s"The role $n"); Session.current.save(r)
 
   private def role(name: String)(using Session): Ref[Role] = Ref[Role](Role.named(name).id.get)
 
@@ -54,7 +54,7 @@ class UserPilotSuite extends munit.FunSuite:
     roleNames.foreach(n => credential.roles.add(role(n)))
     e.credentials.add(credential)
     u.emails.add(e)
-    Saving.save(u)
+    Session.current.save(u)
     u
 
   private def password(p: String = "secret-password") = { val c = PasswordCredential(); c.password.set(p); c }
@@ -76,8 +76,8 @@ class UserPilotSuite extends munit.FunSuite:
       val a = Address(); a.street.set("Hauptstraße"); a.number.set("1"); a.zipCode.set("10115"); a.country.set("DE")
       u.address.set(Some(a))
       u.membershipRoles.add(role(UserAdministration.Newsletter))
-      Saving.save(u)
-      assertEquals(u.nickNameKey.get, "ada", "the lifecycle callback's work, done by Saving (A-O5)")
+      Session.current.save(u)
+      assertEquals(u.nickNameKey.get, "ada", "the lifecycle callback's work, a BeforeSave (WP14, A-O5)")
       assert(u.created.get.isAfter(platform.AbstractGlobalEntity.Never), "created filled by the database and read back")
       u.id.get
     db.sessionIn(scope("site-a")):
@@ -97,7 +97,7 @@ class UserPilotSuite extends munit.FunSuite:
       assert(!User.nickNameTaken("ada", except = Some(u)))
       // removing an address removes its credentials (owned, two levels)
       u.emails.removeIf(_.value.get == "ada@twitch.example")
-      Saving.save(u)
+      Session.current.save(u)
     assertEquals(sql("""select dtype from "Core#Credential" c join "Core#Email" e on e.id = c.e_mail_id where e.user_id = $1::uuid""", id.toString),
       Vector("PasswordCredential"))
 
@@ -105,13 +105,13 @@ class UserPilotSuite extends munit.FunSuite:
     roles("site-b"); roles("site-c")
     val (mediaId, thumbId) = db.sessionIn(scope("site-b")):
       val s = Session.current
-      val thumb = Media(); thumb.name.set("t.jpg"); Saving.save(thumb)
-      val m = Media(); m.name.set("m.jpg"); m.thumbnail.set(Ref.of(thumb)); m.data.set(Deferred.of(Array[Byte](1, 2, 3))); Saving.save(m)
+      val thumb = Media(); thumb.name.set("t.jpg"); Session.current.save(thumb)
+      val m = Media(); m.name.set("m.jpg"); m.thumbnail.set(Ref.of(thumb)); m.data.set(Deferred.of(Array[Byte](1, 2, 3))); Session.current.save(m)
       val admin = account("Boss", "boss@example.org", password(), UserAdministration.Administrator)
-      admin.image.set(Ref.of(m)); Saving.save(admin)
+      admin.image.set(Ref.of(m)); Session.current.save(admin)
       account("Bob", "Bob@Example.org", passkey("pk-b"), UserAdministration.Member)
       val l = account("Locked", "locked@example.org", twitch("tw-b"), UserAdministration.Administrator)
-      UserAdministration.lock(l); Saving.save(l)
+      UserAdministration.lock(l); Session.current.save(l)
       (m.id.get, thumb.id.get)
     db.sessionIn(scope("site-c")):
       account("Carol", "carol@example.org", passkey("pk-c"), UserAdministration.Administrator)
@@ -154,7 +154,7 @@ class UserPilotSuite extends munit.FunSuite:
       UserAdministration.confirm(bert)
       assertEquals(UserAdministration.status(bert), UserAdministration.Status.Active)
       UserAdministration.grantAdministrator(bert)
-      Saving.save(bert)
+      Session.current.save(bert)
       assertEquals(UserAdministration.protectedFromDemotion(anna, Some(anna)).map(_.take(11)), Some("You cannot "))
       assertEquals(UserAdministration.protectedFromDemotion(anna, Some(bert), lockForMutation = true), None, "two administrators")
       // the role row is locked until the commit: another connection cannot take it
@@ -168,7 +168,7 @@ class UserPilotSuite extends munit.FunSuite:
       val s = Session.current
       val bert = s.get[User](b)
       assertEquals(UserAdministration.credentials(bert).map(_.authenticationVersion.get), Seq(2L), "two changes ended its sessions twice")
-      UserAdministration.revokeAdministrator(bert); Saving.save(bert)
+      UserAdministration.revokeAdministrator(bert); Session.current.save(bert)
       assertEquals(UserAdministration.roleNames(bert), Seq(UserAdministration.Member))
       val anna = s.get[User](a)
       assertEquals(UserAdministration.protectedFromDemotion(anna, Some(bert)), Some("The last active administrator must stay"))
@@ -179,13 +179,13 @@ class UserPilotSuite extends munit.FunSuite:
     val (uid, cid) = db.sessionIn(scope("site-e")):
       val u = account("Eve", "eve@example.org", password(), UserAdministration.Guest)
       val c = UserAdministration.credentials(u).head
-      Saving.save(FlowToken.issue(FlowPurpose.PasswordReset, u, c, "link-secret", now))
-      Saving.save(FlowToken.issue(FlowPurpose.EmailConfirmation, u, c, "123456", now))
-      Saving.save(FlowToken.issue(FlowPurpose.EmailConfirmation, u, c, "654321", now.minusSeconds(3 * 86400)))
+      Session.current.save(FlowToken.issue(FlowPurpose.PasswordReset, u, c, "link-secret", now))
+      Session.current.save(FlowToken.issue(FlowPurpose.EmailConfirmation, u, c, "123456", now))
+      Session.current.save(FlowToken.issue(FlowPurpose.EmailConfirmation, u, c, "654321", now.minusSeconds(3 * 86400)))
       (u.id.get, c.id.get)
     db.sessionIn(scope("site-f")):
       val u = account("Fay", "fay@example.org", password(), UserAdministration.Guest)
-      Saving.save(FlowToken.issue(FlowPurpose.EmailConfirmation, u, UserAdministration.credentials(u).head, "123456", now))
+      Session.current.save(FlowToken.issue(FlowPurpose.EmailConfirmation, u, UserAdministration.credentials(u).head, "123456", now))
     db.sessionIn(scope("site-e")):
       val s = Session.current
       val hash = security.FlowSecrets.hash("123456")
@@ -211,7 +211,7 @@ class UserPilotSuite extends munit.FunSuite:
     val (expired, referenced, fresh, member) = db.sessionIn(scope("site-g")):
       def reg(n: String) =
         val u = account(n, s"$n@example.org", password(), UserAdministration.Guest)
-        Saving.save(FlowToken.issue(FlowPurpose.EmailConfirmation, u, UserAdministration.credentials(u).head, n, now.minusSeconds(3 * 86400)))
+        Session.current.save(FlowToken.issue(FlowPurpose.EmailConfirmation, u, UserAdministration.credentials(u).head, n, now.minusSeconds(3 * 86400)))
         u.id.get
       (reg("old"), reg("bought"), reg("new"), account("member", "member@example.org", password(), UserAdministration.Member).id.get)
     // `created` is the database's (A-O5): age three of them by hand

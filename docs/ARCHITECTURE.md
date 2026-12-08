@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.48 · 8 December 2026**
+**Draft 0.49 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -448,6 +448,16 @@ version; `save` refuses that in 1.0 (Q-O3). What `save` does otherwise **[P]**:
 
 `save` returns the changes it wrote (entity, property, old value, new value). Domain events, an audit trail or an
 outbox row are built from that, not from listeners.
+
+**[V]** Lifecycle callbacks (1.1, WP14, D-S3): traits an entity mixes in, one method each (`Callbacks.scala`).
+`BeforeSave.beforeSave(inserting)` runs before step 1, on each owned entity the save inserts or changes and then on
+the root, last, whenever anything of the aggregate is written; the session finds them with the same diff it then makes
+again, so what they set is validated and written, and an unchanged aggregate gets no call and no statement. Only an
+aggregate with a `BeforeSave` class (its variants and owned entities included) pays the second diff.
+`BeforeDelete.beforeDelete()` runs on the root before `delete`; owned rows go by cascade without a call.
+`AfterLoad.afterLoad()` runs after a root or an owned entity is filled from a row (loads, queries, collections on
+access, refreshes, read-only sessions), after the snapshot: a column it sets is a change; `@Transient` state is not.
+Bulk statements (7.3) call nothing. `Wp14Suite`, G2 line `callbacks:` (`docs/wp14/report.md`).
 
 #### 4.3.1 Updating an aggregate from JSON
 
@@ -1681,6 +1691,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.49 | 2026-12-08 | WP14: lifecycle callbacks `BeforeSave`, `BeforeDelete`, `AfterLoad` (4.3); G2 line for callbacks; header |
 | 0.48 | 2026-12-08 | WP15 (locks, ahead of WP13's rest at the coordinator's reorder): locking queries `forUpdate`, `skipLocked`, `noWait`, `lockTimeout`; `LockWait` for `get` and `find`; `LockNotAvailable`; the root row only; SQLite's semantics; G2 line for locks; header |
 | 0.47 | 2026-12-08 | WP12b: `Deferred[T]` (3.4), columns no load selects, read on access; E-O44 (an update keeps sending every column); G2 lines for deferred values; header |
 | 0.46 | 2026-12-08 | WP11b: `ListProperty[Ref[T]]` as a link table with a position column, `@OrderColumn`; SQLite skips save steps with nothing to do; G2 lines for lists; header |

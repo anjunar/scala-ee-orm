@@ -90,6 +90,19 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
     try body(using s)
     finally s.close()
 
+  private val beforeSaves = mutable.HashMap.empty[String, Boolean]
+  private val beforeSaveDescriptor = Reflection.of[BeforeSave]
+
+  /** Whether a class of `base`'s aggregate (its variants and its owned entities' included) is a `BeforeSave` (1.1, WP14):
+    * only then does a save diff the aggregate once more before it writes.
+    */
+  private[orm] def hasBeforeSave(base: EntityMapping): Boolean = synchronized:
+    beforeSaves.getOrElseUpdate(base.descriptor.id.value, {
+      def withVariants(x: EntityMapping) = x +: x.variants
+      val all = withVariants(base).flatMap(x => x +: x.tree.flatMap(c => withVariants(c.element)))
+      all.exists(_.descriptor.isSubclassOf(beforeSaveDescriptor))
+    })
+
   /** The schema the mapping implies for the aggregates of `roots` (9); the schema module compares it with a database. */
   def schema(roots: ClassDescriptor[?]*): SchemaDef = synchronized(Schema.derive(mapping, roots, locales))
 
@@ -520,6 +533,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     if fresh then hookHolders(rowM, e)
     e.ormSnapshot = new EntitySnapshot(columnsOf(am, e), states, readOnly)
     byMapping.getOrElseUpdate(rowM.table, mutable.ArrayBuffer.empty) += e
+    e match
+      case a: AfterLoad => a.afterLoad() // after the snapshot (1.1, WP14)
+      case _            =>
 
   private def hydrateElement(m: EntityMapping, values: Vector[Json], root: Root): Entity =
     val am = classOf(m, values)
@@ -1205,6 +1221,22 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       case Seq(PathStep.Member(name)) => loadedValue(entity, name).asInstanceOf[Option[V]]
       case _ => throw new IllegalArgumentException(s"${path.render}: a path of one member, a column of the entity")
 
+  /** `BeforeSave` (1.1, WP14): the parts the save inserts or changes, then the root if anything changes; found by the
+    * same diff the save makes, before it.
+    */
+  private def beforeSave(root: Root): Unit =
+    val changes = pendingChanges(root).filter(_.kind != ChangeKind.Deleted)
+    if changes.nonEmpty then
+      val seen = new java.util.IdentityHashMap[Entity, Unit]()
+      for c <- changes; e <- c.entity if !(e eq root) && !seen.containsKey(e) do
+        seen.put(e, ())
+        e match
+          case b: BeforeSave => b.beforeSave(c.kind == ChangeKind.Inserted)
+          case _             =>
+      root match
+        case b: BeforeSave => b.beforeSave(snapshotOf(root) == null)
+        case _             =>
+
   /** Observers hear of the changes after the statement, or after the commit of the transaction they were made in (8.4). */
   private val committedChanges = mutable.ArrayBuffer.empty[Vector[EntityChange]]
 
@@ -1223,6 +1255,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         throw new IllegalArgumentException(s"saveAll takes roots of one type: ${m.descriptor.name} and ${r.getClass.getName}")
       if roots.map(_.id.get).distinct.size != roots.size then
         throw new IllegalArgumentException("saveAll was given a root twice")
+      if db.hasBeforeSave(m) then roots.foreach(beforeSave)
       if m.hasOwnerPointers then roots.foreach(r => checkOwners(mappingOf(r), r))
       roots.foreach(db.validator.validate)
       val stmts              = db.statements(m)
@@ -1370,6 +1403,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     checkOpen(s"delete ${root.id.get}")
     checkWritable("delete")
     val m = mappingOf(root)
+    root match
+      case b: BeforeDelete => b.beforeDelete() // 1.1, WP14
+      case _               =>
     val rows = run(db.statements(m).delete, Seq(root.id.get.toString, root.version.get.toString), deleteError)
     if rows.isEmpty then throw new StaleAggregate(m.descriptor.name, root.id.get, root.version.get, "another writer saved or deleted it")
     identity.remove((m.table, root.id.get))

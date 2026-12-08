@@ -85,6 +85,16 @@ final class CBlob extends Root:
   val name = Property("")
   val data = Property(Deferred.of(Array.emptyByteArray))
 
+// 1.1, WP14: lifecycle callbacks
+@Table("c_stamp")
+final class CStamp extends Root with BeforeSave with AfterLoad:
+  val title  = Property("")
+  val key    = Property("")
+  val saves  = Property(0)
+  @Transient var loaded = false
+  def beforeSave(inserting: Boolean): Unit = { key.set(title.get.toLowerCase); saves.set(saves.get + 1) }
+  def afterLoad(): Unit                    = loaded = true
+
 // 1.1, WP12: the new codecs, a converter, a JSON column, members left alone
 object CSecret extends ColumnConverter[String, String]:
   def toColumn(value: String): String   = value.reverse
@@ -103,7 +113,7 @@ final class CSample extends Root:
 
 object Conformance:
 
-  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder], Reflection.of[CNotice], Reflection.of[CTag], Reflection.of[CArticle], Reflection.of[CSample], Reflection.of[CBlob])
+  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder], Reflection.of[CNotice], Reflection.of[CTag], Reflection.of[CArticle], Reflection.of[CSample], Reflection.of[CBlob], Reflection.of[CStamp])
 
   /** Runs the slice against `source` in `dialect` (14.4), in a freshly created schema, and reports each observation
     * through `out`. Each dialect has its golden file: the statement counts differ (a SQLite save is several steps).
@@ -321,6 +331,18 @@ object Conformance:
         val set = s.saveChanges(b).flatMap(_.properties.map(_.property)).mkString(",")
         out(s"deferred: rename changes $renamed; set changes $set")
       db.session(out(s"deferred: read back ${Session.current.get[CBlob](id).data.get.get.mkString(",")}"))
+
+    // 1.1, WP14: lifecycle callbacks before a save and after a load
+    step("callbacks"):
+      val id = db.session:
+        val c = CStamp(); c.title.set("Hello"); Session.current.save(c); c.id.get
+      db.session:
+        val s = Session.current
+        val c = s.get[CStamp](id)
+        val loaded = c.loaded
+        val again  = s.save(c)
+        c.title.set("World"); s.save(c)
+        out(s"callbacks: loaded $loaded; key ${c.key.get}; unchanged saves $again; saves ${c.saves.get}")
 
     // 1.1, WP15: a locking query and a locking load; the locks, then the load
     step("locks"):

@@ -26,8 +26,10 @@ final class User extends AbstractEntity:
   val membershipRoles = SetProperty[Ref[Role]]()
   @SchemaId("7241b606") val locked             = Property(false)
 
-  /** The application's `@PrePersist @PreUpdate keyNickName` (A-O5, F-UP5). */
-  override def beforeSave(): Unit = nickNameKey.set(User.nickNameKey(nickName.get))
+  /** The application's `@PrePersist @PreUpdate keyNickName`, a `BeforeSave` since 1.1 (WP14, A-O5, F-UP5). */
+  override def beforeSave(inserting: Boolean): Unit =
+    super.beforeSave(inserting)
+    nickNameKey.set(User.nickNameKey(nickName.get))
 
 object User:
   /** Accounts that never confirmed their registration before `cutoff`, in id order after `after`. The application's

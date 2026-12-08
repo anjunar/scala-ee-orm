@@ -1,7 +1,6 @@
 package com.anjunar.scalaee.orm.pilot.user
 
 import com.anjunar.scalaee.orm.*
-import com.anjunar.scalaee.orm.pilot.user.platform.Saving
 
 /** What an administrator may do to another account. Every change ends the account's running sessions (their principal
   * carries a snapshot of the roles), and the site never loses its last active administrator.
