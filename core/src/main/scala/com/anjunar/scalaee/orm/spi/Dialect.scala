@@ -27,6 +27,10 @@ trait Dialect:
   /** Ids as the one parameter of `loadRoots` and of a load step (4.2). */
   def ids(ids: Iterable[java.util.UUID]): String
   def failure(f: SqlFailure): FailureKind
+  /** A violated unique key's table and columns, where the database names its columns and not the key (SQLite): the
+    * session finds the key's name in the mapping, for `UniqueViolation` (1.1, WP13). `None` where `f.constraint` names it.
+    */
+  def uniqueColumns(f: SqlFailure): Option[(String, Vector[String])] = None
   /** The statements that create `schema` in an empty database (9). */
   def create(schema: SchemaDef): Vector[String]
   /** Drops a table and what depends on it, if it exists. */

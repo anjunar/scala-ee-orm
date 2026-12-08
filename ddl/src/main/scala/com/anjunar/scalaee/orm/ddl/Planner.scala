@@ -32,7 +32,7 @@ object Op:
     def risk = Risk.Destructive; override def approval = Some(s"drop:$table.$column"); def describe = s"drop column $table.$column"
   final case class RenameColumn(table: String, from: String, column: String) extends Op:
     def risk = Risk.Locking; def describe = s"rename column $table.$from to $column"
-  /** A widening (`integer` to `bigint`); any other change of type is refused (`Planner.refusals`). */
+  /** A widening ([[Planner.widening]]); any other change of type is refused (`Planner.refusals`). */
   final case class ChangeType(table: String, column: String, from: String, to: String) extends Op:
     def risk = Risk.Locking; def describe = s"change type of $table.$column from $from to $to"
   final case class SetNotNull(table: String, column: String) extends Op:
@@ -71,10 +71,20 @@ object Planner:
 
   private def key(id: Option[String], name: String): String = id.fold("name:" + name)("id:" + _)
 
-  /** `integer` to `bigint`, the one widening of the mapping's types (`Int` to `Long`); `numeric` and text have no
-    * limits in the mapping.
+  /** The widenings of the mapping's types, each keeping every stored value: `integer` to `bigint` (`Int` to `Long`);
+    * since 1.1 (WP13) a sized text to a longer one or to `text`, a sized decimal to one of the same scale and no less
+    * precision or to `numeric`. A narrowing (to a size, or a smaller one) is refused: a manual migration.
     */
-  def widening(from: String, to: String): Boolean = (from, to) == ("integer", "bigint")
+  def widening(from: String, to: String): Boolean = (from, to) match
+    case ("integer", "bigint")                     => true
+    case (Planner.Varchar(a), "text")              => true
+    case (Planner.Varchar(a), Planner.Varchar(b))  => b.toInt > a.toInt
+    case (Planner.Decimal(_, _), "numeric")        => true
+    case (Planner.Decimal(p, s), Planner.Decimal(q, r)) => s == r && q.toInt > p.toInt
+    case _                                         => false
+
+  private val Varchar = """character varying\((\d+)\)""".r
+  private val Decimal = """numeric\((\d+),(\d+)\)""".r
 
   def apply(previous: SchemaDef, target: SchemaDef): Plan =
     val ops      = Vector.newBuilder[Op]

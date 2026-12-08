@@ -20,6 +20,7 @@ import com.anjunar.scalaee.reflection.ClassDescriptor
   * @param hooks                code for data changes a backfill cannot express ([[Hook]])
   * @param checkLive            the live database is checked against the last applied model (against the target for an
   *                             adoption or a manual migration, [[Drift]]); a difference blocks the migration
+  * @param extraIndexes         indexes the live database has beyond the model's are no drift (1.1, WP13)
   */
 final case class MigrationOptions(
     approvals: Set[String] = Set.empty,
@@ -28,7 +29,8 @@ final case class MigrationOptions(
     discardIfBlocked: Boolean = false,
     backfills: Seq[Backfill] = Nil,
     hooks: Seq[Hook] = Nil,
-    checkLive: Boolean = true
+    checkLive: Boolean = true,
+    extraIndexes: Boolean = false
 )
 
 enum MigrationStatus:
@@ -139,12 +141,13 @@ final class DdlManager(db: Database, backend: DdlBackend = DdlBackend.postgresql
     finally c.release(false)
 
   /** What differs between the live database and the last applied model (empty without a history), [[Drift]]. */
-  def drift(): Vector[String] =
+  def drift(extraIndexes: Boolean = false): Vector[String] =
     val c = db.source.lease()
-    try readHistory(c).lastOption.fold(Vector.empty)(r => driftOf(c, Model.decode(r.model)))
+    try readHistory(c).lastOption.fold(Vector.empty)(r => driftOf(c, Model.decode(r.model), extraIndexes))
     finally c.release(false)
 
-  private def driftOf(c: DbConnection, model: SchemaDef): Vector[String] = Drift(backend.comparable(model), backend.live(c))
+  private def driftOf(c: DbConnection, model: SchemaDef, extraIndexes: Boolean): Vector[String] =
+    Drift(backend.comparable(model), backend.live(c), extraIndexes)
 
   private def run(c: DbConnection, sql: String, params: Seq[String] = Nil): Vector[String | Null] =
     try c.query(sql, params)
@@ -223,7 +226,7 @@ final class DdlManager(db: Database, backend: DdlBackend = DdlBackend.postgresql
     /** The live database against `model`, as blockers. */
     def live(model: SchemaDef, what: String): Vector[String] =
       if !options.checkLive then Vector.empty
-      else driftOf(c, model).map(d => s"the database differs from $what: $d (checkLive = false skips the check)")
+      else driftOf(c, model, options.extraIndexes).map(d => s"the database differs from $what: $d (checkLive = false skips the check)")
     def withLive(d: Decision, model: SchemaDef, what: String): Decision =
       val drift = live(model, what)
       if drift.isEmpty then d else d.copy(plan = d.plan.copy(blockers = d.plan.blockers ++ drift))

@@ -13,14 +13,15 @@ import com.anjunar.scalaee.property.Property
   * The application references the credential (`@ManyToOne credential`, a foreign key into `Core#Credential`). A
   * credential is owned by an address owned by an account, and a `Ref` points at roots only (3.2): the token holds the
   * account as a reference and the credential's id as a plain value, without a foreign key (F-UP3). The two indexes are
-  * single-column: `@Index` cannot span `purpose, secret_hash` (A-O4, F-UP6).
+  * the application's, composite on the class since 1.1 (WP13, A-O4, F-UP6), named as the database has them.
   */
 @Table("Security#FlowToken") @SchemaId("7437d227")
+@Index("", "purpose", "secretHash") @Index("", "credential", "purpose")
 final class FlowToken extends AbstractEntity:
-  @SchemaId("747a4760") val purpose                                   = Property(FlowPurpose.EmailConfirmation)
+  @SchemaId("747a4760") @Length(40) val purpose                        = Property(FlowPurpose.EmailConfirmation)
   val user                                                            = Property(Ref.empty[User])
-  @SchemaId("74eabe60") @Column("credential_id") @Index val credential = Property(new UUID(0L, 0L))
-  @SchemaId("75777e7c") @Index val secretHash                         = Property("")
+  @SchemaId("74eabe60") @Column("credential_id") val credential        = Property(new UUID(0L, 0L))
+  @SchemaId("75777e7c") @Length(64) val secretHash                      = Property("")
   @SchemaId("75e6dc88") val expiresAt                                 = Property(LocalDateTime.of(1970, 1, 1, 0, 0))
   @SchemaId("77045f5a") val usedAt                                    = Property(Option.empty[LocalDateTime])
 

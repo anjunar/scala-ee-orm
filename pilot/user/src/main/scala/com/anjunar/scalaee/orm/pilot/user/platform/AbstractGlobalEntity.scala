@@ -8,11 +8,12 @@ import com.anjunar.scalaee.property.Property
 // The second pilot (pilot/README.md, A-O7): the user feature of anjunar-stack on Scala EE ORM. A copy, the application
 // stays as it is; original/ holds the files it comes from, user.patch the difference.
 
-/** The stand-in of the application's `AbstractGlobalEntity`. `id` and `version` are the ORM's (`Entity`, `Root`), so
-  * their stable ids `0060340f` and `00917c88` have no member to sit on (F-UP7). `created` and `modified` are
-  * `LocalDateTime`s, `timestamp` as in the application (WP12, F-UP1). The database fills `created`; `modified` is
-  * set by `BeforeSave`, the ORM's `@PrePersist`/`@PreUpdate` (1.1, WP14, A-O5, F-UP5).
+/** The stand-in of the application's `AbstractGlobalEntity`. `id` and `version` are the ORM's (`Entity`, `Root`): their
+  * stable ids `0060340f` and `00917c88` sit on the class, `@SchemaIds` (1.1, WP13, A-O11, F-UP7). `created` and
+  * `modified` are `LocalDateTime`s, `timestamp` as in the application (WP12, F-UP1). The database fills `created`;
+  * `modified` is set by `BeforeSave`, the ORM's `@PrePersist`/`@PreUpdate` (1.1, WP14, A-O5, F-UP5).
   */
+@SchemaIds(id = "0060340f", version = "00917c88")
 abstract class AbstractGlobalEntity extends Root with BeforeSave:
   @SchemaId("01795adf") @Generated val created = Property(AbstractGlobalEntity.Never)
   @SchemaId("01a86e8f") val modified           = Property(AbstractGlobalEntity.Never)

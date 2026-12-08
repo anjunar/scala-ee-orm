@@ -10,7 +10,7 @@ import com.anjunar.scalaee.property.Property
   */
 @SchemaId("5778869d") @Discriminator("WebAuthnCredential")
 final class WebAuthnCredential extends Credential:
-  @SchemaId("57ea2841") @Column("credential_id") val credentialId = Property("")
+  @SchemaId("57ea2841") @Column("credential_id") @Length(255) @Unique val credentialId = Property("")
   @SchemaId("58790970") val publicKey          = Property(Array.emptyByteArray)
   @SchemaId("5a7f35ca") val publicKeyAlgorithm = Property(Option.empty[Long])
   @SchemaId("5aab13d9") val counter            = Property(Option.empty[Long])

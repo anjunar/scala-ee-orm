@@ -114,7 +114,7 @@ private[orm] object SqliteDdl extends DdlBackend:
           s"${if c.nullable then "" else " not null"}${default.fold("")(d => s" default $d")}")
       case Op.DropColumn(t, c)                => Vector(s"alter table ${quote(t)} drop column ${quote(c)}")
       case Op.RenameColumn(t, from, to)       => Vector(s"alter table ${quote(t)} rename column ${quote(from)} to ${quote(to)}")
-      case _: Op.ChangeType                   => Vector.empty // integer to bigint: both are SQLite's integer
+      case _: Op.ChangeType                   => Vector.empty // a widening: integer to bigint, a size of text or decimal: the same SQLite type
       case _: Op.RenameConstraint             => Vector.empty // a name inside the table's text; SQLite does not use it
       case Op.CreateIndex(t, i)               => Vector(Schema.createIndex(t, i))
       case Op.DropIndex(_, i)                 => Vector(s"drop index ${quote(i)}")

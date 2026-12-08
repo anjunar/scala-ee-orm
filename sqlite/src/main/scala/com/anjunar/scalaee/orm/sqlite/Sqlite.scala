@@ -126,4 +126,14 @@ private[orm] object SqliteDialect extends Dialect:
 
   def create(schema: SchemaDef): Vector[String] = Sqlite.create(schema)
 
+  private val UniqueFailed = """UNIQUE constraint failed: ([^)\r\n]+)""".r.unanchored
+
+  /** SQLite's message names the columns, `UNIQUE constraint failed: t.a, t.b`. */
+  override def uniqueColumns(f: SqlFailure): Option[(String, Vector[String])] =
+    String.valueOf(f.getMessage) match
+      case UniqueFailed(list) =>
+        val cols = list.trim.split(", ").toVector.map(s => s.splitAt(s.indexOf('.')))
+        if cols.isEmpty || cols.exists(_._1.isEmpty) || cols.map(_._1).distinct.size != 1 then None
+        else Some((cols.head._1, cols.map(_._2.drop(1))))
+      case _ => None
   def dropTable(table: String): String = s"drop table if exists ${quote(table)}"

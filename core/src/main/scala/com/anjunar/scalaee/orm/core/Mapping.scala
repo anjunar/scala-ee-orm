@@ -26,6 +26,9 @@ final class Mapping(val resolver: PropertyResolver):
         m.complete()
         m
 
+  /** The mappings derived so far. */
+  private[orm] def known: Vector[EntityMapping] = byClass.values.toVector
+
   def of(symbol: SymbolId): EntityMapping =
     of(Reflection.registry.bySymbol(symbol).getOrElse(throw new MappingException(s"${symbol.value} is not described by Reflection")))
 

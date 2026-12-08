@@ -299,7 +299,10 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       statementNanos += System.nanoTime() - t0
 
   private def defaultError(f: SqlFailure): Throwable = db.dialect.failure(f) match
-    case FailureKind.Unique => new UniqueViolation(f.constraint.getOrElse("?"), f)
+    case FailureKind.Unique =>
+      val named = f.constraint.orElse(db.dialect.uniqueColumns(f).flatMap((t, cols) =>
+        db.synchronized(Schema.uniqueKeyOn(db.mapping, t, cols, db.locales))))
+      new UniqueViolation(named.getOrElse("?"), f)
     case FailureKind.LockNotAvailable => new LockNotAvailable("?", f)
     case _                  => new DatabaseError(f.sqlState, f.getMessage, f)
 

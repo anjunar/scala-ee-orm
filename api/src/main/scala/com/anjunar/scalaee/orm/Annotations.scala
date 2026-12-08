@@ -10,6 +10,17 @@ import com.anjunar.scalaee.reflection.annotation.reflect
 /** The column of a member, where the snake-case member name (or `<member>_id` for a reference) is not it (3.6). */
 @reflect final class Column(val name: String) extends StaticAnnotation
 
+/** A text member's column holds at most `length` characters: `character varying(length)` (1.1, WP13, A-O4; JPA's
+  * `@Column(length)`). PostgreSQL enforces it; SQLite stores text of any length.
+  */
+@reflect final class Length(val length: Int) extends StaticAnnotation
+
+/** A decimal member's column holds `precision` digits, `scale` of them after the point: `numeric(precision,scale)` (1.1,
+  * WP13, A-O4; JPA's `@Column(precision, scale)`). PostgreSQL rounds to the scale and refuses more digits; SQLite keeps
+  * the number's text.
+  */
+@reflect final class Precision(val precision: Int, val scale: Int = 0) extends StaticAnnotation
+
 /** How many owners one load step serves (4.2, Q-O14): on a collection member, the same collection of up to `size`
   * owners of the session that still have it unloaded; on a root class, up to `size` references to it (`Ref.get`).
   * Without it the session's `defaultBatchSize`, 1 unless set. Hibernate's `@BatchSize`.
@@ -31,8 +42,29 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   */
 @reflect final class SchemaId(val id: String) extends StaticAnnotation
 
-/** An index on the member's column (9), beside those the schema module derives for foreign keys. */
-@reflect final class Index() extends StaticAnnotation
+/** An index (9), beside those the schema module derives for foreign keys. On a member: on its column. On a class
+  * (1.1, WP13, A-O4): on the columns of `members`, in that order, each a member's name or a column of the table
+  * (`tenant`, an owner's column, `position`); a class may carry several. `name`: the index's, where the derived
+  * `<table>_<columns>_idx` is not it.
+  */
+@reflect final class Index(val name: String, val members: String*) extends StaticAnnotation:
+  def this() = this("")
+
+/** A unique key (1.1, WP13, A-O4). On a member: its column. On a class: the columns of `members`, as for [[Index]]; a
+  * class may carry several. On a tenant's table (8.1) the key leads with the tenant column: unique within a tenant.
+  * `name`: the constraint's, where the derived `<table>_<columns>_key` is not it; a [[UniqueViolation]] names it.
+  */
+@reflect final class Unique(val name: String = "", val members: String*) extends StaticAnnotation
+
+/** A unique key as [[Unique]], on a tenant's table across its tenants: the columns alone, without the tenant (1.1, WP13),
+  * as the application's keys on a foreign key (`purchase_id`) or a token's hash. On another table it is [[Unique]].
+  */
+@reflect final class UniqueAcrossTenants(val name: String = "", val members: String*) extends StaticAnnotation
+
+/** The stable ids (9) of the columns a class does not declare (1.1, WP13, A-O11): its `id` and a root's `version`, which
+  * the ORM's base classes hold. On the class or a class it extends; an empty id is none.
+  */
+@reflect final class SchemaIds(val id: String = "", val version: String = "") extends StaticAnnotation
 
 /** A root whose aggregate belongs to a tenant (8.1): on the root class or a class it extends. Every table of the
   * aggregate gets a `tenant` column; the session's tenant is written on insert and constrains every load, save, delete

@@ -18,7 +18,10 @@ final case class Change(kind: String, subject: String, sql: Vector[String], safe
   */
 object SchemaDiff:
 
-  def apply(expected: SchemaDef, actual: SchemaDef): Vector[Change] =
+  def apply(expected: SchemaDef, actual: SchemaDef): Vector[Change] = apply(expected, actual, keepExtraIndexes = false)
+
+  /** `keepExtraIndexes`: an index the database has beyond the mapping's is kept, not dropped (1.1, WP13). */
+  def apply(expected: SchemaDef, actual: SchemaDef, keepExtraIndexes: Boolean): Vector[Change] =
     val out = Vector.newBuilder[Change]
     for t <- expected.tables do
       val byId   = t.id.flatMap(id => actual.tables.find(_.id.contains(id)))
@@ -29,7 +32,7 @@ object SchemaDiff:
           if a.name != t.name then
             out += Change("rename table", s"${a.name} to ${t.name}",
               Vector(s"alter table ${quote(a.name)} rename to ${quote(t.name)}"), safe = true, 0)
-          out ++= table(t, a)
+          out ++= table(t, a, keepExtraIndexes)
     out.result().sortBy(_.phase)
 
   private def create(t: TableDef): Vector[Change] =
@@ -41,7 +44,7 @@ object SchemaDiff:
       t.indexes.map(i => Change("create index", s"${t.name}.${i.name}", Vector(Schema.createIndex(t.name, i)), safe = true, 5)) ++
       Schema.comments(t).map(sql => Change("set id", t.name, Vector(sql), safe = true, 6))
 
-  private def table(t: TableDef, a: TableDef): Vector[Change] =
+  private def table(t: TableDef, a: TableDef, keepExtraIndexes: Boolean): Vector[Change] =
     val out   = Vector.newBuilder[Change]
     val tq    = quote(t.name)
     // columns: by id, then by name
@@ -124,6 +127,6 @@ object SchemaDiff:
                 Vector(s"alter index ${quote(x.name)} rename to ${quote(i.name)}"), safe = true, 5)
             case None =>
               out += Change("create index", s"${t.name}.${i.name}", Vector(Schema.createIndex(t.name, i)), safe = true, 5)
-    for x <- a.indexes if !takenI(x.name) do
+    for x <- a.indexes if !takenI(x.name) && !keepExtraIndexes do
       out += Change("drop index", s"${t.name}.${x.name}", Vector(s"drop index ${quote(x.name)}"), safe = false, 7)
     out.result()

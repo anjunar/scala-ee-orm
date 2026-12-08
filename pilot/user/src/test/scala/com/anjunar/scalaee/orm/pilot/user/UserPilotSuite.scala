@@ -245,9 +245,32 @@ class UserPilotSuite extends munit.FunSuite:
     assertEquals(schema.table("Core#UserInfo").get.column("user_id").isDefined, true, "info_id on the user in the application (F-UP15)")
     val diff = com.anjunar.scalaee.orm.schema.SchemaDiff(schema, com.anjunar.scalaee.orm.schema.Catalog.read(source))
     assertEquals(diff, Vector.empty, "the database as derived")
-    // the application's unique keys, by hand (A-O4): the diff of the ORM's schema against the database then
-    sql("""create unique index uq_user_tenant_nick_name_key on "Core#User" (tenant, nick_name_key)""")
-    val withUnique = com.anjunar.scalaee.orm.schema.SchemaDiff(schema, com.anjunar.scalaee.orm.schema.Catalog.read(source))
-    sql("""drop index uq_user_tenant_nick_name_key""")
-    assertEquals(withUnique.map(_.toString), Vector("UNSAFE drop index Core#User.uq_user_tenant_nick_name_key"),
-      "an index the application adds is drift to the ORM: A-O4 must keep it")
+    // the application's six unique keys and two composite indexes, by the database's names (WP13, F-UP6); not the
+    // tenant key (8.1) and a one-to-one owner's (3.1)
+    val keys = schema.tables.flatMap(t => t.constraints.filter(_.kind == com.anjunar.scalaee.orm.core.ConstraintKind.Unique)
+      .filterNot(k => k.columns == Vector("tenant", "id") || k.columns == Vector("user_id")).map(k => s"${k.name} (${k.columns.mkString(", ")})")).sorted
+    assertEquals(keys, Vector(
+      "Core#Credential_tenant_credential_id_key (tenant, credential_id)",
+      "Core#Credential_tenant_google_subject_key (tenant, google_subject)",
+      "Core#Credential_tenant_twitch_user_id_key (tenant, twitch_user_id)",
+      "Core#Email_tenant_value_key (tenant, value)",
+      "Core#Role_tenant_name_key (tenant, name)",
+      "Core#User_tenant_nick_name_key_key (tenant, nick_name_key)"))
+    assertEquals(schema.table("Security#FlowToken").get.indexes.map(i => s"${i.name} (${i.columns.mkString(", ")})").sorted, Vector(
+      "Security#FlowToken_credential_id_purpose_idx (credential_id, purpose)",
+      "Security#FlowToken_purpose_secret_hash_idx (purpose, secret_hash)",
+      "Security#FlowToken_user_id_idx (tenant, user_id)"))
+    assertEquals(user.column("nick_name").map(_.sqlType), Some("character varying(80)"), "@Length as in the application")
+    assertEquals((user.column("id").flatMap(_.id), user.column("version").flatMap(_.id)), (Some("0060340f"), Some("00917c88")),
+      "the inherited columns' stable ids (F-UP7)")
+    // a violated key names it, as the database has it
+    db.sessionIn(scope("site-k")):
+      val r = Role(); r.name.set("Twice"); Saving.save(r)
+    assertEquals(intercept[UniqueViolation](db.sessionIn(scope("site-k")) { val r = Role(); r.name.set("Twice"); Saving.save(r) }).constraint,
+      "Core#Role_tenant_name_key")
+    // an index the operator adds is drift unless the diff keeps it (WP13, F-UP6)
+    sql("""create index ops_user_locked on "Core#User" (locked)""")
+    val withExtra = com.anjunar.scalaee.orm.schema.Catalog.read(source)
+    sql("""drop index ops_user_locked""")
+    assertEquals(com.anjunar.scalaee.orm.schema.SchemaDiff(schema, withExtra).map(_.toString), Vector("UNSAFE drop index Core#User.ops_user_locked"))
+    assertEquals(com.anjunar.scalaee.orm.schema.SchemaDiff(schema, withExtra, keepExtraIndexes = true), Vector.empty)

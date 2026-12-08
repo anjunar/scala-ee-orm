@@ -1,6 +1,6 @@
 package com.anjunar.scalaee.orm.core
 
-import com.anjunar.scalaee.orm.{Index, MappingException, SchemaId}
+import com.anjunar.scalaee.orm.{Index, Length, MappingException, Precision, SchemaId, SchemaIds, Unique, UniqueAcrossTenants}
 import com.anjunar.scalaee.orm.core.Mapping.quote
 import com.anjunar.scalaee.property.resolution.LogicalProperty
 import com.anjunar.scalaee.reflection.ClassDescriptor
@@ -148,12 +148,25 @@ object Schema:
   private def annotation[A](p: LogicalProperty[Any])(using ct: scala.reflect.ClassTag[A]): Option[A] =
     p.annotations.iterator.flatMap(_.instance).collectFirst { case a: A => a }
 
+  /** The name of the unique key (or primary key) of `table` on exactly `columns`, among the mappings derived so far:
+    * for a database that names only the columns (1.1, WP13).
+    */
+  private[orm] def uniqueKeyOn(mapping: Mapping, table: String, columns: Vector[String], locales: Seq[String]): Option[String] =
+    mapping.known.iterator.filter(_.table == table)
+      .flatMap(m => scala.util.Try(this.table(mapping, m, locales)).toOption)
+      .flatMap(_.constraints.find(k => (k.kind == ConstraintKind.Unique || k.kind == ConstraintKind.PrimaryKey) &&
+        k.columns.toSet == columns.toSet && k.columns.size == columns.size).map(_.name))
+      .nextOption()
+
   private def table(mapping: Mapping, e: EntityMapping, locales: Seq[String]): TableDef =
     val t        = e.table
     val cls      = e.descriptor.name
     val parent   = e.parent
-    val idCol    = ColumnDef(e.id.column, "uuid", nullable = false, None, None, s"$cls.id")
-    val version  = e.version.map(v => ColumnDef(v.column, "bigint", nullable = false, None, None, s"$cls.version")).toVector
+    // the stable ids of the ORM's own columns, on the class or a base (WP13, A-O11)
+    val keyIds   = e.descriptor.annotation[SchemaIds]
+    val idCol    = ColumnDef(e.id.column, "uuid", nullable = false, None, keyIds.map(_.id).filter(_.nonEmpty), s"$cls.id")
+    val version  = e.version.map(v => ColumnDef(v.column, "bigint", nullable = false, None,
+      keyIds.map(_.version).filter(_.nonEmpty), s"$cls.version")).toVector
     val tenant   = e.tenantScoped
     val tenantCol = if tenant then Vector(ColumnDef(Statements.TenantColumn, "text", nullable = false, None, None, s"$cls (8.1)")) else Vector.empty
     val disc     = e.discriminatorColumn.toVector.map(d => ColumnDef(d, "text", nullable = false, None, None, s"$cls (3.5)"))
@@ -162,7 +175,7 @@ object Schema:
     val data = e.data.map { c =>
       val default = if c.generated && (c.codec.sqlType == "timestamptz" || c.codec.sqlType == "timestamp") then Some("now()") else None
       // a localized text is a jsonb object by locale (8.2); a column only some variants have is nullable (3.5)
-      val sqlType  = if c.localized then "jsonb" else canonical(c.codec.sqlType)
+      val sqlType  = if c.localized then "jsonb" else sized(c, canonical(c.codec.sqlType), s"$cls.${c.name}")
       val nullable = c.codec.nullable || !e.ownsColumn(c.column)
       ColumnDef(c.column, sqlType, nullable, default, annotation[SchemaId](c.property).map(_.id), s"$cls.${c.name}")
     }
@@ -213,13 +226,53 @@ object Schema:
     val leading = ownership.filter(_.kind == ConstraintKind.Unique).map(_.columns.head).toSet
     val fkIdx = (ownership ++ references).filter(_.kind == ConstraintKind.ForeignKey).map(_.columns)
       .filterNot(cols => leading(cols.last)).map(cols => IndexDef(name(t, cols.last, "idx"), cols))
-    val asked = e.data.filter(c => annotation[Index](c.property).isDefined).map(_.column)
-      .filterNot(col => fkIdx.exists(_.columns.last == col))
-      .map(col => IndexDef(name(t, col, "idx"), Vector(col)))
+    val asked = e.data.flatMap(c => annotation[Index](c.property).map(i => (c.column, i.name)))
+      .filterNot((col, _) => fkIdx.exists(_.columns.last == col))
+      .map((col, n) => IndexDef(if n.nonEmpty then n else name(t, col, "idx"), Vector(col)))
+    // a class's composite indexes and unique keys (WP13, A-O4): members by name, or columns of the table
+    def resolve(what: String, members: Seq[String]): Vector[String] =
+      if members.isEmpty then throw new MappingException(s"$cls: a class's $what names its members")
+      members.toVector.map(m => e.data.find(_.name == m).map(_.column).orElse(columns.find(_.name == m).map(_.name)).getOrElse(
+        throw new MappingException(s"$cls: the $what names $m, which is neither a member nor a column of $t")))
+    val classAnns = e.descriptor.annotations.iterator.flatMap(_.instance).toVector
+    val composite = classAnns.collect { case i: Index => i }.map { i =>
+      val cols = resolve("@Index", i.members)
+      IndexDef(if i.name.nonEmpty then i.name else name((t +: cols :+ "idx")*), cols)
+    }
+    def withTenant(cols: Vector[String]) = if tenant && !cols.contains(Statements.TenantColumn) then Statements.TenantColumn +: cols else cols
+    def uniqueKey(n: String, cols: Vector[String], src: String) =
+      ConstraintDef(if n.nonEmpty then n else name((t +: cols :+ "key")*), ConstraintKind.Unique, cols, source = src)
+    def onMember(c: ColumnMapping, what: String, n: String, members: Seq[String], key: Vector[String] => Vector[String]) =
+      if members.nonEmpty then throw new MappingException(s"$cls.${c.name}: $what on a member is its column; a composite key goes on the class")
+      uniqueKey(n, key(Vector(c.column)), s"$cls.${c.name}")
+    val uniques =
+      e.data.flatMap(c => annotation[Unique](c.property).map(u => onMember(c, "@Unique", u.name, u.members, withTenant))) ++
+        e.data.flatMap(c => annotation[UniqueAcrossTenants](c.property).map(u => onMember(c, "@UniqueAcrossTenants", u.name, u.members, identity))) ++
+        classAnns.collect { case u: Unique => u }.map(u => uniqueKey(u.name, withTenant(resolve("@Unique", u.members)), cls)) ++
+        classAnns.collect { case u: UniqueAcrossTenants => u }.map(u => uniqueKey(u.name, resolve("@UniqueAcrossTenants", u.members), cls))
     val byLocale = for c <- e.data if c.localized && c.localeIndexed; l <- locales yield
       IndexDef(name(t, c.column, l.map(ch => if ch.isLetterOrDigit then ch.toLower else '_'), "idx"), Vector(localeKeyOf(c.column, l)))
-    TableDef(t, e.descriptor.annotation[SchemaId].map(_.id), columns, (pk +: tenantKey) ++ ownership ++ references ++ discCheck ++ checks,
-      fkIdx ++ asked ++ byLocale, cls)
+    val constraints = (pk +: tenantKey) ++ ownership ++ uniques ++ references ++ discCheck ++ checks
+    for (n, k) <- constraints.groupBy(_.name).view.mapValues(_.size) if k > 1 do
+      throw new MappingException(s"$cls: two keys of $t are named $n")
+    TableDef(t, e.descriptor.annotation[SchemaId].map(_.id), columns, constraints, fkIdx ++ asked ++ composite ++ byLocale, cls)
+
+  /** A text column with `@Length(n)` is `character varying(n)`, a decimal one with `@Precision(p, s)` `numeric(p,s)`
+    * (WP13, A-O4), in PostgreSQL's canonical names.
+    */
+  private def sized(c: ColumnMapping, sqlType: String, where: String): String =
+    (annotation[Length](c.property), annotation[Precision](c.property)) match
+      case (None, None) => sqlType
+      case (Some(_), Some(_)) => throw new MappingException(s"$where: @Length and @Precision exclude each other")
+      case (Some(l), None) =>
+        if sqlType != "text" then throw new MappingException(s"$where: @Length is for a text member, not $sqlType")
+        if l.length <= 0 then throw new MappingException(s"$where: @Length(${l.length}) is not positive")
+        s"character varying(${l.length})"
+      case (None, Some(p)) =>
+        if sqlType != "numeric" then throw new MappingException(s"$where: @Precision is for a decimal member, not $sqlType")
+        if p.precision <= 0 || p.scale < 0 then throw new MappingException(s"$where: @Precision(${p.precision}, ${p.scale}) is out of range")
+        if p.scale > p.precision then throw new MappingException(s"$where: @Precision's scale ${p.scale} exceeds its precision ${p.precision}")
+        s"numeric(${p.precision},${p.scale})"
 
   /** The link table of a many-to-many member (1.1, WP11): the owner's and the target's keys, the tenant where the owner's
     * aggregate has one; its key is the pair, the owner's rows go with the owner (cascade), a linked target stays until

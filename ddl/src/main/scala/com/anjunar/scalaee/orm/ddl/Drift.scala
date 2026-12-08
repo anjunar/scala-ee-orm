@@ -8,14 +8,17 @@ import com.anjunar.scalaee.orm.core.{ConstraintKind, SchemaDef, TableDef}
   * columns. Not compared: names of keys and indexes, defaults, checks, stable ids, and tables outside the model.
   */
 object Drift:
-  def apply(expected: SchemaDef, live: SchemaDef): Vector[String] =
-    expected.tables.flatMap(t => live.table(t.name).fold(Vector(s"${t.name}: the table is missing"))(table(t, _)))
+  def apply(expected: SchemaDef, live: SchemaDef): Vector[String] = apply(expected, live, extraIndexes = false)
+
+  /** `extraIndexes`: indexes the database has beyond the model's are no drift (1.1, WP13): an operator's tuning. */
+  def apply(expected: SchemaDef, live: SchemaDef, extraIndexes: Boolean): Vector[String] =
+    expected.tables.flatMap(t => live.table(t.name).fold(Vector(s"${t.name}: the table is missing"))(table(t, _, extraIndexes)))
 
   private def keys(t: TableDef): Set[String] =
     t.constraints.filter(_.kind != ConstraintKind.Check)
       .map(k => s"${k.kind} (${k.columns.mkString(", ")})${k.references.fold("")(r => s" -> $r")}").toSet
 
-  private def table(e: TableDef, a: TableDef): Vector[String] =
+  private def table(e: TableDef, a: TableDef, extraIndexes: Boolean): Vector[String] =
     val n       = e.name
     val actual  = a.columns.map(c => c.name -> c).toMap
     val columns = e.columns.flatMap { c =>
@@ -31,4 +34,4 @@ object Drift:
     columns ++ extra ++
       (ek -- ak).toVector.sorted.map(k => s"$n: $k is missing") ++ (ak -- ek).toVector.sorted.map(k => s"$n: $k is not in the model") ++
       (ei -- ai).toVector.map(cs => s"$n: the index on (${cs.mkString(", ")}) is missing").sorted ++
-      (ai -- ei).toVector.map(cs => s"$n: the index on (${cs.mkString(", ")}) is not in the model").sorted
+      (if extraIndexes then Vector.empty else (ai -- ei).toVector.map(cs => s"$n: the index on (${cs.mkString(", ")}) is not in the model").sorted)

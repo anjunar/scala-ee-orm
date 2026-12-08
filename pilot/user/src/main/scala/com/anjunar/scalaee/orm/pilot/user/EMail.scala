@@ -6,12 +6,12 @@ import com.anjunar.scalaee.orm.*
 import com.anjunar.scalaee.property.{Property, SetProperty}
 
 /** An address of an account with the credentials that sign in through it: owned by the user, owning its credentials
-  * (3.1 rule 4). `value` is unique per site (`uq_email_tenant_value`, A-O4, F-UP6). The key to the user is the ORM's
+  * (3.1 rule 4). `value` is unique per site (`uq_email_tenant_value`, `@Unique` since 1.1, WP13, F-UP6). The key to the user is the ORM's
   * `user_id`; the `user` back-pointer waits for `@Owner` (F-UP13).
   */
 @Table("Core#Email") @SchemaId("5bafa1db")
 final class EMail extends Entity:
-  @SchemaId("5c89c831") val value       = Property("")
+  @SchemaId("5c89c831") @Length(255) @Unique val value = Property("")
   @SchemaId("5d3d2090") val credentials = SetProperty[Credential]()
 
 object EMail:

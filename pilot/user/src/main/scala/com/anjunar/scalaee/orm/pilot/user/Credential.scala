@@ -5,7 +5,8 @@ import com.anjunar.scalaee.orm.pilot.user.platform.Rows
 import com.anjunar.scalaee.property.{Property, SetProperty}
 
 /** A way to sign in, owned by an e-mail address: one table for every kind, told apart by `dtype` (3.5), the values the
-  * application's (the simple names). Its unique keys per site (Google subject, Twitch user, WebAuthn id) wait for A-O4.
+  * application's (the simple names). Its unique keys per site (Google subject, Twitch user, WebAuthn id) are `@Unique` on the
+  * variants' members since 1.1 (WP13, F-UP6): one key of the shared table each, led by the tenant.
   *
   * `roles` is a many-to-many (`@ManyToMany` to `Role` in the application): since 1.1 (WP11, A-O1, F-UP2) a
   * `SetProperty[Ref[Role]]` in the application's join table, by its names. The ORM's link table of a site's aggregate
