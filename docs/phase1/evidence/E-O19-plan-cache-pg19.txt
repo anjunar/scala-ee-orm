@@ -1,0 +1,23 @@
+E-O19: plan_cache_mode auto against force_generic_plan for the ORM's statements (docs/phase1/report.md 5)
+command: sbt --server -batch "pocTests/runMain com.anjunar.scalaee.orm.poc.planCacheBench 300 10 3000 1000" (forked JVM pinned to 0xFFFF; under LOADRUN.lock, 2026-12-08 06:36)
+load: another session's sbt build used about 2.6 cores during the run; the modes alternate per round (A/B), so drift hits both
+
+server: PostgreSQL 19.0 on x86_64-windows, compiled by msvc-19.44.35230, 64-bit
+java 25.0.4.1, aggregates 200, rounds 300, units per fresh connection 10, steady 3000
+unit = get + 3 load steps + save (3 levels changed); times in microseconds, mean over the rounds per execution index
+exec   unit auto unit generic   save auto save generic
+   1     50340.3      52805.7      3838.6       3863.7
+   2      3176.3       1517.4      2281.0        912.3
+   3      3058.1       1281.2      2188.8        802.6
+   4      2995.6       1292.1      2164.4        812.0
+   5      2994.3       1236.3      2165.5        782.6
+   6      3199.0       1249.7      2145.8        794.8
+   7      1617.0       1272.8       814.2        812.6
+   8      1603.1       1280.7       834.4        810.9
+   9      1554.1       1266.6       808.7        796.2
+  10      1567.1       1271.6       810.3        805.2
+auto                 first 5 units: mean 12512.9 us; units 6..10: mean  1908.1 us
+force_generic_plan   first 5 units: mean 11626.6 us; units 6..10: mean  1268.3 us
+steady state, one connection per mode, after 50 units:
+auto                 unit mean  1288.4 p50  1223.2 p99  2210.2 | save mean   567.4 p50   544.2 p99  1058.5
+force_generic_plan   unit mean   913.8 p50   897.7 p99  1328.2 | save mean   515.9 p50   511.4 p99   774.3

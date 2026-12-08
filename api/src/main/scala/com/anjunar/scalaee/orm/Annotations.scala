@@ -18,3 +18,9 @@ import com.anjunar.scalaee.reflection.annotation.reflect
 
 /** A column the database fills (a default, a generated column, a trigger): never sent, read back by the save (3.3). */
 @reflect final class Generated() extends StaticAnnotation
+
+/** A plain member whose class holds properties (3.4): its properties are columns of the owner's table, named
+  * `<member>_<column>`. The member is merged into, never replaced (Property 13.6), so it is a `val`. Its class needs
+  * `@reflect`.
+  */
+@reflect final class Embedded() extends StaticAnnotation

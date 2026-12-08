@@ -111,6 +111,7 @@ lazy val pocTests = projectMatrix
     reflectionScope     := ReflectionScope.Annotated,
     libraryDependencies += "org.scalameta" %% "munit" % munitV % Test,
     Test / fork         := true,
+    run / fork          := true,      // the benchmarks run in a JVM of their own, which can be pinned
     Test / parallelExecution := false
   )
   .jvmPlatform(scalaVersions = Seq(scalaV))

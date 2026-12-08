@@ -7,61 +7,16 @@ import com.anjunar.scalaee.orm.jdbc.JdbcSource
 import com.anjunar.scalaee.property.Property
 import com.anjunar.scalaee.reflection.Reflection
 
-/** AP0 on PostgreSQL 19 (docs/ap0/report.md): the Order slice through pgJDBC on the JVM. Needs the laboratory cluster
-  * (127.0.0.1:54329, user postgres, trust) or SCALA_EE_ORM_URL; creates the database `orm_ap0` if missing.
-  */
-class Ap0Suite extends munit.FunSuite:
-  private val server = sys.env.getOrElse("SCALA_EE_ORM_SERVER", "jdbc:postgresql://127.0.0.1:54329/")
-  private val url    = sys.env.getOrElse("SCALA_EE_ORM_URL", server + "orm_ap0?user=postgres")
-
-  private var source: JdbcSource = null
-  private var db: Database       = null
-
-  override def beforeAll(): Unit =
-    val admin = new JdbcSource(server + "postgres?user=postgres")
-    val c     = admin.lease()
-    if c.query("select datname from pg_database where datname = 'orm_ap0'", Nil).isEmpty then
-      c.query("create database orm_ap0", Nil)
-    c.release(false)
-    admin.close()
-    source = new JdbcSource(url)
-    db = new Database(source)
-    db.recreateSchema(Reflection.of[Manufacturer], Reflection.of[Product], Reflection.of[Customer], Reflection.of[Order])
-
-  override def afterAll(): Unit = source.close()
-
-  /** One raw statement, as another writer would send it. */
-  private def sql(text: String, params: String*): Vector[String | Null] =
-    val c = source.lease()
-    try c.query(text, params) finally c.release(false)
-
-  private def version(table: String, id: UUID): Long = sql(s"select version::text from $table where id = $$1::uuid", id.toString).head.nn.toLong
-
-  /** A fixture: `n` products of two manufacturers, a customer, and `orders` orders of `lines` lines each. */
-  private def fixture(orders: Int, lines: Int): (Seq[UUID], Seq[UUID]) = db.session:
-    val s      = Session.current
-    val makers = Seq("Acme", "Globex").map { n => val m = Manufacturer(); m.name.set(n); s.save(m); m }
-    val products = (1 to 10).map { i =>
-      val p = Product(); p.name.set(s"product $i"); p.price.set(BigDecimal(i) + BigDecimal("0.99"))
-      p.manufacturer.set(Ref.of(makers(i % 2))); s.save(p); p
-    }
-    val customer = Customer(); customer.name.set("Ada"); s.save(customer)
-    val ids = (1 to orders).map { o =>
-      val order = Order()
-      order.customer.set(Ref.of(customer))
-      for i <- 0 until lines do
-        val l = OrderLine(); l.product.set(Ref.of(products((o + i) % products.size))); l.quantity.set(i + 1)
-        order.lines.add(l)
-      s.save(order)
-      order.id.get
-    }
-    (ids, products.map(_.id.get))
+/** AP0 on PostgreSQL 19 (docs/ap0/report.md): the Order slice through pgJDBC on the JVM, and phase 1's first items. */
+class Ap0Suite extends LabSuite:
 
   test("the mapping: columns from the types, the snapshot slot is not a property"):
     val m = db.mappingOf(Reflection.of[Order])
     assertEquals(m.table, "orders")
     assertEquals(m.columns.map(_.column), Vector("id", "version", "status", "customer_id", "note", "created_at"))
-    assertEquals(m.collections.map(c => s"${c.name} -> ${c.element.table} by ${c.ownerColumn}"), Vector("lines -> order_line by order_id"))
+    assertEquals(m.tree.map(c => s"${c.path} -> ${c.element.table} by ${c.ownerColumn} as ${c.holding}"), Vector(
+      "Order.lines -> order_line by order_id as List", "OrderLine.discounts -> discount by order_line_id as Set",
+      "Order.shipment -> shipment by order_id as One", "Shipment.parcels -> parcel by shipment_id as List"))
     assertEquals(m.generated.map(_.column), Vector("created_at"))
     assert(m.model.property("ormSnapshot").isEmpty)
 
@@ -239,5 +194,108 @@ class Ap0Suite extends munit.FunSuite:
       assertEquals(version("orders", ids.head), 0L)
       s.transaction(s.save(order))
       assertEquals(version("orders", ids.head), 1L)
+
+  // ---- phase 1 (docs/phase1/report.md) -------------------------------------------------------------------------------
+
+  test("saveAll: three new orders in one statement, three changed ones in another"):
+    val (ids, products) = fixture(0, 0)
+    db.session:
+      val s      = Session.current
+      val orders = (1 to 3).map { i =>
+        val o = Order(); val l = OrderLine(); l.product.set(Ref(products(i))); l.quantity.set(i); o.lines.add(l); o
+      }
+      val before = s.statementCount
+      assertEquals(s.saveAll(orders), 3)
+      assertEquals(s.statementCount - before, 1)
+      assert(orders.forall(_.version.get == 0L))
+      assert(orders.forall(_.createdAt.get.isAfter(java.time.Instant.EPOCH)))
+      import s.loaded
+      for (o, i) <- orders.zipWithIndex do
+        o.note.set(Some(s"n$i"))
+        o.lines.loaded(0).quantity.set(10 + i)
+      assertEquals(s.saveAll(orders), 3)
+      assertEquals(s.statementCount - before, 2)
+      assert(orders.forall(_.version.get == 1L))
+      assertEquals(s.saveAll(orders), 0)
+      assertEquals(s.statementCount - before, 2)
+    val q = sql("select string_agg(l.quantity::text, ',' order by l.quantity) from order_line l join orders o on o.id = l.order_id where o.note like 'n%'")
+    assertEquals(q.head, "10,11,12")
+
+  test("saveAll is all or nothing: one stale root, StaleAggregate names it, nothing written"):
+    val (ids, _) = fixture(3, 1)
+    db.session:
+      val s      = Session.current
+      val orders = ids.map(id => s.get[Order](id))
+      sql("update orders set version = version + 1 where id = $1::uuid", ids(1).toString)
+      orders.foreach(_.note.set(Some("batch")))
+      val e = intercept[StaleAggregate](s.saveAll(orders))
+      assert(e.getMessage.contains(ids(1).toString), e.getMessage)
+      assertEquals(sql("select count(*)::text from orders where note = 'batch'").head, "0")
+      assertEquals(version("orders", ids(0)), 0L)
+
+  test("values: a set as text[], a map as jsonb, a list as text[]; masked updates touch only what changed"):
+    db.session:
+      val s = Session.current
+      val p = Product(); p.name.set("tagged"); p.tags.setAll(Seq("b", "a")); p.attributes.setAll(Seq("colour" -> "red", "size" -> "L"))
+      s.save(p)
+      val c = Customer(); c.name.set("Bob"); c.phones.setAll(Seq("+49 1", "+49 2")); s.save(c)
+      assertEquals(sql("select tags::text from product where id = $1::uuid", p.id.get.toString).head, "{a,b}")
+      assertEquals(sql("select attributes->>'colour' from product where id = $1::uuid", p.id.get.toString).head, "red")
+      sql("update product set name = 'renamed elsewhere' where id = $1::uuid", p.id.get.toString) // a column outside the mask
+      p.tags.add("c")
+      // the version guard would refuse a stale save; the name write above did not bump the version, so the mask shows
+      assert(s.save(p))
+      assertEquals(sql("select name || ' ' || tags::text from product where id = $1::uuid", p.id.get.toString).head, "renamed elsewhere {a,b,c}")
+    db.session:
+      val s = Session.current
+      val p = s.find[Product](UUID.fromString(sql("select id::text from product where tags @> '{c}'").head.nn)).get
+      assertEquals(p.tags.snapshot.toSet, Set("a", "b", "c"))
+      assertEquals(p.attributes.snapshot.toMap, Map("colour" -> "red", "size" -> "L"))
+      val c = s.find[Customer](UUID.fromString(sql("select id::text from customer where name = 'Bob'").head.nn)).get
+      assertEquals(c.phones.snapshot.toList, List("+49 1", "+49 2"))
+      c.phones.removeAt(0)
+      assert(s.save(c))
+      assert(!s.save(c))
+
+  test("refresh: the database's state overwrites the instance; collections unloaded again"):
+    val (ids, _) = fixture(1, 2)
+    db.session:
+      val s     = Session.current
+      import s.loaded
+      val order = s.get[Order](ids.head)
+      assertEquals(order.lines.loaded.size, 2)
+      order.note.set(Some("local"))
+      sql("update orders set note = 'theirs', version = version + 1 where id = $1::uuid", ids.head.toString)
+      sql("delete from order_line where order_id = $1::uuid and position = 1", ids.head.toString)
+      assert(s.refresh(order) eq order)
+      assertEquals(order.note.get, Some("theirs"))
+      assertEquals(order.version.get, 1L)
+      assertEquals(order.lines.size, 0)
+      assertEquals(order.lines.loaded.size, 1)
+      order.note.set(Some("mine"))
+      assert(s.save(order))
+      assertEquals(version("orders", ids.head), 2L)
+
+  test("retrying: a stale attempt runs the block again from the database's state"):
+    val (ids, _) = fixture(1, 1)
+    var attempts = 0
+    db.session:
+      val s = Session.current
+      s.retrying(3):
+        attempts += 1
+        val order = s.get[Order](ids.head)
+        if attempts == 1 then sql("update orders set version = version + 1 where id = $1::uuid", ids.head.toString)
+        order.note.set(Some(s"attempt $attempts"))
+        s.save(order)
+    assertEquals(attempts, 2)
+    assertEquals(sql("select note from orders where id = $1::uuid", ids.head.toString).head, "attempt 2")
+    intercept[StaleAggregate]:
+      db.session:
+        val s = Session.current
+        s.retrying(2):
+          val order = s.get[Order](ids.head)
+          sql("update orders set version = version + 1 where id = $1::uuid", ids.head.toString)
+          order.note.set(Some("never"))
+          s.save(order)
 
   extension [A](a: A) private def pipe[B](f: A => B): B = f(a)

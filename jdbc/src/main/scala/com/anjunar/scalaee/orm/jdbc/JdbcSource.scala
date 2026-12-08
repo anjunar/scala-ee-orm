@@ -7,8 +7,9 @@ import scala.collection.mutable
 
 import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, SqlFailure}
 
-/** The connection source over pgJDBC (10.2, `scala-ee-orm-jdbc`): a small pool of long-lived connections, so that
-  * PostgreSQL switches the save statements to their generic plan (5.5 point 3). Statements are prepared and cached by
+/** The connection source over pgJDBC (10.2, `scala-ee-orm-jdbc`): a small pool of long-lived connections that use
+  * the generic plan of every statement from its first execution (`plan_cache_mode`, 5.5 point 3, E-O19; an `options`
+  * property of the caller's replaces it). Statements are prepared and cached by
   * the driver (`prepareThreshold`); parameters are sent as untyped text and cast in the statement.
   */
 final class JdbcSource(url: String, properties: Properties = new Properties, maxIdle: Int = 8) extends ConnectionSource:
@@ -23,6 +24,9 @@ final class JdbcSource(url: String, properties: Properties = new Properties, max
     p.putAll(properties)
     p.putIfAbsent("stringtype", "unspecified")
     p.putIfAbsent("prepareThreshold", "1")
+    // The generic plan from the first execution (5.5 point 3, E-O19): the save of a deep aggregate costs about 2.2 ms
+    // while PostgreSQL plans its first five executions on a connection one by one, 0.8 ms with the generic plan.
+    p.putIfAbsent("options", "-c plan_cache_mode=force_generic_plan")
     val c = DriverManager.getConnection(url, p)
     c.setAutoCommit(true)
     c

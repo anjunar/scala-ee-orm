@@ -10,10 +10,9 @@ import com.anjunar.scalaee.property.resolution.{LogicalProperty, PropertyModel, 
 import com.anjunar.scalaee.reflection.{ClassDescriptor, ClassKind, EnumDescriptor, Reflection, SymbolId, Type}
 
 /** The relational mapping of entity classes (docs/ARCHITECTURE.md 3), derived from their types through Reflection and
-  * Property's resolution engine; annotations only deviate (3.6). AP0 covers the Order slice: scalar columns, `Option`
-  * for nullable ones, Scala 3 enums as text, references, owned entities in a `ListProperty` of a root (one level, see
-  * [[EntityMapping]]). Value arrays, `jsonb`, embedded classes, sets and maps of entities and inheritance are phase 1
-  * items not built here.
+  * Property's resolution engine; annotations only deviate (3.6). Phase 1: scalar columns, `Option` for
+  * nullable ones, Scala 3 enums as text, references, value arrays and `jsonb` maps (3.4), owned entities in lists, sets
+  * and `Property[Option[E]]` at any fixed depth (3.1). `@Embedded` classes as prefixed columns. Inheritance is not built yet.
   */
 final class Mapping(val resolver: PropertyResolver):
   private val byClass = mutable.HashMap.empty[String, EntityMapping]
@@ -161,26 +160,96 @@ object Codec:
       Some(new Reference(target, mapping))
     case _ => None
 
-/** A column of an entity's table. */
-final class ColumnMapping(val property: LogicalProperty.Scalar[Any], val column: String, val codec: Codec, val generated: Boolean):
-  def name: String        = property.name
-  def quoted: String      = Mapping.quote(column)
-  def read(entity: Any): Json = codec.encode(property.get(entity))
-  def write(entity: Any, value: Any): Unit = property.writable(entity).get.set(value)
+  /** `ListProperty[V]` or `SetProperty[V]` of values: an array column (3.4). A set's elements are sorted by their JSON
+    * text, so that a set compares equal whatever its order in memory.
+    */
+  final class ArrayOf(val element: Codec, sorted: Boolean) extends Codec:
+    def sqlType                    = element.sqlType + "[]"
+    def encode(v: Any): Json =
+      val items = v.asInstanceOf[Iterable[Any]].iterator.map(element.encode).toVector
+      Json.Arr(if sorted then items.sortBy(_.render) else items)
+    def decode(j: Json, r: RefBinder) = j match
+      case Json.Arr(items) => items.map(element.decode(_, r))
+      case Json.Null       => Vector.empty
+      case other           => throw new IllegalStateException(s"expected an array, got $other")
 
-/** An owned collection: the elements' table carries the owner's key and a `position` (3.1, 3.6). */
-final class CollectionMapping(val owner: EntityMapping, val property: LogicalProperty.ListOf[Any], elementSymbol: SymbolId, val batchSize: Option[Int]):
+  /** `MapProperty[String, V]` of values: one `jsonb` object (3.4). */
+  final class JsonbMap(val value: Codec) extends Codec:
+    def sqlType                    = "jsonb"
+    def encode(v: Any): Json =
+      new Json.Obj(v.asInstanceOf[collection.Map[Any, Any]].iterator.map((k, x) => k.asInstanceOf[String] -> value.encode(x)).toVector)
+    def decode(j: Json, r: RefBinder) = j match
+      case o: Json.Obj => o.fields.map((k, x) => k -> value.decode(x, r))
+      case Json.Null   => Vector.empty
+      case other       => throw new IllegalStateException(s"expected an object, got $other")
+
+/** A column of an entity's table: a scalar property, or a collection of values (an array, a `jsonb` map); `via` leads
+  * through `@Embedded` members to the object that holds the property (3.4).
+  */
+final class ColumnMapping(val property: LogicalProperty[Any], val column: String, val codec: Codec, val generated: Boolean,
+                          val via: Vector[LogicalProperty.Plain[Any]] = Vector.empty):
+  def name: String        = (via.map(_.name) :+ property.name).mkString(".")
+  def quoted: String      = Mapping.quote(column)
+  private def holderOf(entity: Any): Any = via.foldLeft(entity)((x, p) => p.get(x))
+  def read(owner: Any): Json =
+    val entity = holderOf(owner)
+    property match
+    case s: LogicalProperty.Scalar[Any] => codec.encode(s.get(entity))
+    case l: LogicalProperty.ListOf[Any] => codec.encode(l.instance(entity).snapshot)
+    case s: LogicalProperty.SetOf[Any]  => codec.encode(s.instance(entity).snapshot)
+    case m: LogicalProperty.MapOf[Any]  => codec.encode(m.instance(entity).snapshot)
+    case p                              => throw new IllegalStateException(s"${p.name} is not a column")
+  def write(owner: Any, value: Any): Unit =
+    val entity = holderOf(owner)
+    property match
+    case s: LogicalProperty.Scalar[Any] => s.writable(entity).get.set(value)
+    case l: LogicalProperty.ListOf[Any] => l.writable(entity).get.setAll(value.asInstanceOf[Vector[Any]])
+    case s: LogicalProperty.SetOf[Any]  => s.writable(entity).get.setAll(value.asInstanceOf[Vector[Any]])
+    case m: LogicalProperty.MapOf[Any]  => m.writable(entity).get.setAll(value.asInstanceOf[Vector[(Any, Any)]])
+    case p                              => throw new IllegalStateException(s"${p.name} is not a column")
+
+/** How an owned entity is held (3.1): ordered in a `ListProperty` (a `position` column), unordered in a `SetProperty`,
+  * or alone in a `Property[Option[E]]` (an owned to-one entity, at most one row per owner, read with its owner, 4.2).
+  */
+enum Holding:
+  case List, Set, One
+
+/** An owned collection (3.1, 3.6): the elements' table carries the owner's key, and for a list a `position`. The owner
+  * is a root or itself an owned entity (rule 4); [[parent]] leads from an owned owner to the collection holding it.
+  */
+final class CollectionMapping(val owner: EntityMapping, val property: LogicalProperty[Any], val holding: Holding,
+                              elementSymbol: SymbolId, val batchSize: Option[Int]):
   def name: String = property.name
   def path: String = s"${owner.descriptor.name}.$name"
   def element: EntityMapping = owner.mapping.of(elementSymbol)
   def ownerColumn: String    = Mapping.snake(owner.descriptor.name) + "_id"
-  def holder(entity: Any)    = property.writable(entity).get
+  def ordered: Boolean       = holding == Holding.List
+  /** Read with its owner, never unloaded (4.2): the owned to-one entity. */
+  def eager: Boolean         = holding == Holding.One
+
+  /** The holder instance: the identity the session keeps its state under (the stand-in for XR-O2). */
+  def holder(entity: Any): com.anjunar.scalaee.property.Observable = property match
+    case l: LogicalProperty.ListOf[Any] => l.writable(entity).get
+    case s: LogicalProperty.SetOf[Any]  => s.writable(entity).get
+    case s: LogicalProperty.Scalar[Any] => s.writable(entity).get
+    case p                              => throw new IllegalStateException(s"${p.name} is not a collection")
+
+  /** The elements in memory, in the holder's order. */
+  def elements(entity: Any): Vector[Any] = property match
+    case l: LogicalProperty.ListOf[Any] => l.instance(entity).snapshot
+    case s: LogicalProperty.SetOf[Any]  => s.instance(entity).snapshot
+    case s: LogicalProperty.Scalar[Any] => s.get(entity).asInstanceOf[Option[Any]].toVector
+    case p                              => throw new IllegalStateException(s"${p.name} is not a collection")
+
+  def setElements(entity: Any, xs: Vector[Any]): Unit = property match
+    case l: LogicalProperty.ListOf[Any] => l.writable(entity).get.setAll(xs)
+    case s: LogicalProperty.SetOf[Any]  => s.writable(entity).get.setAll(xs)
+    case s: LogicalProperty.Scalar[Any] => s.writable(entity).get.set(xs.headOption)
+    case p                              => throw new IllegalStateException(s"${p.name} is not a collection")
 
 /** The mapping of one entity class: its table, its columns (`id` first, then `version` for a root, then the rest in
-  * Reflection's order), its owned collections.
-  *
-  * AP0 limit: an owned entity has no owned collections of its own, so that every load step and every save reaches the
-  * root in one join (4.2's version check, 5.2's guard). Deeper aggregates are phase 1.
+  * Reflection's order), its owned collections. An owned entity type has exactly one owner type (3.1 rule 2), reached
+  * through [[parent]]; owned entities may own entities (rule 4), every level guarded by the root's version.
   */
 final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[Any]):
   val isRoot: Boolean = mapping.isRoot(descriptor)
@@ -194,55 +263,139 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
 
   private var cols: Vector[ColumnMapping]        = Vector.empty
   private var colls: Vector[CollectionMapping]   = Vector.empty
+  private var owning: Option[CollectionMapping]  = None
 
   def columns: Vector[ColumnMapping]         = cols
   def collections: Vector[CollectionMapping] = colls
+  /** The collection that holds this owned entity; `None` for a root. */
+  def parent: Option[CollectionMapping]      = owning
+  /** The aggregate's root type: this one, or the root its owners lead to. */
+  def rootMapping: EntityMapping             = owning.fold(this)(_.owner.rootMapping)
   def id: ColumnMapping                      = cols(0)
   def version: Option[ColumnMapping]         = if isRoot then Some(cols(1)) else None
   /** The columns other than id and version. */
   def data: Vector[ColumnMapping]            = cols.drop(if isRoot then 2 else 1)
   def written: Vector[ColumnMapping]         = data.filterNot(_.generated)
   def generated: Vector[ColumnMapping]       = data.filter(_.generated)
+  /** The eagerly read collections (owned to-one entities), in order: their values follow the columns in a row. */
+  def eager: Vector[CollectionMapping]       = colls.filter(_.eager)
+
+  /** Every owned collection of this aggregate, depth first: the order of the write statements' parameters. */
+  def tree: Vector[CollectionMapping] = treeBelow(Vector(this))
+
+  private def treeBelow(path: Vector[EntityMapping]): Vector[CollectionMapping] =
+    colls.flatMap { c =>
+      val e = c.element
+      if path.exists(_ eq e) then
+        throw new MappingException(s"${c.path}: ${e.descriptor.name} contains itself; an aggregate has a fixed depth (5.2), use references for trees")
+      c +: e.treeBelow(path :+ e)
+    }
+
+  private[core] def ownedBy(c: CollectionMapping): Unit = owning match
+    case None                         => owning = Some(c)
+    case Some(o) if o.path == c.path  => ()
+    case Some(o) =>
+      throw new MappingException(s"${descriptor.name} is owned by ${o.path} and by ${c.path}; an owned entity type has one owner (3.1 rule 2)")
 
   private def annotationOf[A](p: LogicalProperty[Any])(using ct: scala.reflect.ClassTag[A]): Option[A] =
     p.annotations.iterator.flatMap(_.instance).collectFirst { case a: A => a }
+
+  private def valueColumn(p: LogicalProperty[Any], element: Type, sorted: Boolean, prefix: String,
+                          via: Vector[LogicalProperty.Plain[Any]]): ColumnMapping =
+    val codec = Codec.of(element, mapping).filter(c => !c.nullable).getOrElse(
+      throw new MappingException(s"${descriptor.name}.${p.name}: no array element type for ${element.show}"))
+    new ColumnMapping(p, annotationOf[Column](p).map(_.name).getOrElse(prefix + Mapping.snake(p.name)), new Codec.ArrayOf(codec, sorted), false, via)
+
+  /** The owned entity type behind `t`, if it is one; a root there is an error (use a `Ref`). */
+  private def ownedType(member: String, t: Type): Option[SymbolId] = t match
+    case Type.Class(sym) if Reflection.registry.bySymbol(sym).exists(mapping.isEntity) =>
+      if Reflection.registry.bySymbol(sym).exists(mapping.isRoot) then
+        throw new MappingException(s"${descriptor.name}.$member: holds a root; a root is referenced (Ref) or queried, never owned (3.1)")
+      Some(sym)
+    case _ => None
+
+  private def owned(p: LogicalProperty[Any], holding: Holding, sym: SymbolId): CollectionMapping =
+    val c = new CollectionMapping(this, p, holding, sym, annotationOf[BatchSize](p).map(_.size))
+    val e = mapping.of(sym)
+    e.ownedBy(c)
+    c
 
   private[core] def complete(): Unit =
     if !mapping.isEntity(descriptor) then throw new MappingException(s"${descriptor.fullName} does not extend Entity")
     val columns     = Vector.newBuilder[ColumnMapping]
     val collections = Vector.newBuilder[CollectionMapping]
-    for p <- model.properties do
-      p match
-        case s: LogicalProperty.Scalar[Any] if s.isWritable =>
-          val codec = Codec.of(s.valueType, mapping).getOrElse(
-            throw new MappingException(s"${descriptor.name}.${s.name}: no column type for ${s.valueType.show} in AP0"))
-          val base = codec match
-            case _: Codec.Reference => Mapping.snake(s.name) + "_id"
-            case _                  => Mapping.snake(s.name)
-          val column = annotationOf[Column](s).map(_.name).getOrElse(base)
-          columns += new ColumnMapping(s, column, codec, annotationOf[Generated](s).isDefined)
-        case l: LogicalProperty.ListOf[Any] if l.isWritable =>
-          l.elementType match
-            case Type.Class(sym) if Reflection.registry.bySymbol(sym).exists(mapping.isEntity) =>
-              if !isRoot then
-                throw new MappingException(s"${descriptor.name}.${l.name}: an owned entity with owned collections is not in AP0")
-              if Reflection.registry.bySymbol(sym).exists(mapping.isRoot) then
-                throw new MappingException(s"${descriptor.name}.${l.name}: a list of roots; use a list of Ref (phase 1) or a query")
-              collections += new CollectionMapping(this, l, sym, annotationOf[BatchSize](l).map(_.size).orElse(None))
-            case other =>
-              throw new MappingException(s"${descriptor.name}.${l.name}: a list of ${other.show} (an array column) is not in AP0")
-        case other =>
-          throw new MappingException(s"${descriptor.name}.${other.name}: a ${other.kindName} member is not mapped in AP0")
+    members(model, "", Vector.empty, columns, collections)
     val built = columns.result()
     val idCol = built.find(_.name == "id").getOrElse(throw new MappingException(s"${descriptor.name} has no id"))
     val verCol = if isRoot then built.find(_.name == "version").toVector else Vector.empty
     cols = (idCol +: verCol) ++ built.filterNot(c => c.name == "id" || c.name == "version")
     colls = collections.result()
 
+  /** The columns and owned collections of a model: the entity's own, or an `@Embedded` member's (`prefix`, `via`). */
+  private def members(model: PropertyModel[Any], prefix: String, via: Vector[LogicalProperty.Plain[Any]],
+                      columns: collection.mutable.Builder[ColumnMapping, Vector[ColumnMapping]],
+                      collections: collection.mutable.Builder[CollectionMapping, Vector[CollectionMapping]]): Unit =
+    val embedded = via.nonEmpty
+    def where(p: LogicalProperty[Any]) = s"${descriptor.name}.${(via.map(_.name) :+ p.name).mkString(".")}"
+    def columnName(p: LogicalProperty[Any], base: String) = annotationOf[Column](p).map(_.name).getOrElse(prefix + base)
+    def noOwned(p: LogicalProperty[Any]): Unit =
+      if embedded then throw new MappingException(s"${where(p)}: an @Embedded class holds values, not owned entities")
+    for p <- model.properties do
+      p match
+        case s: LogicalProperty.Scalar[Any] if s.isWritable =>
+          val one = s.valueType match
+            case Type.Applied(Type.Class(o), Seq(arg)) if o.value == "scala/Option#" => ownedType(s.name, arg)
+            case other                                                              => ownedType(s.name, other).map { _ =>
+                throw new MappingException(s"${where(s)}: an owned to-one entity is a Property[Option[${other.show}]] (3.1)")
+              }
+          one match
+            case Some(sym) => noOwned(s); collections += owned(s, Holding.One, sym)
+            case None =>
+              val codec = Codec.of(s.valueType, mapping).getOrElse(
+                throw new MappingException(s"${where(s)}: no column type for ${s.valueType.show}"))
+              val base = codec match
+                case _: Codec.Reference => Mapping.snake(s.name) + "_id"
+                case _                  => Mapping.snake(s.name)
+              val generated = annotationOf[Generated](s).isDefined
+              if generated && !isRoot then
+                throw new MappingException(s"${where(s)}: @Generated is read back for roots only in 1.0")
+              columns += new ColumnMapping(s, columnName(s, base), codec, generated, via)
+        case l: LogicalProperty.ListOf[Any] if l.isWritable =>
+          ownedType(l.name, l.elementType) match
+            case Some(sym) => noOwned(l); collections += owned(l, Holding.List, sym)
+            case None      => columns += valueColumn(l, l.elementType, sorted = false, prefix, via)
+        case s: LogicalProperty.SetOf[Any] if s.isWritable =>
+          ownedType(s.name, s.elementType) match
+            case Some(sym) => noOwned(s); collections += owned(s, Holding.Set, sym)
+            case None      => columns += valueColumn(s, s.elementType, sorted = true, prefix, via)
+        case x: LogicalProperty.MapOf[Any] if x.isWritable =>
+          val key = x.keyType match
+            case Type.Class(k) => k.value
+            case _             => ""
+          if key != "java/lang/String#" && key != "scala/Predef.String#" then
+            throw new MappingException(s"${where(x)}: a map is a jsonb column and needs String keys, not ${x.keyType.show}")
+          if ownedType(x.name, x.valueType).isDefined then
+            throw new MappingException(s"${where(x)}: a map of owned entities is not mapped; use a list or a set of them")
+          val value = Codec.of(x.valueType, mapping).filter(c => !c.isInstanceOf[Codec.Reference]).getOrElse(
+            throw new MappingException(s"${where(x)}: no jsonb value type for ${x.valueType.show}"))
+          columns += new ColumnMapping(x, columnName(x, Mapping.snake(x.name)), new Codec.JsonbMap(value), false, via)
+        case e: LogicalProperty.Plain[Any] if annotationOf[Embedded](e).isDefined =>
+          val d = e.valueType match
+            case Type.Class(sym) => Reflection.registry.bySymbol(sym)
+            case _               => None
+          val cd = d match
+            case Some(c: ClassDescriptor[?]) if !mapping.isEntity(c) => c.asInstanceOf[ClassDescriptor[Any]]
+            case _ =>
+              throw new MappingException(s"${where(e)}: @Embedded needs a class described by Reflection (@reflect) that is not an entity")
+          if !e.isStable then throw new MappingException(s"${where(e)}: an @Embedded member is a val (Property 13.6)")
+          members(mapping.resolver.resolve(cd), prefix + Mapping.snake(e.name) + "_", via :+ e, columns, collections)
+        case other =>
+          throw new MappingException(s"${where(other)}: a ${other.kindName} member is not mapped")
+
   def newInstance(): Any =
     descriptor.constructors.find(_.parameters.isEmpty).getOrElse(
       throw new MappingException(s"${descriptor.name} needs a constructor without parameters")).newInstance()
 
-  def idOf(entity: Any): UUID = id.property.get(entity).asInstanceOf[UUID]
+  def idOf(entity: Any): UUID = id.property.asInstanceOf[LogicalProperty.Scalar[Any]].get(entity).asInstanceOf[UUID]
 
   override def toString: String = s"EntityMapping(${descriptor.name} -> $table)"

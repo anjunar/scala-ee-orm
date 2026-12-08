@@ -4,17 +4,17 @@ import com.anjunar.scalaee.orm.core.{Mapping, Statements}
 import com.anjunar.scalaee.property.resolution.PropertyResolver
 import com.anjunar.scalaee.reflection.Reflection
 
-/** Prints the statement texts of the Order slice, for docs/ap0/evidence/statements.sql. No database needed. */
+/** Prints the statement texts of the Order slice, for docs/phase1/evidence/statements.sql (AP0: docs/ap0/evidence). No database needed. */
 @main def printStatements(): Unit =
   val mapping = new Mapping(new PropertyResolver)
-  for d <- Seq(Reflection.of[Order], Reflection.of[Product]) do
+  for d <- Seq(Reflection.of[Order], Reflection.of[Product], Reflection.of[Customer]) do
     val s = new Statements(mapping.of(d))
     println(s"-- ${d.name}: DDL (laboratory)")
     s.ddl.foreach(x => println(x + ";"))
     println(s"\n-- ${d.name}: load the roots")
     println(s.loadRoots + ";")
-    for c <- s.root.collections do
-      println(s"\n-- ${d.name}: one load step of ${c.name}")
+    for c <- s.tree if !c.eager do
+      println(s"\n-- ${d.name}: one load step of ${c.path}")
       println(s.loadCollection(c) + ";")
     println(s"\n-- ${d.name}: insert a new aggregate")
     println(s.insert + ";")

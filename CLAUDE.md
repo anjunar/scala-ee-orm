@@ -6,13 +6,16 @@ The ORM of the Scala EE family: aggregates of property-based Scala 3 classes (Sc
 PostgreSQL 19, one atomic SQL statement and one round trip per ordinary operation, on the JVM, in a native image and on
 Node.js (WebAssembly with JSPI).
 
-State (2026-12-08): architecture draft 0.7 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,
+State (2026-12-08): architecture draft 0.8 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,
 Q-O3 to Q-O6 and Q-O8 to Q-O11 as recommended, Q-O5 as WebAssembly with JSPI (one direct-style `Session`, no
 `AsyncSession`; XR-O1 to the JSON mapper, not sent); Q-O7 and Q-O12: collections and references load on access, in
 chunks set by `@BatchSize` like Hibernate's, fetch plans withdrawn (Q-O2; XR-O2 to Property, XR-O3 to the mapper, not
 sent). Q-O13 (LoadInBatch everywhere) and Q-O14 (@BatchSize counts owners, default 1, Ref.get lazy) as recommended. AP0's first part is done (`docs/ap0/report.md`): G1 met on PostgreSQL 19.0 (`error_on_null` raises
 22004), the Order slice in `api`, `core`, `jdbc` and `poc-tests` on the JVM, with an ORM-side stand-in for XR-O2
-(`Session.load`, `holder.loaded`). Next: phase 1 on the JVM (report section 6), then phases 2 to 5.
+(`Session.load`, `holder.loaded`). Phase 1 on the JVM is done (`docs/phase1/report.md`, draft 0.8): aggregates of any fixed depth (owned lists, sets, to-one
+entities), value arrays, `jsonb`, `@Embedded`, `saveAll`, `refresh`, `retrying`, read-only sessions, the `Validator` SPI,
+`force_generic_plan` on the ORM's connections (E-O19). 30 tests in `pocTests` (`sbt --server "pocTests/testFull"`; sbt 2
+replays passed tests otherwise). Next: phase 2 (queries).
 
 The laboratory: a throwaway cluster from PostgreSQL 19's binaries in `target/pg19lab` on 127.0.0.1:54329 (trust; the
 service `postgresql-x64-19` on 5432 and PostgreSQL 18 stay untouched). Start it with

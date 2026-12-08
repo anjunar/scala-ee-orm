@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.7 · 8 December 2026**
+**Draft 0.8 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -16,7 +16,10 @@ annotation sets, and fetch plans are withdrawn (Q-O2). Section 4.2 is the loadin
 it, and where other sections still speak of fetch plans, 4.2 overrides them. Draft 0.6 records Q-O13 and Q-O14 as
 recommended. No question is open. Draft 0.7 records AP0's first part on PostgreSQL 19 (`docs/ap0/report.md`,
 E-O16 to E-O18): G1 met, the assertion of 5.4 verified, and the Order slice built and tested on the JVM with an
-ORM-side stand-in for XR-O2. The database experiments belong to draft 0.2. The new evidence comes from
+ORM-side stand-in for XR-O2. Draft 0.8 records phase 1 on the JVM (`docs/phase1/report.md`, E-O19, E-O20): aggregates
+of any fixed depth with owned lists, sets and to-one entities, value arrays, `jsonb`, `@Embedded`, `saveAll`, `refresh`,
+`retrying`, read-only sessions, validation before SQL, and `plan_cache_mode = force_generic_plan` for the ORM's
+connections (5.5 point 3). The database experiments belong to draft 0.2. The new evidence comes from
 the sibling projects (E-O11 to E-O13), and the integrated ORM still needs the tests in section 15.
 [Draft 0.1](Scala-EE-ORM-Architecture.md) is preserved for comparison in Appendix A.
 
@@ -231,7 +234,9 @@ Rules **[P]**:
    bound is still better an aggregate of its own, queried with paging (7).
 2. An owned entity type has exactly one owner type. Moving a child to another aggregate is a delete and an insert.
 3. There are no inverse members. "The orders of a customer" is `s.query[Order].where(_.customer.is(customer))`.
-4. Owned entities may own entities; the root's version guards all levels.
+4. Owned entities may own entities; the root's version guards all levels. **[V]** Three levels, a set and a to-one entity: one
+   statement per save, the assertion below the first level, deeper load steps checked against the root's version
+   (E-O20). A map of owned entities is not mapped; a list or a set is the form (phase 1 report, P1-F5).
 
 Roots are found as `registry.subtypesOf[Root]` (Reflection 9.4); no annotation is needed to make a class persistent.
 
@@ -299,6 +304,9 @@ Base traits rather than annotations alone, because they give the compiler what a
 | `@Localized val title = Property("")` | `jsonb`, one key per locale | 8.2 |
 | `@Generated val createdAt = Property(Instant.EPOCH)` | Filled by the database, read back | |
 | `computed { … }` | Nothing | Derived values are not persistent |
+
+**[V]** Value arrays, `jsonb` maps and `@Embedded` columns are built and tested, masks included (E-O20). An
+`@Embedded` class needs `@reflect` of its own; `@Generated` is read back for roots only (P1-F4, P1-F9).
 
 Large values (`bytea`, long text) that should not travel with every load get a `Deferred[T]` value type after 1.0:
 explicit, like `Ref` **[P]**.
@@ -377,6 +385,7 @@ order.lines.size                                  // first access: loads the lin
   not load later (Q-O13).
 * **[P]** Lists for display are **projections** (7), not entities, as the existing application already does.
 * `readOnly = true` on a session or a load skips snapshots; such entities are marked, and `save` refuses them.
+  **[V]** for a session (`Database.readOnlySession`, E-O20); per load it is not built.
 
 **[D]** Where an access may not wait (Q-O13). On Node.js an access suspends under JSPI (10.1). It must not suspend
 inside `Property.batch`, a listener or the JSON mapper's phase 2, where another request could enter a half-applied
@@ -395,6 +404,10 @@ replaced.
 s.save(order)              // one statement; StaleAggregate if the version in the database is not order.version
 s.saveAll(orders)          // roots of one type: one statement, all or nothing
 ```
+
+**[V]** (E-O20) `saveAll` sends the new roots in one statement and the changed ones in another, inside one
+transaction where there are both; a stale root makes it write nothing and is named. Phase 1's `save` returns whether
+a statement ran, not yet the list of changes described below (P1-F6, open until phase 4).
 
 An aggregate without a snapshot is inserted. If its version is not -1, somebody built it by hand from a key and a
 version; `save` refuses that in 1.0 (Q-O3). What `save` does otherwise **[P]**:
@@ -481,6 +494,8 @@ s.transaction:                                        // pins one connection; RE
   with `could not serialize access due to concurrent update`. The final state was the first writer's in both cases
   (E-O3).
 * `s.retrying(n) { … }` re-runs a load-change-save block on `StaleAggregate`, for blocks without outside effects.
+  **[V]** (E-O20); it empties the identity map before another attempt, so that the block starts from the database's
+  state, and does not retry inside a transaction.
 
 Outside a transaction, each operation returns its connection to the pool when the statement finishes. The
 application can validate and prepare a response without holding a connection. Resolution rounds (4.3.1) may
@@ -637,7 +652,10 @@ Read honestly:
    four data-modifying subqueries costs half a millisecond. PostgreSQL switches to the generic plan by itself after
    five executions of a prepared statement on a connection (planning time then 0.02 ms, E-O6). Connections should
    live long; whether the mapper sets `plan_cache_mode = force_generic_plan` for its own statements is to be
-   measured **[A]**.
+   measured **[A]**. **[V]** Measured in phase 1 (E-O19): with `auto` the save of a two-level aggregate costs 2.2 ms
+   for executions 2 to 6 on a connection and 0.8 ms with the generic plan; afterwards both are equal, and the load steps
+   stay cheaper with the generic plan (0.91 against 1.29 ms for a unit of work). The ORM's connections use
+   `force_generic_plan` (`JdbcSource`).
 4. **JSON parameters are the right carrier.** The same statement fed by arrays through `unnest` was slower: 368–477 µs
    against 209–219 µs.
 
@@ -650,7 +668,7 @@ Read honestly:
 | The generic plan of 5.2 reads all children of the root to find the changed ones (E-O6) | Fine for hundreds of children. For more, the child statements must be driven by primary key; `pg_plan_advice` can pin that (11). Large collections are separate aggregates anyway (3.1) |
 | The whole difference travels as JSON text | Megabytes are possible, not sensible; bulk work uses the query language (7) |
 | A row lock and the graph cannot come from one statement (**[V]** E-O3, 4.5) | A locking load is two statements inside a transaction |
-| The first five executions per connection and statement are planned individually | See 5.5 |
+| The first five executions per connection and statement are planned individually | Avoided: the ORM's connections use `force_generic_plan` (5.5, E-O19) |
 
 ---
 
@@ -800,7 +818,8 @@ part in each statement (Q-O8).
 **[D]** (Validation 9.6, XR-V4) The mapper validates before it writes. **[P]** It does so in `save`, before any SQL,
 over exactly the aggregate: the root and what it owns. Its `TraversalPolicy` does not follow a `Ref`, loaded or not:
 another aggregate is validated when it is saved. Constraint annotations also feed the schema (`@Required`, lengths)
-where they have a column meaning.
+where they have a column meaning. **[V]** The hook is the SPI `Validator`, called for every root given to `save` or
+`saveAll` before the diff; a violation leaves no statement sent (E-O20). Scala EE Validation plugs in in phase 4.
 
 ### 8.4 Events, CDI, transactions
 
@@ -1073,7 +1092,8 @@ in-memory resolution and, once available, asynchronous rounds. Keep the latter o
 the required entry point and reference SPI.
 
 **State (2026-12-08, `docs/ap0/report.md`).** G1 met. G2's JVM part (pgJDBC on HotSpot) and G4's loading half met
-with the stand-in for XR-O2 (E-O17). G2 on native image and Node.js, G3, G4's queries and G5 are open.
+with the stand-in for XR-O2 (E-O17). G2 on native image and Node.js, G3, G4's queries and G5 are open. Phase 1 on the
+JVM is done (`docs/phase1/report.md`, E-O19, E-O20); phase 2 is next.
 
 ### Implementation phases
 
@@ -1113,6 +1133,8 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O16 | exp | PostgreSQL 19.0: `error_on_null` (SQLSTATE 22004), the save statement with the assertion (correct version, forged child id, stale version), `saveAll` all or nothing | `ap0/evidence/E-O16-assertion-pg19.txt`, `ap0/evidence/lab/07-assertion.sql` |
 | E-O17 | code, test | AP0's Order slice on the JVM: `api`, `core`, `jdbc`, `poc-tests` (13 tests against 19.0: mapping, insert, load on access, `@BatchSize`, `Ref.get`, the diff save, unloaded collections, stale writer, stale between steps, the assertion, `LoadInBatch`, `NotLoaded`, delete, transaction); the statement texts | `ap0/report.md`, `ap0/evidence/statements.sql` |
 | E-O18 | exp | E-O2, E-O3, E-O6 repeated on 19.0 with the same results; E-O4 and E-O5 repeated as a pinned load run, same ordering | `ap0/evidence/*-pg19.txt` |
+| E-O19 | exp | `plan_cache_mode` `auto` against `force_generic_plan` on the phase-1 aggregate: 300 rounds of fresh connections (A/B) and a steady state, pinned under LOADRUN.lock | `phase1/evidence/E-O19-plan-cache-pg19.txt`, `poc-tests/…/PlanCacheBench.scala` |
+| E-O20 | code, test | Phase 1 on the JVM: aggregates of any fixed depth, owned sets and to-one entities, value arrays, `jsonb`, `@Embedded`, `saveAll`, `refresh`, `retrying`, read-only sessions, validation hook, `Uuid7` from a cryptographic source; 30 tests against 19.0; the statement texts | `phase1/report.md`, `phase1/evidence/statements.sql` |
 | E-O15 | decision | The owner's answers of 2026-12-08: Q-O7 ("Eine Collection sollte immer 0 sein, bis man drauf zugreift …"), Q-O12 "B", Q-O13 and Q-O14 "ja passt" (as recommended), passed on by the coordinator | This document, 4.2 and 14 |
 | E-O13 | doc, report | Servlet Q-S1, contracts A–C, request setup, XR-S3 and XR-S7. S0 experiment 1 exercised the shared core on four targets. It included no ORM driver | [Decisions](../../scala-ee-servlet/docs/evidence/E-S3-owner-decisions.md), [Servlet 7.3 and 12.5–12.6](../../scala-ee-servlet/docs/ARCHITECTURE.md), [S0 results](../../scala-ee-servlet/docs/s0/evidence/exp1/summary.txt) |
 
@@ -1141,6 +1163,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 
 | Draft | Date | What changed |
 |---|---|---|
+| 0.8 | 2026-12-08 | Phase 1 on the JVM (E-O19, E-O20, `docs/phase1/report.md`): header; 3.1 rule 4, 3.4, 4.2, 4.3, 5.5 point 3, 5.6 and 8.3 verified or settled; the state in 15 |
 | 0.7 | 2026-12-08 | AP0's first part (E-O16 to E-O18, `docs/ap0/report.md`): 5.4 and 11 verified on 19 (SQLSTATE 22004), A-O1 verified, G1 met, the state of AP0 in 15, XR-O2's stand-in noted in 14.1 |
 | 0.6 | 2026-12-08 | Q-O13 (`LoadInBatch` on every platform) and Q-O14 (`@BatchSize` counts owners, default 1, `Ref.get` loads on access) decided as recommended (E-O15): header, 4.2, 14 |
 | 0.5 | 2026-12-08 | The owner's answer to Q-O12, (b) (E-O15): loading on access with `@BatchSize`, fetch plans withdrawn (Q-O2). Header; 1.1 decisions 2, 4, 6; 1.2; 1.4; 2.1; 3.1 rule 1; 3.2; 4.2 rewritten; 4.3 (unloaded collections); 5.1; 7.2, 7.3; 10.1; 14 (Q-O2 withdrawn, Q-O7 and Q-O12 decided, new Q-O13, Q-O14, XR-O2 to Property, XR-O3 to the mapper); R-O10; G4; E-O15; Appendix A |
