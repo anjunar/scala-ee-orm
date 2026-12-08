@@ -18,8 +18,10 @@ All of them work in `Option`, in value arrays, as query values, in `sql"…"` ar
 and through the DDL manager and the live check on both databases. A `@Generated` `LocalDateTime` defaults to `now()`
 (PostgreSQL: the session's time zone, which pgJDBC sets to the JVM's; SQLite: `localtime`).
 
-Large objects (`Deferred[T]`, 3.4) are not built: the stack's one `bytea` is a WebAuthn public key of a few hundred
-bytes, read with its credential.
+Large objects (`Deferred[T]`, 3.4) are not built in WP12. The first reading (the stack's one `bytea`, a WebAuthn public
+key of a few hundred bytes) missed `Core#Media.data` and `preview_data`, `oid` columns of JPA `@Lob Array[Byte]`
+(F-C4-1, found by the coordinator): every load of a medium would read its bytes. They become WP12b, `Deferred[T]`,
+before WP18 (`ORM-1.1-PLAN.md`); WP18 moves the large objects into `bytea`.
 
 ## The converter SPI
 
