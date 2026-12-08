@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.5 · 8 December 2026**
+**Draft 0.6 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -13,7 +13,8 @@ mapper (10.1). Draft 0.4 records the owner's decisions of 8 December 2026 (secti
 Q-O6 and Q-O8 to Q-O11 as recommended, and Q-O5 as WebAssembly with JSPI, one direct-style `Session` on every
 platform. Draft 0.5 records his answer to Q-O7 and Q-O12: collections load **on access**, like Hibernate's, in chunks an
 annotation sets, and fetch plans are withdrawn (Q-O2). Section 4.2 is the loading model now; 3.1, 3.2 and 5.1 follow
-it, and where other sections still speak of fetch plans, 4.2 overrides them. Q-O13 and Q-O14 are open. The database experiments belong to draft 0.2. The new evidence comes from
+it, and where other sections still speak of fetch plans, 4.2 overrides them. Draft 0.6 records Q-O13 and Q-O14 as
+recommended. No question is open. The database experiments belong to draft 0.2. The new evidence comes from
 the sibling projects (E-O11 to E-O13), and the integrated ORM still needs the tests in section 15.
 [Draft 0.1](Scala-EE-ORM-Architecture.md) is preserved for comparison in Appendix A.
 
@@ -363,7 +364,7 @@ order.lines.size                                  // first access: loads the lin
   `@BatchSize(n)` on the member (or on the owning class, for all its collections) makes that statement load the same
   collection for up to `n` owners of the session that still have it unloaded, the accessed one first, as Hibernate's
   batch fetching does. Without the annotation `n` is the session's default, `Session.defaultBatchSize`, 1 unless set
-  (Q-O14). The loaded elements' own collections start unloaded in turn.
+  **[D]** (Q-O14). `Ref.get` loads on access in the same way, with the target class's `@BatchSize`. The loaded elements' own collections start unloaded in turn.
 * **[P]** A load step is one statement and one round trip (5.1's shape, one level per step), reading one snapshot. Each
   step also returns each owner's current root version; if it differs from the version the owner was loaded with, the
   access fails with `StaleAggregate` rather than mixing two states of one aggregate in memory.
@@ -375,7 +376,7 @@ order.lines.size                                  // first access: loads the lin
 * **[P]** Lists for display are **projections** (7), not entities, as the existing application already does.
 * `readOnly = true` on a session or a load skips snapshots; such entities are marked, and `save` refuses them.
 
-**[P]** Where an access may not wait (Q-O13). On Node.js an access suspends under JSPI (10.1). It must not suspend
+**[D]** Where an access may not wait (Q-O13). On Node.js an access suspends under JSPI (10.1). It must not suspend
 inside `Property.batch`, a listener or the JSON mapper's phase 2, where another request could enter a half-applied
 change (10.1.1, Servlet XR-S3). The proposal: such an access fails with `LoadInBatch`, naming the member and where it
 was, on every platform alike (10.3), so that the JVM does not accept what Node.js refuses; the code loads the collection
@@ -1007,8 +1008,8 @@ as Hibernate's `@BatchSize`. That reopens what Q-O2 and 3.1 decided; Q-O12 asks 
 | Q-O6 | Base traits `Entity` and `Root`, or annotations only with the snapshot in the session? | **[D]** Traits |
 | Q-O7 | Which owned collections of the existing model are large? | **[D]** Answered differently: no collection is loaded with its owner; it loads on access, in chunks set by an annotation (4.2) |
 | Q-O12 | Lazy collections on access (Q-O7's answer) against fetch plans (Q-O2), whole aggregates (3.1 rule 1) and no lazy loading (1.4)? | **[D]** (b): loading on access only, like Hibernate, with a chunk annotation; fetch plans withdrawn (E-O15). Consequences: XR-O2 to Property (an unloaded state for collection holders); `save` skips unloaded collections (4.3); a load step per accessed collection (decision 2); an open session for access (4.2); on Node.js only with WebAssembly and JSPI (Q-O5, R-O9) |
-| Q-O13 | An access that would load inside `Property.batch`, a listener or the mapper's phase 2? | **Open**. Recommended: fail with `LoadInBatch` on every platform, and load before (`Session.load`, or a read before the batch). Alternative: allow it on the JVM and refuse it only on Node.js, which makes the platforms differ (10.3) |
-| Q-O14 | The details of loading on access | **Open**. Recommended: `@BatchSize(n)` with Hibernate's meaning, the collection of up to `n` owners per statement (not `n` elements of one collection); `Session.defaultBatchSize` 1, as in Hibernate, or larger; `Ref.get` loads on access too, with the target class's `@BatchSize`, as Hibernate's lazy to-one does |
+| Q-O13 | An access that would load inside `Property.batch`, a listener or the mapper's phase 2? | **[D]** As recommended (E-O15): fail with `LoadInBatch` on every platform, and load before (`Session.load`, or a read before the batch). Alternative: allow it on the JVM and refuse it only on Node.js, which makes the platforms differ (10.3) |
+| Q-O14 | The details of loading on access | **[D]** As recommended (E-O15), the default 1: `@BatchSize(n)` with Hibernate's meaning, the collection of up to `n` owners per statement (not `n` elements of one collection); `Session.defaultBatchSize` 1, as in Hibernate, or larger; `Ref.get` loads on access too, with the target class's `@BatchSize`, as Hibernate's lazy to-one does |
 | Q-O8 | Translations as a `jsonb` column, or a table per entity as today? | **[D]** `jsonb` |
 | Q-O9 | Schema from the mapping with stable ids, or migration files? | **[D]** From the mapping; files stay possible beside `validate` |
 | Q-O10 | Composite tenant keys; row-level security as well? | **[D]** Composite keys in 1.0; row-level security later |
@@ -1099,7 +1100,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O11 | code, report | Property 23, Q-P60, Q-P62, A-P11. Structural resolution, capture scopes, collection markers and `Ref` pilot. The pilot uses an in-memory fetch store | [Phase 6 report](../../scala-ee-property/docs/phase6/report.md), [PathCapture](../../scala-ee-property/path/src/main/scala/com/anjunar/scalaee/property/path/PathCapture.scala), [ResolvedPath](../../scala-ee-property/resolution/src/main/scala/com/anjunar/scalaee/property/resolution/ResolvedPath.scala), [RefPilot](../../scala-ee-property/pilots/src/main/scala/com/anjunar/scalaee/property/pilots/orm/RefPilot.scala) |
 | E-O12 | code, report | JSON Mapper J4, synchronous resolution, planned writes and validation. Sections 9.4 and 16.4 describe the integration still needed. Validation 9.6 defines the pre-write hook | [Mapper architecture](../../scala-ee-json-mapper/docs/ARCHITECTURE.md), [Resolver](../../scala-ee-json-mapper/mapper/src/main/scala/com/anjunar/scalaee/json/mapper/spi/Resolver.scala), [Changes](../../scala-ee-json-mapper/mapper/src/main/scala/com/anjunar/scalaee/json/mapper/Changes.scala), [J4 report](../../scala-ee-json-mapper/docs/j4/report.md), [Validation](../../scala-ee-validation/docs/ARCHITECTURE.md) |
 | E-O14 | decision | The owner's answer of 2026-12-08 to section 14, "alle wie empfohlen, JSPI", passed on by the project's coordinator; his answer to Q-O7 of the same day, which Q-O12 follows up | This document, section 14 |
-| E-O15 | decision | The owner's answers of 2026-12-08: Q-O7 ("Eine Collection sollte immer 0 sein, bis man drauf zugreift …"), Q-O12 "B", passed on by the coordinator | This document, 4.2 and 14 |
+| E-O15 | decision | The owner's answers of 2026-12-08: Q-O7 ("Eine Collection sollte immer 0 sein, bis man drauf zugreift …"), Q-O12 "B", Q-O13 and Q-O14 "ja passt" (as recommended), passed on by the coordinator | This document, 4.2 and 14 |
 | E-O13 | doc, report | Servlet Q-S1, contracts A–C, request setup, XR-S3 and XR-S7. S0 experiment 1 exercised the shared core on four targets. It included no ORM driver | [Decisions](../../scala-ee-servlet/docs/evidence/E-S3-owner-decisions.md), [Servlet 7.3 and 12.5–12.6](../../scala-ee-servlet/docs/ARCHITECTURE.md), [S0 results](../../scala-ee-servlet/docs/s0/evidence/exp1/summary.txt) |
 
 ---
@@ -1127,6 +1128,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 
 | Draft | Date | What changed |
 |---|---|---|
+| 0.6 | 2026-12-08 | Q-O13 (`LoadInBatch` on every platform) and Q-O14 (`@BatchSize` counts owners, default 1, `Ref.get` loads on access) decided as recommended (E-O15): header, 4.2, 14 |
 | 0.5 | 2026-12-08 | The owner's answer to Q-O12, (b) (E-O15): loading on access with `@BatchSize`, fetch plans withdrawn (Q-O2). Header; 1.1 decisions 2, 4, 6; 1.2; 1.4; 2.1; 3.1 rule 1; 3.2; 4.2 rewritten; 4.3 (unloaded collections); 5.1; 7.2, 7.3; 10.1; 14 (Q-O2 withdrawn, Q-O7 and Q-O12 decided, new Q-O13, Q-O14, XR-O2 to Property, XR-O3 to the mapper); R-O10; G4; E-O15; Appendix A |
 | 0.4 | 2026-12-08 | The owner's decisions (E-O14): Q-O1 to Q-O4, Q-O6 and Q-O8 to Q-O11 as recommended, Q-O5 as WebAssembly with JSPI; his answer to Q-O7 (collections on access, chunked) recorded and its conflict with 3.1, 1.4 and Q-O2 asked as Q-O12. Header; 1.1 decided; 2.3's Servlet row; 4.1 and 8.4 without `AsyncSession`; 10.1 to 10.1.3 and 10.2 for one direct-style API; 12; 13 (A-O3, A-O9, A-O10, R-O1, R-O3, new R-O9); 14 with the decisions and XR-O1 to the JSON mapper; 15 (G2 with JSPI, G2a merged into it); E-O14; Appendix A |
 | 0.3 | 2026-12-06 | Property's canonical paths for queries and fetch plans; the execution model for Node.js (Q-O5 open); E-O11 to E-O13 |

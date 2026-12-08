@@ -6,11 +6,11 @@ The ORM of the Scala EE family: aggregates of property-based Scala 3 classes (Sc
 PostgreSQL 19, one atomic SQL statement and one round trip per ordinary operation, on the JVM, in a native image and on
 Node.js (WebAssembly with JSPI).
 
-State (2026-12-08): architecture draft 0.5 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,
+State (2026-12-08): architecture draft 0.6 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,
 Q-O3 to Q-O6 and Q-O8 to Q-O11 as recommended, Q-O5 as WebAssembly with JSPI (one direct-style `Session`, no
 `AsyncSession`; XR-O1 to the JSON mapper, not sent); Q-O7 and Q-O12: collections and references load on access, in
 chunks set by `@BatchSize` like Hibernate's, fetch plans withdrawn (Q-O2; XR-O2 to Property, XR-O3 to the mapper, not
-sent). Q-O13 and Q-O14 are open. The build has empty `api` and `core` rows; no ORM code yet. AP0 waits for PostgreSQL
+sent). Q-O13 (LoadInBatch everywhere) and Q-O14 (@BatchSize counts owners, default 1, Ref.get lazy) as recommended. The build has empty `api` and `core` rows; no ORM code yet. AP0 waits for PostgreSQL
 19, which the owner installs himself (18 runs as a service): install nothing, start no PoC before his word.
 
 Everything starts from `docs/ARCHITECTURE.md`; cite its sections and ids (Q-On, A-On, R-On, E-On, XR-On).
