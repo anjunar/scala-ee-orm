@@ -30,3 +30,25 @@ final class Leaflet extends Root:
 
 final class LeafletPage extends Entity:
   @Localized val caption = Property("")
+
+/** The index per locale (WP2 step 5): first without it, then with it, one table. */
+@Table("wp2_headline") @SchemaId("wp2.headline")
+final class HeadlineV1 extends Root:
+  @Localized val title = Property("")
+
+@Table("wp2_headline") @SchemaId("wp2.headline")
+final class HeadlineV2 extends Root:
+  @Localized(indexed = true) val title = Property("")
+
+/** The move from `hibernate-i18n` (WP2 step 7): the table as Hibernate left it (its translated fields live in
+  * `wp2_article_translation`), then with the ORM's localized members.
+  */
+@Table("wp2_article") @SchemaId("wp2.article") @TenantScoped
+final class ArticleV1 extends Root:
+  val slug = Property("")
+
+@Table("wp2_article") @SchemaId("wp2.article") @TenantScoped
+final class ArticleV2 extends Root:
+  val slug                 = Property("")
+  @Localized val title     = Property("")
+  @Localized val summary   = Property(Option.empty[String])

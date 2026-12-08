@@ -80,7 +80,24 @@ object Schema:
     s"${quote(c.name)} ${c.sqlType}${if c.nullable then "" else " not null"}${c.default.fold("")(d => s" default $d")}"
 
   def createIndex(table: String, i: IndexDef): String =
-    s"create index ${quote(i.name)} on ${quote(table)} (${i.columns.map(quote).mkString(", ")})"
+    s"create index ${quote(i.name)} on ${quote(table)} (${i.columns.map(indexKey).mkString(", ")})"
+
+  /** An index's key in DDL: a column, or (1.1, WP2) a localized column in one locale, written `title ->> 'de'` in
+    * [[IndexDef]]`.columns` and `("title" ->> 'de')` in DDL, the same on PostgreSQL and SQLite.
+    */
+  def indexKey(key: String): String = localeKey(key) match
+    case Some((col, l)) => s"(${quote(col)} ->> '${l.replace("'", "''")}')"
+    case None           => quote(key)
+
+  private val LocaleKey = """(.+) ->> '(.+)'""".r
+
+  /** A localized column's key in one locale, `title ->> 'de'`, as its column and locale. */
+  def localeKey(key: String): Option[(String, String)] = key match
+    case LocaleKey(col, l) => Some((col, l.replace("''", "'")))
+    case _                 => None
+
+  /** The key of `column` in `locale` as [[IndexDef]] holds it. */
+  def localeKeyOf(column: String, locale: String): String = s"$column ->> '${locale.replace("'", "''")}'"
 
   def comments(t: TableDef): Vector[String] =
     t.id.map(id => s"comment on table ${quote(t.name)} is '${IdPrefix}${id.replace("'", "''")}'").toVector ++
@@ -105,13 +122,18 @@ object Schema:
       n.take(62 - h.length) + "_" + h
 
   /** The schema of the aggregates of `roots` and of their owned entities. */
-  def derive(mapping: Mapping, roots: Seq[ClassDescriptor[?]]): SchemaDef =
+  def derive(mapping: Mapping, roots: Seq[ClassDescriptor[?]]): SchemaDef = derive(mapping, roots, Nil)
+
+  /** [[derive]] for a database of `locales`: a localized member with `@Localized(indexed = true)` gets an index per locale
+    * on its value there (1.1, WP2).
+    */
+  def derive(mapping: Mapping, roots: Seq[ClassDescriptor[?]], locales: Seq[String]): SchemaDef =
     val ms = roots.map(r => mapping.of(r).base).toVector.distinctBy(_.descriptor.id.value)
     for m <- ms if !m.isRoot do throw new MappingException(s"${m.descriptor.name} is not a Root; the schema is derived from roots")
     val tables = ms.flatMap(m => m +: m.tree.map(_.element)).distinctBy(_.descriptor.id.value)
     val dup    = tables.groupBy(_.table).collect { case (t, xs) if xs.size > 1 => t }
     if dup.nonEmpty then throw new MappingException(s"two classes map to the table ${dup.head}")
-    val schema = SchemaDef(tables.map(table(mapping, _)))
+    val schema = SchemaDef(tables.map(table(mapping, _, locales)))
     val ids    = schema.tables.flatMap(_.id)
     for (id, n) <- ids.groupBy(identity).view.mapValues(_.size) if n > 1 do
       throw new MappingException(s"@SchemaId(\"$id\") is on two classes (9)")
@@ -122,7 +144,7 @@ object Schema:
   private def annotation[A](p: LogicalProperty[Any])(using ct: scala.reflect.ClassTag[A]): Option[A] =
     p.annotations.iterator.flatMap(_.instance).collectFirst { case a: A => a }
 
-  private def table(mapping: Mapping, e: EntityMapping): TableDef =
+  private def table(mapping: Mapping, e: EntityMapping, locales: Seq[String]): TableDef =
     val t        = e.table
     val cls      = e.descriptor.name
     val parent   = e.parent
@@ -190,5 +212,7 @@ object Schema:
     val asked = e.data.filter(c => annotation[Index](c.property).isDefined).map(_.column)
       .filterNot(col => fkIdx.exists(_.columns.last == col))
       .map(col => IndexDef(name(t, col, "idx"), Vector(col)))
+    val byLocale = for c <- e.data if c.localized && c.localeIndexed; l <- locales yield
+      IndexDef(name(t, c.column, l.map(ch => if ch.isLetterOrDigit then ch.toLower else '_'), "idx"), Vector(localeKeyOf(c.column, l)))
     TableDef(t, e.descriptor.annotation[SchemaId].map(_.id), columns, (pk +: tenantKey) ++ ownership ++ references ++ discCheck ++ checks,
-      fkIdx ++ asked, cls)
+      fkIdx ++ asked ++ byLocale, cls)

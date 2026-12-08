@@ -39,3 +39,10 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   def on(@Observes saved: Saved): Unit =
     lines += saved.changes.map(c => s"${c.kind} ${c.path} in transaction ${saved.session.inTransaction}").mkString(", ")
   def heard(): List[String] = lines.toList
+
+/** WP2 step 6: the application's locale resolver as a request-scoped bean; the CDI session takes its locale. */
+@reflect @RequestScoped class RequestLocales extends LocaleResolver:
+  def current: Option[String] = RequestLocales.value
+
+object RequestLocales:
+  @volatile var value: Option[String] = None

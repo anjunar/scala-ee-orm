@@ -61,9 +61,14 @@ final class CDiscount extends Entity:
 final class CShipment extends Entity:
   val carrier = Property("")
 
+// 1.1, WP2: a localized member (jsonb by locale on PostgreSQL, JSON text on SQLite)
+@Table("c_notice")
+final class CNotice extends Root:
+  @Localized val text = Property("")
+
 object Conformance:
 
-  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder])
+  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder], Reflection.of[CNotice])
 
   /** Runs the slice against `source` in `dialect` (14.4), in a freshly created schema, and reports each observation
     * through `out`. Each dialect has its golden file: the statement counts differ (a SQLite save is several steps).
@@ -186,6 +191,31 @@ object Conformance:
         out(s"owner: set at add inside Property.batch $inBatch")
         o.lines.remove(l)
         out(s"owner: unset on remove ${l.order.get.isEmpty}")
+
+    // 1.1, WP2: the fallback chain (D-I3), the exact-locale editor and query terms on every runtime
+    step("i18n"):
+      def in(l: String) = SessionScope(locale = Some(l))
+      def notice(texts: (String, String)*): java.util.UUID =
+        val id = db.sessionIn(in(texts.head._1)) { val n = CNotice(); n.text.set(texts.head._2); Session.current.save(n); n.id.get }
+        for (l, t) <- texts.tail do db.sessionIn(in(l)) { val s = Session.current; val n = s.get[CNotice](id); n.text.set(t); s.save(n) }
+        id
+      def read(id: java.util.UUID, l: String) = db.sessionIn(in(l))(Session.current.get[CNotice](id).text.get)
+      val both = notice("de" -> "Hallo", "en" -> "Hello")
+      val fr   = notice("fr" -> "Bonjour")
+      out(s"i18n: de-AT reads ${read(both, "de-AT")}; de reads ${read(both, "de")}; a value only in fr read in de-AT: ${read(fr, "de-AT")}")
+      db.sessionIn(in("en")):
+        val s = Session.current
+        val n = s.get[CNotice](both)
+        val v = n.version.get
+        s.translations(n).set("text", "it", "Ciao")
+        out(s"i18n: an edit of it alone saves ${s.save(n)}; version moved ${n.version.get == v + 1}; en still ${n.text.get}")
+      db.sessionIn(in("en")):
+        val s = Session.current
+        val t = s.translations(s.get[CNotice](both))
+        out(s"i18n: read back ${t.texts("text").toVector.sorted.map((l, x) => s"$l=$x").mkString(",")}")
+        val de      = s.query[CNotice].where(c => c.text.in("de") === "Hallo").count
+        val noIt    = s.query[CNotice].where(c => c.text.missing("it")).count
+        out(s"i18n: in(de) = Hallo $de; missing(it) $noIt; exact Hello ${s.query[CNotice].where(c => c.text.exact === "Hello").count}")
 
     // 7. rules: LoadInBatch, NotLoaded after close, delete
     step("rules"):

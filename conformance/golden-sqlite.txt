@@ -18,6 +18,10 @@ query: window 1=product 10,2=product 9,3=product 8,4=product 7,5=product 6,6=pro
 owner: set on load true
 owner: set at add inside Property.batch true
 owner: unset on remove true
+i18n: de-AT reads Hello; de reads Hallo; a value only in fr read in de-AT: Bonjour
+i18n: an edit of it alone saves true; version moved true; en still Hello
+i18n: read back de=Hallo,en=Hello,it=Ciao
+i18n: in(de) = Hallo 1; missing(it) 1; exact Hello 1
 rules: LoadInBatch inside Property.batch; still not loaded true
 rules: NotLoaded after close
 rules: deleted; find None

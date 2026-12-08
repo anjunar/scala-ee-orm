@@ -141,3 +141,8 @@ class ChangedOrders:
     val pending = session.pendingChanges(o).flatMap(_.properties.map(p => s"${p.property} ${p.before.render} -> ${p.after.render}"))
     session.save(o)
     s"same ${session.find[Order](o.id.get).exists(_ eq o)}; prior $prior; pending ${pending.mkString(", ")}; version ${o.version.get}"
+
+/** WP2 step 6: the locale the request's session works in. */
+@reflect @Path("wp2/locale")
+class SessionLocale:
+  @GET def locale(session: Session): String = session.activeLocale

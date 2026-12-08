@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.42 · 8 December 2026**
+**Draft 0.43 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1489,6 +1489,9 @@ Validation's `PropertyPath` (Q-V21), WP9 the release.
 
 **[V]** WP2 steps 1 to 4 as built (draft 0.42, `docs/wp2/report.md`): a localized member reads the session's exact locale, then `en`, then its `@Localized(fallback)` (or its class's), then the database's locales, then the first language it has in key order (D-I3; 8.2's chain on 1.0.x); any member stored as text may be localized (D-I4; ORM008 otherwise); `session.translations(entity)` is the exact-locale editor (`get`, `set`, `remove`, `texts`, `locales`, `copyInactive`), its edits written by the aggregate's next save in the same statement under its version. Exact-locale terms `in(locale)`, `exact`, `defined(locale)`, `missing(locale)` (`Expr.InLocale`). `UnitOfWork.current(db)` answers the unit this thread opened (A-O14 without CDI, `OrmEntityLoader.onThread`). `OrmJson.configureClient` is a client's mapper (no version hook), `configure` the server's.
 
+**[V]** WP2 steps 5 to 7 as built (draft 0.43, `docs/wp2/report.md`): `@Localized(indexed = true)` gives an expression index per database locale on `(column ->> 'locale')`, the text of `in("locale")`, kept in `IndexDef` as a key text (binary interface unchanged), created and read back by the DDL manager on both databases. `LocaleResolver` (core) is where a request's locale comes from: `SessionScopes.of`, `OrmRest.acceptLanguage(db)` for JAX-RS, an application's `LocaleResolver` bean under CDI. The move from `hibernate-i18n` (D-I5) is a recipe: `I18nMigration.fromHibernateI18n` (module `ddl`) is a hook folding `<table>_translation` into the localized columns in the revision that adds them, with `emptyObjects` backfills for required members, refusing where one stays without a value. `conformance` has a localized member on every runtime (G2). JAX-RS 1.1 answers the mapper's `stale` with 409 itself; `StaleProblemsMapper` is optional.
+
+
 
 
 
@@ -1651,6 +1654,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.40 | 2026-12-08 | WP21: a client's stale version (`OrmJson.checkVersion`, `VersionRequired`, 409 and 428 in orm-rs), F-OV1 (14.7); header |
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
+| 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
 | 0.23 | 2026-12-08 | SQLite on Node.js, G2's SQLite row (14.4, E-O39); header |
 | 0.22 | 2026-12-08 | SQLite on the JVM built (14.4, E-O37); the ORM DDL manager decided for 1.1 (14.6, E-O38), 14.2 point 17, 14.5 point 6; header |
 | 0.21 | 2026-12-08 | Q-O17, the browser (14.5, E-O36), 14.2 point 16; a lost `@Localized` in 14.4; header |

@@ -96,6 +96,12 @@ object OrmUnitOfWork:
 
 /** The request's unit of work, as [[OrmUnitOfWork]] opened it. */
 object OrmRest:
+  /** The request's scope by its `Accept-Language` among `database`'s locales (1.1, WP2; `LocaleResolver.acceptLanguage`):
+    * `OrmUnitOfWork(db, OrmRest.acceptLanguage(db))`.
+    */
+  def acceptLanguage(database: Database): ContainerRequestContext => SessionScope =
+    request => SessionScope(locale = com.anjunar.scalaee.orm.LocaleResolver.acceptLanguage(request.getHeaderString("Accept-Language").orNull, database.locales))
+
   /** The request property that holds the [[UnitOfWork]]; the same name as the servlet filter's attribute. */
   final val UnitProperty = "com.anjunar.scalaee.orm.unit"
 

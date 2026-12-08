@@ -14,6 +14,9 @@ import com.anjunar.scalaee.orm.spi.DbConnection
   * itself holds the write lock (`BEGIN IMMEDIATE`, the sources').
   */
 private[orm] object SqliteDdl extends DdlBackend:
+  /** A localized column in one locale in an index's SQL, `("title" ->> 'de')` (WP2). */
+  private[sqlite] val LocaleKey = """\(\s*"((?:[^"]|"")+)"\s*->>\s*'((?:[^']|'')*)'\s*\)""".r
+
   def name: String = "sqlite"
 
   def tables(c: DbConnection): Set[String] =
@@ -44,14 +47,26 @@ private[orm] object SqliteDdl extends DdlBackend:
           val sorted = rs.sortBy(r => int(r(1)))
           ConstraintDef("", ConstraintKind.ForeignKey, sorted.map(r => str(r(3))), Some(str(sorted.head(2))), false, false, Vector.empty, "")
         }
+      // an expression key (a localized column in one locale, WP2) has no name in index_info: read it from the index's SQL
       val idx = rows(c, s"select json_group_array(json_array(il.name, il.origin, (select json_group_array(ii.name) from " +
-        s"pragma_index_info(il.name) ii))) from pragma_index_list(${lit(t)}) il")
-      def idxCols(r: Vector[Json]) = r(2) match
-        case Json.Arr(xs) => xs.map(str)
-        case Json.Str(s)  => Json.parse(s) match
-          case Json.Arr(xs) => xs.map(str)
-          case _            => Vector.empty
-        case _ => Vector.empty
+        s"pragma_index_info(il.name) ii), (select m.sql from sqlite_master m where m.type = 'index' and m.name = il.name))) " +
+        s"from pragma_index_list(${lit(t)}) il")
+      def idxCols(r: Vector[Json]) =
+        val names = r(2) match
+          case Json.Arr(xs) => xs
+          case Json.Str(s)  => Json.parse(s) match
+            case Json.Arr(xs) => xs
+            case _            => Vector.empty
+          case _ => Vector.empty
+        val expressions = (if r.size > 3 then r(3) else Json.Null) match
+          case Json.Str(sql) => SqliteDdl.LocaleKey.findAllMatchIn(sql)
+              .map(m => Schema.localeKeyOf(m.group(1).replace("\"\"", "\""), m.group(2).replace("''", "'"))).toVector
+          case _ => Vector.empty
+        var e = 0
+        names.map {
+          case Json.Null => { val k = expressions.lift(e).getOrElse("?"); e += 1; k }
+          case other     => str(other)
+        }
       val uniques = idx.filter(r => str(r(1)) == "u")
         .map(r => ConstraintDef("", ConstraintKind.Unique, idxCols(r), None, false, false, Vector.empty, ""))
       val indexes = idx.filter(r => str(r(1)) == "c").map(r => IndexDef(str(r(0)), idxCols(r)))
@@ -105,7 +120,7 @@ private[orm] object SqliteDdl extends DdlBackend:
       case Op.DropIndex(_, i)                 => Vector(s"drop index ${quote(i)}")
       case Op.RenameIndex(t, from, to)        =>
         val cols = target.table(t).flatMap(_.indexes.find(_.name == to)).map(_.columns).getOrElse(Vector.empty)
-        Vector(s"drop index ${quote(from)}", s"create index ${quote(to)} on ${quote(t)} (${cols.map(quote).mkString(", ")})")
+        Vector(s"drop index ${quote(from)}", s"create index ${quote(to)} on ${quote(t)} (${cols.map(Schema.indexKey).mkString(", ")})")
       case other                              => throw new IllegalStateException(s"no SQLite statement for $other")
     }
     native ++ rebuilt.toVector.sorted.flatMap(t => rebuild(target.table(t).get, ops, previous, fills))

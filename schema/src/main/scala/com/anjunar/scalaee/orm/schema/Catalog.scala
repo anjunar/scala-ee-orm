@@ -28,8 +28,9 @@ object Catalog:
       |    from pg_constraint k where k.conrelid = c.oid and k.contype in ('p', 'f', 'u', 'c')),
       |  'indexes', (select coalesce(json_agg(json_build_object(
       |      'name', i.relname,
-      |      'columns', (select json_agg(a.attname order by u.ord) from unnest(x.indkey::int2[]) with ordinality u(n, ord)
-      |                  join pg_attribute a on a.attrelid = c.oid and a.attnum = u.n)) order by i.relname), '[]')
+      |      'columns', (select json_agg(coalesce(a.attname, pg_get_indexdef(x.indexrelid, u.ord::int, true)) order by u.ord)
+      |                  from unnest(x.indkey::int2[]) with ordinality u(n, ord)
+      |                  left join pg_attribute a on a.attrelid = c.oid and a.attnum = u.n and u.n <> 0)) order by i.relname), '[]')
       |    from pg_index x join pg_class i on i.oid = x.indexrelid
       |    where x.indrelid = c.oid and not exists (select 1 from pg_constraint k where k.conindid = x.indexrelid))
       |) order by c.relname), '[]')::text
@@ -81,5 +82,14 @@ object Catalog:
       ConstraintDef(str(k, "name").get, kind, strs(k, "columns"), str(k, "references"), bool(k, "cascade"),
         bool(k, "deferrable"), values, str(k, "definition").getOrElse(""))
     }
-    val indexes = objs(t, "indexes").map(i => IndexDef(str(i, "name").get, strs(i, "columns")))
+    val indexes = objs(t, "indexes").map(i => IndexDef(str(i, "name").get, strs(i, "columns").map(Catalog.key)))
     TableDef(name, id(str(t, "comment")), columns, constraints, indexes, name)
+
+  private val Expression = """^\(*"?((?:[^"]|"")+?)"? ->> '((?:[^']|'')*)'(?:::text)?\)*$""".r
+
+  /** An index key as the catalogue answers it, in [[com.anjunar.scalaee.orm.core.IndexDef]]'s form: a column's name, or
+    * PostgreSQL's text of a localized column in one locale, `("title" ->> 'de'::text)`, as `title ->> 'de'` (1.1, WP2).
+    */
+  def key(k: String): String = k match
+    case Expression(col, l) => Schema.localeKeyOf(col.replace("\"\"", "\""), l.replace("''", "'"))
+    case other              => other

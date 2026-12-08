@@ -12,6 +12,10 @@ object SessionScopes:
   def fixed(scope: SessionScope = SessionScope()): SessionScopes = new SessionScopes:
     def current: SessionScope = scope
 
+  /** The scope of a [[LocaleResolver]]'s locale and `tenant`'s tenant, asked each time (1.1, WP2). */
+  def of(locales: LocaleResolver, tenant: () => Option[String] = () => None): SessionScopes = new SessionScopes:
+    def current: SessionScope = SessionScope(tenant = tenant(), locale = locales.current)
+
 /** How a request's unit of work uses its session (design 4). */
 enum WorkMode:
   /** A read-only session, no transaction: each load one atomic statement (GET, HEAD). */

@@ -94,7 +94,7 @@ class Ao14Suite extends LabSuite:
       assertEquals(s.pendingChanges(o), Vector.empty, "saved: nothing pending")
       assertEquals(s.loadedValue(o, "note"), Some(Some("changed")))
 
-  test("the mapper's hook without the ORM's check: its problem `stale` is 409 through StaleProblemsMapper, else JAX-RS's 400"):
+  test("the mapper's hook without the ORM's check: its problem `stale` is 409, through StaleProblemsMapper and through JAX-RS itself without it"):
     OrmDatabases.source = source
     val (ids, _) = fixture(1, 1)
     val id       = ids.head
@@ -104,7 +104,7 @@ class Ao14Suite extends LabSuite:
       val (s1, b1) = c.inRequest(put(floor(c, off), id, s"""{"version":${v - 1},"note":"stale"}"""))
       assertEquals(s1, 409, b1)
       assert(b1.contains(s"the document was read at version ${v - 1}, the aggregate is at $v") && b1.contains("stale"), b1)
-      assertEquals(c.inRequest(put(floor(c, off, staleProblems = false), id, s"""{"version":${v - 1},"note":"stale"}"""))._1, 400)
+      assertEquals(c.inRequest(put(floor(c, off, staleProblems = false), id, s"""{"version":${v - 1},"note":"stale"}"""))._1, 409, "JAX-RS maps the mapper's stale problem natively")
       val (s2, b2) = c.inRequest(put(floor(c, off), id, """{"note":7}"""))
       assertEquals(s2, 400, b2)
       assertEquals(version("orders", id), v, "nothing saved")

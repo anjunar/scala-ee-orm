@@ -91,7 +91,7 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
     finally s.close()
 
   /** The schema the mapping implies for the aggregates of `roots` (9); the schema module compares it with a database. */
-  def schema(roots: ClassDescriptor[?]*): SchemaDef = synchronized(Schema.derive(mapping, roots))
+  def schema(roots: ClassDescriptor[?]*): SchemaDef = synchronized(Schema.derive(mapping, roots, locales))
 
   /** Creates the schema of `roots` afresh, for laboratories and tests: drops their tables first, with their data. */
   def recreateSchema(roots: ClassDescriptor[?]*): Unit =

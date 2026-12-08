@@ -8,7 +8,7 @@ import com.anjunar.scalaee.cdi.event.{Observes, TransactionPhase}
 import com.anjunar.scalaee.cdi.inject.Singleton
 import com.anjunar.scalaee.cdi.interceptor.{AroundInvoke, Interceptor, InterceptorBinding, InvocationContext}
 import com.anjunar.scalaee.cdi.spi.{AfterBeanDiscovery, AfterDeploymentValidation, BeanManager, BeforeBeanDiscovery, BootstrapMode, Extension, TransactionServices}
-import com.anjunar.scalaee.orm.{Database, EntityChange, Isolation, Propagation, SaveObserver, Session, SessionScope, SessionScopes, TransactionOptions, UnitOfWork}
+import com.anjunar.scalaee.orm.{Database, EntityChange, Isolation, LocaleResolver, Propagation, SaveObserver, Session, SessionScope, SessionScopes, TransactionOptions, UnitOfWork}
 import com.anjunar.scalaee.reflection.Reflection
 import com.anjunar.scalaee.reflection.annotation.reflect
 
@@ -194,8 +194,12 @@ final class OrmTransactionServices(current: CurrentSession) extends TransactionS
       .types(Reflection.typeOf[CurrentSession], Reflection.typeOf[Any])
       .scope[RequestScoped]
       .produceWith[CurrentSession] { lookup =>
-        val scopes = lookup.select[SessionScopes]
-        new RequestSession(() => lookup.select[Database].get, () => if scopes.isResolvable then scopes.get.current else SessionScope())
+        val scopes  = lookup.select[SessionScopes]
+        val locales = lookup.select[LocaleResolver] // 1.1 (WP2): the locale alone, where the application has no SessionScopes
+        new RequestSession(() => lookup.select[Database].get, () =>
+          if scopes.isResolvable then scopes.get.current
+          else if locales.isResolvable then SessionScope(locale = locales.get.current)
+          else SessionScope())
       }
       .destroyWith((s, _) =>
         s match

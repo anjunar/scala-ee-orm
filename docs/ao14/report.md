@@ -74,7 +74,7 @@ and new (`priorStatus`) can use (2).
 | a prepared change | `PUT /ao14/orders/{id}` with `PreparedChange[Order]` through `OrmUnitOfWork` and CDI: the target is the session's instance (`find` answers the same object), `loadedValue` the note before the document, `pendingChanges` the note's change, one save, version + 1; an unknown id 404 |
 | the version rule | a stale document 409 with the ORM's message before the mapper; no version under `IfPresent` 200; `forRoot[Order](Required)` 428; `ruleFor` prefers the root's rule |
 | the state before | `loadedValue` and `pendingChanges` send no statement; an unloaded collection is refused; a new order has no snapshot and is `Inserted`; after the save nothing is pending |
-| the hook alone | `OrmVersionCheck(Off)`: the mapper's `stale` is 409 through `StaleProblemsMapper`, 400 without it; a wrong type stays 400; nothing saved |
+| the hook alone | `OrmVersionCheck(Off)`: the mapper's `stale` is 409 through `StaleProblemsMapper` and, without it, through JAX-RS itself; a wrong type stays 400; nothing saved |
 | `Wp21Suite` PostgreSQL and SQLite | the gap with the 1.0 mapper (`versions = false`); the hooked mapper's direct `prepare` refuses a stale document (`stale`), `refuseStale` throws `StaleAggregate`, nothing applied; then WP21's cases; `Off` with the hook still refuses |
 
 ## Run
@@ -85,8 +85,7 @@ and new (`priorStatus`) can use (2).
 
 * JAX-RS answers the mapper's problem `stale` with 409 itself (its 1.1, after jax-rs f1df976), also for
   `PreparedChange`; `StaleProblemsMapper` stays, documented as optional, for a JAX-RS that does not. The case without
-  it in `Ao14Suite` still asserts 400, the answer of the JAX-RS snapshot in `~/.ivy2/local` today (the change is not
-  committed there yet); it becomes a 409 case once that snapshot is published.
+  it in `Ao14Suite` gets 409 from JAX-RS itself (jax-rs a373fec, its 1.1.0-SNAPSHOT of 2026-12-08 19:39).
 * `EntityLoader.load` gets no request context (a path parameter goes through a `ParamConverter`, as in Jakarta). With
   CDI, `OrmEntityLoader.cdi(currentSession)`; without CDI, `OrmEntityLoader.onThread(db)`: the session of the unit of
   work this thread opened for `db`, `UnitOfWork.current(db)` (new in core). The thread holds a cell that the unit

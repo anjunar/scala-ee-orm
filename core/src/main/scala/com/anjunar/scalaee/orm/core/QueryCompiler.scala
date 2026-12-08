@@ -189,8 +189,11 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
     case Expr.InLocale(Expr.Path(c), locale) =>
       val col = column(c, ctx, scope)
       if !col.column.localized then throw new MappingException(s"${c.path.render}: in a locale is for @Localized members (8.2, WP2)")
-      val l = locale.fold(Statements.Locale)(x => ctx.param(x, "text"))
-      (inLocale(s"${col.alias}.${col.column.quoted}", l), Some(col.column.codec))
+      val q = s"${col.alias}.${col.column.quoted}"
+      // a named locale is a literal, the same text on both databases, so that the index per locale (WP2) serves it
+      // under generic plans; the session's own is its token
+      val sql = locale.fold(inLocale(q, Statements.Locale))(l => s"($q ->> '${l.replace("'", "''")}')")
+      (sql, Some(col.column.codec))
     case Expr.Value(v) =>
       val codec = typeOf.getOrElse(throw new MappingException(s"a value ($v) compared with no column; its type is unknown"))
       (ctx.param(text(codec.encode(v)), codec.sqlType), Some(codec))

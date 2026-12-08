@@ -1,6 +1,6 @@
 # WP2: i18n in the ORM core, after `hibernate-i18n`
 
-Draft 0.42, 2026-12-08. The owner: "Wir brauchen auch noch i18n wie hibernate-i18n, aber diesmal direkt im ORM
+Draft 0.43, 2026-12-08. The owner: "Wir brauchen auch noch i18n wie hibernate-i18n, aber diesmal direkt im ORM
 drinnen, nicht als Plugin." The package's seven steps are in `ORM-1.1-PLAN.md` (WP2); decisions D-I1 to D-I5 there.
 `@Localized` stays the JSON column per member (D-I1) under the aggregate's one version (D-I2).
 
@@ -65,9 +65,62 @@ On a localized member, in `where`, `orderBy` and projections, on both databases:
 | `p.title.missing("fr")` | has none: the missing translations |
 
 They are one new expression, `Expr.InLocale(path, locale)`; a member that is not localized is a `MappingException`.
-The locale is a bound parameter.
+A named locale is written as a literal, `(r."title" ->> 'de')` on both databases, so that step 5's index serves it
+under the ORM's generic plans; `exact` uses the session's locale token.
 
-## Verification so far
+## Step 5: an index per locale
+
+`@Localized(indexed = true)` gives the member's table an expression index per database locale
+(`Database(locales = …)`), named `<table>_<column>_<locale>_idx` on `(<column> ->> '<locale>')`: the expression of
+step 4's `in("<locale>")`, so the planner takes it for that term. The schema model keeps the expression as the index's
+key text (`IndexDef.columns`, `"title ->> 'de'"`), so its binary interface holds; `Schema.indexKey` renders it,
+`Schema.localeKey`/`localeKeyOf` build and parse it. The DDL manager creates and drops these indexes like any other;
+its live check reads them back (PostgreSQL: `pg_get_indexdef` per key column, normalized; SQLite: the index's SQL).
+`Database.schema` passes the database's locales; a member without `indexed` has none.
+
+## Step 6: the request's locale
+
+`LocaleResolver` (core, no web dependency), after `hibernate-i18n`'s resolver SPI: `current: Option[String]`, `None`
+for the database's first.
+
+| Where | How |
+|---|---|
+| anywhere | `SessionScopes.of(locales, tenant)`: the unit of work's scopes from a resolver |
+| JAX-RS | `OrmRest.acceptLanguage(db)`: the request's `Accept-Language` among the database's locales |
+| CDI | an application bean of type `LocaleResolver` (request-scoped where it reads the request), used where the application has no `SessionScopes` bean |
+| helpers | `LocaleResolver.fixed`, `none`, `acceptLanguage(header, supported)`, `fromAcceptLanguage(() => header, supported)` |
+
+`acceptLanguage` takes the client's tags by weight (`q`; 0 never, `*` nothing), the first supported exactly, else the
+first supported locale of the same language (`de-AT` asks, `de` is supported: `de`); with no supported locales the
+client's first tag as it is.
+
+## Step 7: the move from `hibernate-i18n` (D-I5)
+
+A recipe, not a run-time mode: `I18nMigration.fromHibernateI18n(id, table, columns, translationTable, idColumn,
+tenant)` in the module `ddl` answers a DDL manager `Hook` that folds `hibernate-i18n`'s translation rows
+(`<table>_translation`: `page_id`, `locale`, a text column per translated field, `row_version`, the tenant's column)
+into the ORM's localized columns, one object of the non-null values by locale per row and member, in one `update`
+(`jsonb_object_agg` on PostgreSQL, `json_group_object` on SQLite). A row without any translation keeps its value.
+
+The application runs it once, in the revision whose model adds the localized members; the revision before is the
+schema as Hibernate left it, adopted (`adoptExisting`). A member that is not optional is a `not null` column and needs
+a backfill for the existing rows, `I18nMigration.emptyObjects(id, table, columns*)` (`{}`); where a row of such a
+member has no value in any locale after the fold, the hook refuses and the whole migration rolls back (make the member
+optional, or give the rows values first). With `tenant`, a translation row counts only for its own tenant's entity.
+The translation table stays; the application drops it in a later revision once the move is checked. The hook's
+checksum is its parameters' text, so a changed recipe needs a new id.
+
+Decision taken here (ordinary design): refuse a required member without any value instead of writing `{}`, which
+would read as no value at all.
+
+## G2 on every runtime
+
+`conformance` (the program `conformanceCheck` runs on HotSpot, in a native image, on Node.js with WebAssembly and with
+sqlite-wasm; the browser page `conformance-browser/web/index.html` runs the same) has a localized member, `CNotice`, and
+four lines in both golden files: `de-AT` reads `en` with `de` present, a value only in `fr` read in `de-AT`, an edit of
+an inactive locale alone saves and moves the version, read back by the editor, and the exact-locale terms.
+
+## Verification
 
 `Wp2Suite` on PostgreSQL and SQLite:
 
@@ -78,5 +131,6 @@ The locale is a bound parameter.
 | ORM008 | `@Localized` on an `Int` |
 | the editor | exact reads, edits of `fr`, `it`, a removal of `en`, the session's own locale through the member, one statement on PostgreSQL, nothing pending after the save, an edit alone moves the version, a fallback value never written as the active locale's, `copyInactive` into a draft, an owned entity |
 | the terms | `in`, `exact`, `defined`, `missing` and their combination, ordering by `in("de")`, a member that is not localized refused |
-
-Steps 5 to 7 follow.
+| the index | derived names and keys; created by the DDL manager in a migration; the live check reads them back (no drift, then a dropped index reported); PostgreSQL's plan for `in("de")` uses the index |
+| the request's locale | `acceptLanguage`'s cases; `SessionScopes.of`; JAX-RS's `Accept-Language` reaches the session; a CDI `LocaleResolver` bean |
+| the move | translation rows of two tenants folded into a required and an optional member; a required member without any value refuses and rolls back; the fallback chain, the editor and `missing` over the moved values; no drift; not run twice |

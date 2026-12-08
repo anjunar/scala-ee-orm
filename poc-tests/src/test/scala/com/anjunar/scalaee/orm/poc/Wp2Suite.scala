@@ -205,3 +205,146 @@ class Wp2Suite extends LabSuite:
       sdb.recreateSchema(model*)
       queries(sdb)
     finally lite.close()
+
+  private def indexes(on: Database, src: com.anjunar.scalaee.orm.spi.ConnectionSource, backend: com.anjunar.scalaee.orm.ddl.DdlBackend): Unit =
+    import com.anjunar.scalaee.orm.ddl.{DdlManager, MigrationStatus}
+    def run(text: String) = { val c = src.lease(); try c.query(text, Nil) finally c.release(false) }
+    def clean() = { run(on.dialect.dropTable("wp2_headline")); run(on.dialect.dropTable(DdlManager.History)) }
+    val (v1, v2) = (Reflection.of[HeadlineV1], Reflection.of[HeadlineV2])
+    assertEquals(on.schema(v2).table("wp2_headline").get.indexes.map(i => (i.name, i.columns)),
+      Vector(("wp2_headline_title_de_idx", Vector("title ->> 'de'")), ("wp2_headline_title_en_idx", Vector("title ->> 'en'"))))
+    assertEquals(on.schema(v1).table("wp2_headline").get.indexes, Vector.empty)
+    clean()
+    try
+      val m = new DdlManager(on, backend)
+      assertEquals(m.migrate(v1).status, MigrationStatus.Created)
+      val plan = m.migrate(v2)
+      assertEquals(plan.status, MigrationStatus.Migrated)
+      assertEquals(plan.ops.map(_.describe).toSet, Set("create index wp2_headline_title_de_idx on wp2_headline", "create index wp2_headline_title_en_idx on wp2_headline"), plan.toString)
+      assertEquals(m.drift(), Vector.empty, "the live check reads the expression keys back")
+      assertEquals(m.migrate(v2).status, MigrationStatus.NoChange)
+      on.sessionIn(locale("de")) { val h = HeadlineV2(); h.title.set("Hallo"); Session.current.save(h) }
+      on.sessionIn(locale("en")):
+        assertEquals(Session.current.query[HeadlineV2].where(h => h.title.in("de") === "Hallo").count, 1L)
+      if backend eq com.anjunar.scalaee.orm.ddl.DdlBackend.postgresql then
+        // the query's text for in("de") is the index's expression: the planner takes the index once scans are dear
+        val c = src.lease()
+        try
+          c.query("select set_config('enable_seqscan', 'off', false)", Nil)
+          val plan = c.query("""explain select r.id from wp2_headline r where (r."title" ->> 'de') = $1""", Seq("Hallo")).mkString("\n")
+          assert(plan.contains("wp2_headline_title_de_idx"), plan)
+        finally
+          c.query("select set_config('enable_seqscan', 'on', false)", Nil)
+          c.release(false)
+      run("drop index \"wp2_headline_title_en_idx\"")
+      assertEquals(m.drift(), Vector("wp2_headline: the index on (title ->> 'en') is missing"))
+    finally clean()
+
+  test("PostgreSQL: an index per locale on a localized member: derived, created by the DDL manager, checked live"):
+    val ldb = new Database(source, locales = Seq("de", "en"))
+    indexes(ldb, source, com.anjunar.scalaee.orm.ddl.DdlBackend.postgresql)
+
+  test("SQLite: the same index per locale"):
+    val file = java.nio.file.Paths.get("target", "sqlite", "orm_wp2_index.db")
+    java.nio.file.Files.createDirectories(file.getParent)
+    for suffix <- Seq("", "-wal", "-shm") do java.nio.file.Files.deleteIfExists(java.nio.file.Paths.get(file.toString + suffix))
+    val lite = SqliteJdbcSource.file(file)
+    try indexes(new Database(lite, dialect = Sqlite.dialect, locales = Seq("de", "en")), lite, Sqlite.ddl)
+    finally lite.close()
+
+  private def move(on: Database, src: com.anjunar.scalaee.orm.spi.ConnectionSource, backend: com.anjunar.scalaee.orm.ddl.DdlBackend, postgres: Boolean): Unit =
+    import com.anjunar.scalaee.orm.ddl.{DdlManager, I18nMigration, MigrationOptions, MigrationStatus}
+    def run(text: String, params: String*) = { val c = src.lease(); try c.query(text, params) finally c.release(false) }
+    def clean() = Seq("wp2_article_translation", "wp2_article", DdlManager.History).foreach(t => run(on.dialect.dropTable(t)))
+    val (v1, v2) = (Reflection.of[ArticleV1], Reflection.of[ArticleV2])
+    def in(tenant: String, l: String) = SessionScope(tenant = Some(tenant), locale = Some(l))
+    clean()
+    try
+      val m = new DdlManager(on, backend)
+      // revision 1 stands for the schema as Hibernate left it (an application adopts it): no localized columns
+      assertEquals(m.migrate(v1).status, MigrationStatus.Created)
+      def article(tenant: String, slug: String): String =
+        on.sessionIn(in(tenant, "en")) { val a = ArticleV1(); a.slug.set(slug); Session.current.save(a); a.id.get.toString }
+      val (one, two, three) = (article("a", "one"), article("a", "two"), article("b", "three"))
+      val uuid = if postgres then "uuid" else "text"
+      run(s"create table wp2_article_translation (page_id $uuid not null, locale text not null, title text, summary text, " +
+        "row_version bigint not null default 0, tenant text not null, primary key (page_id, locale))")
+      val p = (1 to 5).map(on.dialect.placeholder).mkString(", ")
+      def tr(page: String, locale: String, tenant: String, title: String | Null, summary: String | Null) =
+        run(s"insert into wp2_article_translation (page_id, locale, tenant, title, summary) values ($p)", page, locale, tenant, title, summary)
+      tr(one, "de", "a", "Eins", "Kurz")
+      tr(one, "en", "a", "One", null)
+      tr(one, "it", "b", "Uno", null) // another tenant's row: not folded
+      tr(two, "fr", "a", "Deux", null)
+      val hook  = I18nMigration.fromHibernateI18n("wp2-article-i18n", "wp2_article", Seq("title" -> "title", "summary" -> "summary"),
+        tenant = Some("tenant" -> "tenant"))
+      val fills = I18nMigration.emptyObjects("wp2-article-empty", "wp2_article", "title")
+      val options = MigrationOptions(backfills = fills, hooks = Seq(hook))
+      // three has no title in any locale: its required member would read nothing, so the hook refuses and all rolls back
+      val refused = intercept[IllegalStateException](m.migrate(options, v2))
+      assert(refused.getMessage.contains("wp2_article.title is required, but 1 rows have no value"), refused.getMessage)
+      assertEquals(m.history().size, 1)
+      assertEquals(m.drift(), Vector.empty, "nothing of revision 2 stayed")
+      tr(three, "en", "b", "Three", null)
+      val plan = m.migrate(options, v2)
+      assertEquals((plan.status, plan.revision, plan.steps), (MigrationStatus.Migrated, 2,
+        Vector("backfill wp2-article-empty:title", "hook wp2-article-i18n")), plan.toString)
+      def all(tenant: String, l: String) = on.sessionIn(in(tenant, l)):
+        Session.current.query[ArticleV2].list.map(a => a.slug.get -> (a.title.get, a.summary.get)).sortBy(_._1)
+      assertEquals(all("a", "de"), Vector("one" -> ("Eins", Some("Kurz")), "two" -> ("Deux", None)))
+      assertEquals(all("a", "en"), Vector("one" -> ("One", Some("Kurz")), "two" -> ("Deux", None)))
+      assertEquals(all("b", "en"), Vector("three" -> ("Three", None)))
+      on.sessionIn(in("a", "en")):
+        val s = Session.current
+        val a = s.get[ArticleV2](UUID.fromString(one))
+        assertEquals(s.translations(a).texts("title"), Map("de" -> "Eins", "en" -> "One"), "the other tenant's it row stays out")
+        assertEquals(s.translations(a).texts("summary"), Map("de" -> "Kurz"))
+        assertEquals(s.query[ArticleV2].where(x => x.title.missing("de")).count, 1L)
+      assertEquals(m.drift(), Vector.empty)
+      assertEquals(m.migrate(options, v2).status, MigrationStatus.NoChange, "recorded: not run again")
+    finally clean()
+
+  test("PostgreSQL: the move from hibernate-i18n: its translation rows folded into the localized columns by a hook"):
+    move(new Database(source, locales = Seq("de", "en")), source, com.anjunar.scalaee.orm.ddl.DdlBackend.postgresql, postgres = true)
+
+  test("SQLite: the same move"):
+    val file = java.nio.file.Paths.get("target", "sqlite", "orm_wp2_move.db")
+    java.nio.file.Files.createDirectories(file.getParent)
+    for suffix <- Seq("", "-wal", "-shm") do java.nio.file.Files.deleteIfExists(java.nio.file.Paths.get(file.toString + suffix))
+    val lite = SqliteJdbcSource.file(file)
+    try move(new Database(lite, dialect = Sqlite.dialect, locales = Seq("de", "en")), lite, Sqlite.ddl, postgres = false)
+    finally lite.close()
+
+  test("LocaleResolver: Accept-Language among the database's locales; SessionScopes.of; REST and CDI take it"):
+    import LocaleResolver.acceptLanguage
+    val supported = Seq("de", "en", "fr-CA")
+    assertEquals(acceptLanguage("de-AT,de;q=0.9,en;q=0.8", supported), Some("de"), "the language where the tag is not supported")
+    assertEquals(acceptLanguage("en;q=0.5, fr-CA", supported), Some("fr-CA"), "by weight, exact first")
+    assertEquals(acceptLanguage("fr-FR", supported), Some("fr-CA"), "the language's supported locale")
+    assertEquals(acceptLanguage("it, *;q=0.1", supported), None)
+    assertEquals(acceptLanguage("de;q=0, en", supported), Some("en"), "q=0 is never")
+    assertEquals(acceptLanguage(null, supported), None)
+    assertEquals(acceptLanguage("pt-BR,pt", Nil), Some("pt-BR"), "no supported list: the client's first")
+    assertEquals(SessionScopes.of(LocaleResolver.fixed("fr"), () => Some("t1")).current, SessionScope(Some("t1"), Some("fr")))
+    // REST: OrmUnitOfWork with OrmRest.acceptLanguage
+    import com.anjunar.scalaee.orm.rs.{OrmRest, OrmSessionBinder, OrmUnitOfWork}
+    import com.anjunar.scalaee.rs.runtime.RestApplication
+    import com.anjunar.scalaee.rs.runtime.memory.{InMemoryFloor, MemoryRequest}
+    val ldb = new Database(source, locales = Seq("de", "en"))
+    val app = RestApplication.builder.resources(Reflection.of[SessionLocale])
+      .register(OrmUnitOfWork(ldb, OrmRest.acceptLanguage(ldb))).register(new OrmSessionBinder).build()
+    val f = new InMemoryFloor(app)
+    def get(headers: (String, String)*) = new String(f.call(MemoryRequest("GET", "/wp2/locale", headers*)).body, java.nio.charset.StandardCharsets.UTF_8)
+    assertEquals(get("accept-language" -> "en-GB,de;q=0.5"), "en")
+    assertEquals(get(), "de", "no header: the database's first")
+    // CDI: a LocaleResolver bean where there is no SessionScopes bean
+    import com.anjunar.scalaee.cdi.testkit.CdiTestKit
+    import com.anjunar.scalaee.orm.cdi.{CurrentSession, OrmExtension}
+    def described(name: String) = Reflection.registry.find("com.anjunar.scalaee.orm.poc." + name).get
+    OrmDatabases.source = source
+    RequestLocales.value = Some("fr")
+    try
+      CdiTestKit.of(described("OrmDatabases"), described("RequestLocales")).extensions(OrmExtension()).run { c =>
+        assertEquals(c.inRequest(c.select[CurrentSession].get.get.scope.locale), Some("fr"))
+      }
+    finally RequestLocales.value = None
