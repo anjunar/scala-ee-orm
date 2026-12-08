@@ -45,7 +45,7 @@ class UserPilotSuite extends munit.FunSuite:
     for n <- Seq(UserAdministration.Administrator, UserAdministration.Member, UserAdministration.Guest, UserAdministration.Newsletter) do
       val r = Role(); r.name.set(n); r.description.set(s"The role $n"); Saving.save(r)
 
-  private def role(name: String)(using Session): UUID = Role.named(name).id.get
+  private def role(name: String)(using Session): Ref[Role] = Ref[Role](Role.named(name).id.get)
 
   /** An account with one address and one credential of the given kind, holding the given roles. */
   private def account(nick: String, mail: String, credential: Credential, roleNames: String*)(using s: Session): User =
@@ -230,7 +230,10 @@ class UserPilotSuite extends munit.FunSuite:
     val schema = db.schema(roots*)
     val user   = schema.table("Core#User").get
     assertEquals(user.id, Some("6cc275af"))
-    assertEquals(user.column("membership_roles").map(_.sqlType), Some("uuid[]"), "a join table in the application (F-UP2)")
+    assertEquals(user.column("membership_roles"), None, "a link table (WP11), as in the application")
+    assertEquals(schema.table("Core#UserMembership").get.columns.map(_.name), Vector("tenant", "user_id", "role_id"),
+      "the application's names; the tenant column is the ORM's (8.1), Hibernate's table has none")
+    assertEquals(schema.table("Core#Credential_Core#Role").get.columns.map(_.name), Vector("tenant", "Credential_id", "roles_id"))
     assertEquals(user.column("created").map(_.sqlType), Some("timestamp with time zone"), "timestamp in the application (F-UP1)")
     val credential = schema.table("Core#Credential").get
     assertEquals(credential.column("e_mail_id").isDefined, true, "email_id in the application (F-UP8)")

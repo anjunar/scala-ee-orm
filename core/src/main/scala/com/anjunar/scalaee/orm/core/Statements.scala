@@ -99,6 +99,52 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
   def loadCollection(c: CollectionMapping): String =
     loads.getOrElse(c.path, throw new IllegalArgumentException(s"${c.path} is not a loadable collection of ${root.descriptor.name}"))
 
+  /** Every many-to-many member of the aggregate (WP11), in the order of the write statements' link parameters. */
+  override val links: Vector[LinkMapping] = root.linkTree
+
+  private val linkLoads: Map[String, String] = links.map { l =>
+    val o          = l.owner
+    val (from, ra) = chain(o)
+    l.path -> s"""select json_build_array(o0.${o.id.quoted}, $ra.${root.version.get.quoted}, k.${quote(l.targetColumn)})::text
+       |from $from left join ${l.quotedTable} k on k.${quote(l.ownerColumn)} = o0.${o.id.quoted}
+       |where o0.${o.id.quoted} = any($$1::uuid[])${scoped(ra)} order by o0.${o.id.quoted}, k.${quote(l.targetColumn)}""".stripMargin
+  }.toMap
+
+  override def loadLinks(l: LinkMapping): String =
+    linkLoads.getOrElse(l.path, throw new IllegalArgumentException(s"${l.path} is not a many-to-many member of ${root.descriptor.name}"))
+
+  /** The ids of `o`'s rows that existed before the statement, inside the guarded aggregates. */
+  private def existingIds(o: EntityMapping): String = o.parent match
+    case None    => s"select g.${root.id.quoted} from guard g"
+    case Some(p) => s"select e.${o.id.quoted} from ${o.quotedTable} e where e.${quote(p.ownerColumn)} in (${existingOwners(p)})"
+
+  /** The ids of `o`'s rows this statement inserts. */
+  private def freshIds(o: EntityMapping, insert: Boolean): Option[String] = o.parent match
+    case None    => if insert then Some(s"select g.${root.id.quoted} from i_root g") else None
+    case Some(p) => Some(s"select n.${o.id.quoted} from i_${index(p)} n")
+
+  /** The added links of member `j` (WP11): owners among the guarded aggregates' rows, old or new. */
+  private def linkInsert(j: Int, param: Int, insert: Boolean): String =
+    val l      = links(j)
+    val owners = ((if insert then None else Some(existingIds(l.owner))) ++ freshIds(l.owner, insert)).mkString(" union all ")
+    val into   = (Seq(quote(l.ownerColumn), quote(l.targetColumn)) ++ (if tenant then Seq(tenantCol) else Nil)).mkString(", ")
+    val sel    = (Seq("x.\"o\"", "x.\"t\"") ++ (if tenant then Seq(Tenant) else Nil)).mkString(", ")
+    s""", li_$j as (
+       |  insert into ${l.quotedTable} ($into)
+       |  select $sel from jsonb_to_recordset($$$param::jsonb) as x("o" uuid, "t" uuid)
+       |  where x."o" in ($owners)
+       |  returning 1
+       |)""".stripMargin
+
+  /** The removed links of member `j` (WP11): only of rows that existed. */
+  private def linkDelete(j: Int, param: Int): String =
+    val l = links(j)
+    s""", ld_$j as (
+       |  delete from ${l.quotedTable} k using jsonb_to_recordset($$$param::jsonb) as d("o" uuid, "t" uuid)
+       |  where k.${quote(l.ownerColumn)} = d."o" and k.${quote(l.targetColumn)} = d."t" and d."o" in (${existingIds(l.owner)})
+       |  returning 1
+       |)""".stripMargin
+
   private def returning(alias: String): String =
     (Seq(s"$alias.${root.id.quoted}", s"$alias.${root.version.get.quoted}") ++ root.generated.map(c => s"$alias.${c.quoted}"))
       .mkString(", ")
@@ -158,7 +204,10 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
     b.append(s"  returning ${returning(r.quotedTable)}\n)")
     for (c, i) <- tree.zipWithIndex do b.append(insertPart(c, 2 + i, insert = true))
     val counts = tree.indices.map(i => s"(select count(*) from i_$i) = jsonb_array_length($$${2 + i}::jsonb)")
-    b.append(s"\nselect error_on_null(case when ${(Seq("true") ++ counts).mkString(" and ")} then ${answer("i_root")} end)::text")
+    val lp = 2 + tree.size
+    for j <- links.indices do b.append(linkInsert(j, lp + j, insert = true))
+    val linkCounts = links.indices.map(j => s"(select count(*) from li_$j) = jsonb_array_length($$${lp + j}::jsonb)")
+    b.append(s"\nselect error_on_null(case when ${(Seq("true") ++ counts ++ linkCounts).mkString(" and ")} then ${answer("i_root")} end)::text")
     b.toString
 
   /** A save of aggregates that exist (5.2 with the masks of 5.3 and the assertion of 5.4). The answer is NULL when the
@@ -198,14 +247,22 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
          |)""".stripMargin)
 
       b.append(insertPart(c, pi, insert = false))
+    val lp = 2 + 3 * tree.size
+    for j <- links.indices do
+      b.append(linkDelete(j, lp + 2 * j))
+      b.append(linkInsert(j, lp + 2 * j + 1, insert = false))
     val checks = tree.indices.flatMap { i =>
       Seq(s"(select count(*) from d_$i) = jsonb_array_length($$${2 + 3 * i}::jsonb)",
           s"(select count(*) from u_$i) = jsonb_array_length($$${3 + 3 * i}::jsonb)",
           s"(select count(*) from i_$i) = jsonb_array_length($$${4 + 3 * i}::jsonb)")
     }
+    val linkChecks = links.indices.flatMap { j =>
+      Seq(s"(select count(*) from ld_$j) = jsonb_array_length($$${lp + 2 * j}::jsonb)",
+          s"(select count(*) from li_$j) = jsonb_array_length($$${lp + 2 * j + 1}::jsonb)")
+    }
     b.append(s"\nselect case when not exists (select 1 from guard) then null\n")
     // Every root guarded (saveAll: all or nothing, 5.4), every child statement as many rows as its array.
-    val all = s"(select count(*) from guard) = jsonb_array_length($$1::jsonb)" +: checks
+    val all = (s"(select count(*) from guard) = jsonb_array_length($$1::jsonb)" +: checks) ++ linkChecks
     b.append(s"  else error_on_null(case when ${all.mkString("\n    and ")}\n")
     b.append(s"    then ${answer("guard")} end)::text end")
     b.toString

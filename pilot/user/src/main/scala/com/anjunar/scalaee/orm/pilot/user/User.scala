@@ -4,7 +4,7 @@ import java.time.Instant
 import java.util.{Locale, UUID}
 
 import com.anjunar.scalaee.orm.*
-import com.anjunar.scalaee.orm.pilot.user.platform.{AbstractEntity, Media, Rows}
+import com.anjunar.scalaee.orm.pilot.user.platform.{AbstractEntity, Media}
 import com.anjunar.scalaee.property.{Property, SetProperty}
 
 /** An account: the root of the aggregate that owns its profile, its addresses and, below them, its credentials (3.1).
@@ -21,8 +21,9 @@ final class User extends AbstractEntity:
   @SchemaId("6fef4392") val info               = Property(Option.empty[UserInfo])
   @SchemaId("70a39755") val address            = Property(Option.empty[Address])
   @SchemaId("7216b338") val emails             = SetProperty[EMail]()
-  /** Business memberships that grant no sign-in rights; the application's join table `Core#UserMembership` (A-O1, F-UP2). */
-  @SchemaId("673d43a2") val membershipRoles    = SetProperty[UUID]()
+  /** Business memberships that grant no sign-in rights; the application's join table `Core#UserMembership` (WP11). */
+  @SchemaId("673d43a2") @JoinTable("Core#UserMembership", ownerColumn = "user_id", targetColumn = "role_id")
+  val membershipRoles = SetProperty[Ref[Role]]()
   @SchemaId("7241b606") val locked             = Property(false)
 
   /** The application's `@PrePersist @PreUpdate keyNickName` (A-O5, F-UP5). */
@@ -30,16 +31,16 @@ final class User extends AbstractEntity:
 
 object User:
   /** Accounts that never confirmed their registration before `cutoff`, in id order after `after`. The application's
-    * JPQL walks the credentials' roles, their type and the empty membership set: none of them is a path of the query
-    * language (A-O8, F-UP9), so that part is a condition in SQL on the root's alias.
+    * JPQL walks the credentials' roles and the empty membership set: paths of the query language since WP11. Its test
+    * of the credential's type is not one (F-UP9), so that part stays a condition in SQL on the root's alias; it no
+    * longer asks the same credential for both, a wider candidate set that `RegistrationRetention` narrows (one credential).
     */
   def expiredRegistrationIds(cutoff: Instant, after: Option[UUID], limit: Int)(using s: Session): Vector[UUID] =
-    val guest = Role.named(UserAdministration.Guest).id.get
     var q = s.query[User]
-      .where(u => u.created <= cutoff && u.locked === false)
-      .withPred(raw(sql"""cardinality(r.membership_roles) = 0 and exists (select 1 from "Core#Email" e
-            join "Core#Credential" c on c.e_mail_id = e.id where e.user_id = r.id and ${guest}::uuid = any(c.roles)
-            and c.dtype in ('PasswordCredential', 'WebAuthnCredential'))"""))
+      .where(u => u.created <= cutoff && u.locked === false && u.membershipRoles.hasNone &&
+        exists(u.emails.each.credentials.each.roles.each.get.name === UserAdministration.Guest))
+      .withPred(raw(sql"""exists (select 1 from "Core#Email" e join "Core#Credential" c on c.e_mail_id = e.id
+            where e.user_id = r.id and c.dtype in ('PasswordCredential', 'WebAuthnCredential'))"""))
     after.foreach(a => q = q.where(_.id > a))
     q.select(_.id.col).orderBy(_.id.asc).limit(limit).list
 
@@ -47,11 +48,7 @@ object User:
 
   /** Active accounts with a credential that grants `role`. */
   def activeAdministrators(role: String)(using s: Session): Long =
-    val id = Role.named(role).id.get
-    s.rows(
-      sql"""select count(distinct e.user_id) as n from "Core#Credential" c join "Core#Email" e on e.id = c.e_mail_id
-            join "Core#User" u on u.id = e.user_id where ${id}::uuid = any(c.roles) and not u.locked""".from[User]
-    ).map(Rows.long(_, "n")).head
+    s.query[User].where(u => u.locked === false && exists(u.emails.each.credentials.each.roles.each.get.name === role)).count
 
   def imageOwners(mediaId: UUID)(using s: Session): Vector[User] =
     s.query[User].where(u => u.image.get.get.id === mediaId || u.image.get.get.thumbnail.get.get.id === mediaId).list

@@ -131,9 +131,11 @@ object Schema:
     val ms = roots.map(r => mapping.of(r).base).toVector.distinctBy(_.descriptor.id.value)
     for m <- ms if !m.isRoot do throw new MappingException(s"${m.descriptor.name} is not a Root; the schema is derived from roots")
     val tables = ms.flatMap(m => m +: m.tree.map(_.element)).distinctBy(_.descriptor.id.value)
-    val dup    = tables.groupBy(_.table).collect { case (t, xs) if xs.size > 1 => t }
-    if dup.nonEmpty then throw new MappingException(s"two classes map to the table ${dup.head}")
-    val schema = SchemaDef(tables.map(table(mapping, _, locales)))
+    val links  = tables.flatMap(m => if m.isVariant then Vector.empty else m.links).distinctBy(_.table)
+    val all    = tables.map(_.table) ++ links.map(_.table)
+    val dup    = all.groupBy(identity).collect { case (t, xs) if xs.size > 1 => t }
+    if dup.nonEmpty then throw new MappingException(s"two classes or many-to-many members map to the table ${dup.head}")
+    val schema = SchemaDef(tables.map(table(mapping, _, locales)) ++ links.map(linkTable))
     val ids    = schema.tables.flatMap(_.id)
     for (id, n) <- ids.groupBy(identity).view.mapValues(_.size) if n > 1 do
       throw new MappingException(s"@SchemaId(\"$id\") is on two classes (9)")
@@ -216,3 +218,25 @@ object Schema:
       IndexDef(name(t, c.column, l.map(ch => if ch.isLetterOrDigit then ch.toLower else '_'), "idx"), Vector(localeKeyOf(c.column, l)))
     TableDef(t, e.descriptor.annotation[SchemaId].map(_.id), columns, (pk +: tenantKey) ++ ownership ++ references ++ discCheck ++ checks,
       fkIdx ++ asked ++ byLocale, cls)
+
+  /** The link table of a many-to-many member (1.1, WP11): the owner's and the target's keys, the tenant where the owner's
+    * aggregate has one; its key is the pair, the owner's rows go with the owner (cascade), a linked target stays until
+    * the link is removed; an index on the target's column serves queries and the target's deletes.
+    */
+  private def linkTable(l: LinkMapping): TableDef =
+    val t      = l.table
+    val o      = l.owner
+    val target = l.target
+    val tenant = o.tenantScoped
+    val src    = l.path
+    val tenantCol = if tenant then Vector(ColumnDef(Statements.TenantColumn, "text", nullable = false, None, None, s"$src (8.1)")) else Vector.empty
+    val columns = tenantCol ++ Vector(
+      ColumnDef(l.ownerColumn, "uuid", nullable = false, None, None, src),
+      ColumnDef(l.targetColumn, "uuid", nullable = false, None, None, src))
+    def keyed(col: String, scoped: Boolean): Vector[String] = if tenant && scoped then Vector(Statements.TenantColumn, col) else Vector(col)
+    val pk   = ConstraintDef(name(t, "pkey"), ConstraintKind.PrimaryKey, Vector(l.ownerColumn, l.targetColumn), source = src)
+    val own  = ConstraintDef(name(t, l.ownerColumn, "fkey"), ConstraintKind.ForeignKey, keyed(l.ownerColumn, true), Some(o.table),
+      cascade = true, source = src)
+    val tgt  = ConstraintDef(name(t, l.targetColumn, "fkey"), ConstraintKind.ForeignKey, keyed(l.targetColumn, target.tenantScoped),
+      Some(target.table), source = src)
+    TableDef(t, None, columns, Vector(pk, own, tgt), Vector(IndexDef(name(t, l.targetColumn, "idx"), keyed(l.targetColumn, target.tenantScoped))), src)

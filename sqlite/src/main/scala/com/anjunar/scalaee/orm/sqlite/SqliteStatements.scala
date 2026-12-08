@@ -1,6 +1,6 @@
 package com.anjunar.scalaee.orm.sqlite
 
-import com.anjunar.scalaee.orm.core.{AggregateStatements, Codec, CollectionMapping, ColumnMapping, EntityMapping, Statements, WriteCheck, WriteStep}
+import com.anjunar.scalaee.orm.core.{AggregateStatements, Codec, CollectionMapping, ColumnMapping, EntityMapping, LinkMapping, Statements, WriteCheck, WriteStep}
 import com.anjunar.scalaee.orm.core.Mapping.quote
 
 /** SQLite's statement texts of a root's aggregate (14.4): the statements of PostgreSQL's (5.1, 5.2, 4.4) for a database
@@ -114,6 +114,51 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
     case None    => roots
     case Some(p) => s"select o.${c.owner.id.quoted} from ${c.owner.quotedTable} o where o.${quote(p.ownerColumn)} in (${owners(p)})"
 
+  /** Every many-to-many member of the aggregate (WP11), in the order of the write statements' link parameters. */
+  override val links: Vector[LinkMapping] = root.linkTree
+
+  private val linkLoads: Map[String, String] = links.map { l =>
+    val o          = l.owner
+    val (from, ra) = chain(o)
+    l.path -> s"""select json_array(o0.${o.id.quoted}, $ra.${root.version.get.quoted}, k.${quote(l.targetColumn)})
+       |from $from left join ${l.quotedTable} k on k.${quote(l.ownerColumn)} = o0.${o.id.quoted}
+       |where o0.${o.id.quoted} in (select value from json_each(?1))${scoped(ra)} order by o0.${o.id.quoted}, k.${quote(l.targetColumn)}""".stripMargin
+  }.toMap
+
+  override def loadLinks(l: LinkMapping): String =
+    linkLoads.getOrElse(l.path, throw new IllegalArgumentException(s"${l.path} is not a many-to-many member of ${root.descriptor.name}"))
+
+  /** The ids of `o`'s rows reachable from the roots of `?1` now (14.4). */
+  private def idsOf(o: EntityMapping): String = o.parent match
+    case None    => roots
+    case Some(p) => s"select e.${o.id.quoted} from ${o.quotedTable} e where e.${quote(p.ownerColumn)} in (${owners(p)})"
+
+  private val linkOwner  = s"x.value ->> '$$.${label("o")}'"
+  private val linkTarget = s"x.value ->> '$$.${label("t")}'"
+
+  /** The added links of member `j` (WP11), after every step of the tree: their owners exist by then. */
+  private def linkInsertStep(j: Int, param: Int): WriteStep =
+    val l    = links(j)
+    val into = (Seq(quote(l.ownerColumn), quote(l.targetColumn)) ++ (if tenant then Seq(tenantCol) else Nil)).mkString(", ")
+    val sel  = (Seq(linkOwner, linkTarget) ++ (if tenant then Seq(Tenant) else Nil)).mkString(", ")
+    WriteStep(
+      s"""insert into ${l.quotedTable} ($into)
+         |select $sel
+         |from json_each(?$param) x
+         |where ($linkOwner) in (${idsOf(l.owner)})
+         |returning 1""".stripMargin,
+      WriteCheck.Count(param - 1))
+
+  /** The removed links of member `j` (WP11). */
+  private def linkDeleteStep(j: Int, param: Int): WriteStep =
+    val l = links(j)
+    WriteStep(
+      s"""delete from ${l.quotedTable}
+         |where (${quote(l.ownerColumn)}, ${quote(l.targetColumn)}) in (select $linkOwner, $linkTarget from json_each(?$param) x)
+         |  and ${quote(l.ownerColumn)} in (${idsOf(l.owner)})
+         |returning 1""".stripMargin,
+      WriteCheck.Count(param - 1))
+
   private def insertStep(c: CollectionMapping, param: Int): WriteStep =
     val e    = c.element
     val ec   = Seq(e.id) ++ e.written
@@ -145,7 +190,7 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
          |where true
          |returning $answer""".stripMargin,
       WriteCheck.Roots)
-    first +: tree.zipWithIndex.map((c, i) => insertStep(c, 2 + i))
+    (first +: tree.zipWithIndex.map((c, i) => insertStep(c, 2 + i))) ++ links.indices.map(j => linkInsertStep(j, 2 + tree.size + j))
 
   /** A save of aggregates that exist (5.2 with the masks of 5.3): the guard on the roots, then per collection of the
     * tree its deletes, updates and inserts, each a step. The guard is also the tenant's (8.1).
@@ -188,7 +233,9 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
 
       Vector(delete, update, insertStep(c, pi))
     }
-    guard +: children
+    val lp = 2 + 3 * tree.size
+    val linked = links.indices.flatMap(j => Vector(linkDeleteStep(j, lp + 2 * j), linkInsertStep(j, lp + 2 * j + 1)))
+    (guard +: children) ++ linked
 
   /** Not used: SQLite's writes are `insertSteps`. */
   def insert: String = insertSteps.head.sql

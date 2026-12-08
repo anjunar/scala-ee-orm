@@ -155,6 +155,31 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
                   }
                   m = e; alias = a
                   i += 2
+                case None if via.isEmpty && m.links.exists(_.name == n) =>
+                  // a many-to-many member (WP11): its link table is the subquery's source, `get` joins the target
+                  val l = m.links.find(_.name == n).get
+                  if !steps.lift(i + 1).contains(PathStep.Element) then
+                    throw new MappingException(s"$where: ${l.path} is a many-to-many member; walk it with each inside exists, or use includes, hasAny, hasNone (WP11)")
+                  if scope.parent.isEmpty then
+                    throw new MappingException(s"$where: a path through the many-to-many member ${l.path} needs exists(…) (WP11)")
+                  route = s"$route/$n[*]"
+                  val k = scope.owns(route).getOrElse {
+                    val x = ctx.alias()
+                    scope.from += s"${l.quotedTable} $x"
+                    scope.links += s"$x.${quote(l.ownerColumn)} = $alias.${m.id.quoted}"
+                    scope.joins(route) = (x, "")
+                    x
+                  }
+                  if steps.lift(i + 2).contains(PathStep.Member("get")) then
+                    val target = l.target
+                    route = s"$route/get"
+                    val a = join(scope, ctx, route, s"join ${target.quotedTable} %s on %s.${target.id.quoted} = $k.${quote(l.targetColumn)}${on(target, "%s")}")
+                    m = target; alias = a; via = Vector.empty
+                    i += 3
+                  else
+                    if i + 2 != steps.size then throw new MappingException(s"$where: after each of ${l.path} comes get, or nothing")
+                    result = Column(k, l.targetColumnMapping)
+                    i += 2
                 case None =>
                   if m.columns.exists(_.name.startsWith(name + ".")) then
                     via = via :+ n // an @Embedded member: its columns follow (3.4)

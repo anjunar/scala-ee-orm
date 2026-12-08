@@ -62,3 +62,10 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   * Not on a root and never a `Ref`: references between aggregates keep no other side (3.1 rule 3).
   */
 @reflect final class Owner() extends StaticAnnotation
+
+/** The link table of a many-to-many member (1.1, WP11, A-O1), a `SetProperty[Ref[T]]`: where the default names are not
+  * the application's. By default the table is `<owner's table>_<member>`, the owner's column `<owner class>_id` and the
+  * target's `<member>_id`; an empty argument keeps its default.
+  */
+@reflect final class JoinTable(val name: String = "", val ownerColumn: String = "", val targetColumn: String = "")
+    extends StaticAnnotation

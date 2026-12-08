@@ -5,9 +5,9 @@ import com.anjunar.scalaee.orm.pilot.user.platform.Saving
 
 /** What an administrator may do to another account. Every change ends the account's running sessions (their principal
   * carries a snapshot of the roles), and the site never loses its last active administrator.
-  *
-  * The roles are ids (A-O1, F-UP2), so reading their names needs the session; the application walks references.
+
   */
+
 object UserAdministration:
   val Administrator = "Administrator"
   val Member        = "User"
@@ -19,14 +19,14 @@ object UserAdministration:
 
   def credentials(user: User): Seq[Credential] = user.emails.iterator.flatMap(_.credentials.iterator).toSeq
 
-  private def names(ids: Iterable[java.util.UUID])(using Session): Seq[String] = Role.byIds(ids.toSet).map(_.name.get)
+  /** The roles' names, through the session: a reference made from an id here (`grantAdministrator`) is bound to none. */
+  private def names(roles: Iterable[Ref[Role]])(using s: Session): Seq[String] = roles.iterator.map(r => s.get[Role](r.id.get).name.get).toSeq
 
   def roleNames(user: User)(using Session): Seq[String] =
     names(credentials(user).flatMap(_.roles.iterator) ++ user.membershipRoles.iterator).distinct.sorted
 
-  def isAdministrator(user: User)(using s: Session): Boolean =
-    val admin = Role.named(Administrator).id.get
-    credentials(user).exists(_.roles.contains(admin))
+  def isAdministrator(user: User)(using Session): Boolean =
+    credentials(user).exists(c => names(c.roles.iterator.toSeq).contains(Administrator))
 
   def status(user: User)(using Session): Status =
     if user.locked.get then Status.Locked
@@ -57,13 +57,13 @@ object UserAdministration:
 
   def grantAdministrator(user: User)(using s: Session): Unit =
     s.get[User](user.id.get, lock = true)
-    val role = Role.named(Administrator).id.get
+    val role = Ref[Role](Role.named(Administrator).id.get)
     credentials(user).foreach(_.roles.add(role))
     endSessions(user)
 
   def revokeAdministrator(user: User)(using s: Session): Unit =
-    val admin  = Role.named(Administrator).id.get
-    val member = Role.named(Member).id.get
+    val admin  = Ref[Role](Role.named(Administrator).id.get)
+    val member = Ref[Role](Role.named(Member).id.get)
     credentials(user).foreach { credential =>
       credential.roles.remove(admin)
       if credential.roles.isEmpty then credential.roles.add(member)
@@ -73,8 +73,8 @@ object UserAdministration:
   /** Confirms an account whose owner never entered the e-mail code, as the confirmation flow would. */
   def confirm(user: User)(using s: Session): Unit =
     s.get[User](user.id.get, lock = true)
-    val guest  = Role.named(Guest).id.get
-    val member = Role.named(Member).id.get
+    val guest  = Ref[Role](Role.named(Guest).id.get)
+    val member = Ref[Role](Role.named(Member).id.get)
     credentials(user).foreach { credential =>
       credential.roles.remove(guest)
       credential.roles.add(member)

@@ -46,7 +46,7 @@ object RegistrationRetention:
     user.address.get.isEmpty && user.membershipRoles.isEmpty && user.emails.size == 1 && credentials.length == 1 &&
     credentials.forall { credential =>
       (credential.isInstanceOf[PasswordCredential] || credential.isInstanceOf[WebAuthnCredential]) &&
-      Role.byIds(credential.roles.toSet).map(_.name.get).toSet == Set(UserAdministration.Guest)
+      UserAdministration.roleNames(user).toSet == Set(UserAdministration.Guest) && user.membershipRoles.isEmpty
     }
 
   /** A foreign key into one of the account's tables. `columns` without the tenant column of a tenant's key (8.1). */
@@ -66,7 +66,7 @@ object RegistrationRetention:
     * The flow tokens go before the account (`FlowToken.removeForUser`).
     */
   private def foreignKeys()(using s: Session): Map[String, Seq[Reference]] =
-    val schema = s.db.schema(Reflection.of[User], Reflection.of[Media], Reflection.of[FlowToken])
+    val schema = s.db.schema(Reflection.of[User], Reflection.of[Role], Reflection.of[Media], Reflection.of[FlowToken])
     val owned = (for
       t <- schema.tables
       c <- t.constraints if c.kind == ConstraintKind.ForeignKey && c.cascade

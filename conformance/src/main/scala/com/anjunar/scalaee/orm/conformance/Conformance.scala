@@ -66,9 +66,20 @@ final class CShipment extends Entity:
 final class CNotice extends Root:
   @Localized val text = Property("")
 
+// 1.1, WP11: a many-to-many member, its link table in the owner's aggregate
+@Table("c_tag")
+final class CTag extends Root:
+  val name = Property("")
+
+@Table("c_article")
+final class CArticle extends Root:
+  val title = Property("")
+  @BatchSize(4)
+  val tags  = SetProperty[Ref[CTag]]()
+
 object Conformance:
 
-  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder], Reflection.of[CNotice])
+  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder], Reflection.of[CNotice], Reflection.of[CTag], Reflection.of[CArticle])
 
   /** Runs the slice against `source` in `dialect` (14.4), in a freshly created schema, and reports each observation
     * through `out`. Each dialect has its golden file: the statement counts differ (a SQLite save is several steps).
@@ -216,6 +227,34 @@ object Conformance:
         val de      = s.query[CNotice].where(c => c.text.in("de") === "Hallo").count
         val noIt    = s.query[CNotice].where(c => c.text.missing("it")).count
         out(s"i18n: in(de) = Hallo $de; missing(it) $noIt; exact Hello ${s.query[CNotice].where(c => c.text.exact === "Hello").count}")
+
+    // 1.1, WP11: links written with the aggregate, loaded on access in chunks, the difference under the version, queried
+    step("links"):
+      val tags = db.session { val s = Session.current; Seq("red", "green", "blue").map { n => val g = CTag(); g.name.set(n); s.save(g); g.id.get } }
+      def tag(i: Int) = Ref[CTag](tags(i))
+      db.session:
+        val s = Session.current
+        for (title, ts) <- Seq("a" -> Seq(0, 1), "b" -> Seq(1), "c" -> Nil) do
+          val a = CArticle(); a.title.set(title); ts.foreach(i => a.tags.add(tag(i))); s.save(a)
+      db.session:
+        val s   = Session.current
+        val all = s.query[CArticle].orderBy(_.title.asc).list
+        val n0  = s.statementCount
+        val a   = all.head
+        val loaded = a.tags.isLoaded
+        val refs   = a.tags.snapshot
+        out(s"links: loaded $loaded; on access statements ${s.statementCount - n0}; the chunk ${all.forall(_.tags.isLoaded)}; ${refs.map(_.get.name.get).sorted.mkString(",")}")
+        val v = a.version.get
+        a.tags.remove(tag(0)); a.tags.add(tag(2))
+        val n1 = s.statementCount
+        val ch = s.saveChanges(a)
+        out(s"links: change ${ch.flatMap(_.properties.map(_.property)).mkString(",")}; version moved ${a.version.get == v + 1}; statements ${s.statementCount - n1}; again ${s.save(a)}")
+      db.session:
+        val s = Session.current
+        def titles(q: Query[CArticle]) = q.orderBy(_.title.asc).list.map(_.title.get).mkString(",")
+        out(s"links: includes blue ${titles(s.query[CArticle].where(_.tags.includesId(tags(2))))}; hasNone ${titles(s.query[CArticle].where(_.tags.hasNone))}; exists green ${titles(s.query[CArticle].where(a => exists(a.tags.each.get.name === "green")))}")
+        try { s.delete(s.get[CTag](tags(1))); out("links: a linked tag deleted (wrong)") }
+        catch case _: StillReferenced => out("links: a linked tag is StillReferenced")
 
     // 7. rules: LoadInBatch, NotLoaded after close, delete
     step("rules"):

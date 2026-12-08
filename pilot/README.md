@@ -97,7 +97,7 @@ finding names the plan item that removes it; the pilot is run again when those i
 | Id | What the pilot met | Workaround in the pilot | Removed by |
 |---|---|---|---|
 | F-UP1 | No `LocalDateTime` (8 members, the worker's clock) | `Instant`, `timestamptz`; the application's columns are `timestamp` | A-O2; the data move A-O6 |
-| F-UP2 | Many-to-many: `SetProperty[Ref[Role]]` is refused ("no array element type": the reference codec is nullable), no link table | Role ids in `SetProperty[UUID]` (`uuid[]`, no foreign key), names by a query, so role checks need the session | A-O1 |
+| F-UP2 | Many-to-many: `SetProperty[Ref[Role]]` was refused ("no array element type": the reference codec is nullable), no link table | Closed by WP11 (1.1, `docs/wp11/report.md`): `SetProperty[Ref[Role]]` in the application's join tables by `@JoinTable`; the role ids are gone | A-O1 |
 | F-UP3 | **New:** `FlowToken.credential` references an entity that another aggregate owns; a `Ref` points at roots only (3.2) | `Ref[User]` plus the credential's id as a plain `uuid` without a foreign key; deletes of the credential no longer reach the tokens by the database | Not in the plan: a decision (see below) |
 | F-UP4 | No `bytea` (`WebAuthnCredential.publicKey: Array[Byte]`) | Base64 text | A-O2 |
 | F-UP5 | No lifecycle callbacks (`@PrePersist`/`@PreUpdate` keep `nickNameKey` and `modified`); `created` cannot be set by the application, only aged in SQL | `Saving.save` calls `beforeSave()` and sets `modified` before every save | A-O5 |

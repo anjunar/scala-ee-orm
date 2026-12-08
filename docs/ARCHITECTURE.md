@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.43 · 8 December 2026**
+**Draft 0.44 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1491,6 +1491,8 @@ Validation's `PropertyPath` (Q-V21), WP9 the release.
 
 **[V]** WP2 steps 5 to 7 as built (draft 0.43, `docs/wp2/report.md`): `@Localized(indexed = true)` gives an expression index per database locale on `(column ->> 'locale')`, the text of `in("locale")`, kept in `IndexDef` as a key text (binary interface unchanged), created and read back by the DDL manager on both databases. `LocaleResolver` (core) is where a request's locale comes from: `SessionScopes.of`, `OrmRest.acceptLanguage(db)` for JAX-RS, an application's `LocaleResolver` bean under CDI. The move from `hibernate-i18n` (D-I5) is a recipe: `I18nMigration.fromHibernateI18n` (module `ddl`) is a hook folding `<table>_translation` into the localized columns in the revision that adds them, with `emptyObjects` backfills for required members, refusing where one stays without a value. `conformance` has a localized member on every runtime (G2). JAX-RS 1.1 answers the mapper's `stale` with 409 itself; `StaleProblemsMapper` is optional.
 
+**[V]** WP11 as built (draft 0.44, `docs/wp11/report.md`): a `SetProperty[Ref[T]]` on a root or an owned entity is a link table of the owning aggregate (3.2), `(tenant, owner, target)` keyed by the pair, the owner's key cascading, the target's restricting, both through the tenant (8.1); names by default or by `@JoinTable`. Its rows are written in the save's statement, the difference by sorted id sets; a change of links alone moves the root's version; the record is a `PropertyChange` of id arrays. Loaded on access with the member's `@BatchSize`, checked against the root's version (`StaleAggregate`). Query terms `includes`, `includesId`, `hasAny`, `hasNone` and paths through `each`. `ListProperty[Ref[T]]` stays refused (F-W11-2).
+
 
 
 
@@ -1655,6 +1657,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.44 | 2026-12-08 | WP11: many-to-many as link tables, `@JoinTable`, query terms `includes`/`hasAny`/`hasNone`; G2 lines for links; the user pilot's roles as references; header |
 | 0.23 | 2026-12-08 | SQLite on Node.js, G2's SQLite row (14.4, E-O39); header |
 | 0.22 | 2026-12-08 | SQLite on the JVM built (14.4, E-O37); the ORM DDL manager decided for 1.1 (14.6, E-O38), 14.2 point 17, 14.5 point 6; header |
 | 0.21 | 2026-12-08 | Q-O17, the browser (14.5, E-O36), 14.2 point 16; a lost `@Localized` in 14.4; header |

@@ -329,6 +329,38 @@ final class CollectionMapping(val owner: EntityMapping, val property: LogicalPro
     case p                              => throw new IllegalStateException(s"${p.name} is not a collection")
 
 
+/** A many-to-many member (1.1, WP11, A-O1, 3.2): a `SetProperty[Ref[T]]` of a root or an owned entity, kept in a link
+  * table of the owner's aggregate, one row `(owner, target)` per reference, with the tenant where the aggregate has
+  * one. Written by the aggregate's save under its root's version, loaded on access in chunks like an owned collection
+  * (`@BatchSize` on the member), deleted with the owner (cascade); a target that is still linked cannot be deleted.
+  */
+final class LinkMapping(val owner: EntityMapping, val property: LogicalProperty.SetOf[Any], val targetSymbol: SymbolId,
+                        val table: String, val ownerColumn: String, val targetColumn: String, val batchSize: Option[Int]):
+  def name: String = property.name
+  def path: String = s"${owner.descriptor.name}.$name"
+  def target: EntityMapping = owner.mapping.of(targetSymbol)
+  def quotedTable: String = Mapping.quote(table)
+  /** The target column as a query sees it: a reference (`exists(c.roles.each === …)`, `includes`). */
+  val targetColumnMapping: ColumnMapping =
+    new ColumnMapping(property, targetColumn, new Codec.Reference(targetSymbol, owner.mapping), false)
+
+  def isLoaded(entity: Any): Boolean = property.writable(entity).get.isLoaded
+
+  /** Makes the holder not loaded, with `loader` (Property 7.9); a loaded one is emptied first, as a refresh does. */
+  def unload(entity: Any, loader: () => Unit): Unit =
+    val h = property.writable(entity).get
+    if h.isLoaded && !h.isEmpty then h.clear()
+    h.unload(loader)
+
+  def fill(entity: Any, refs: Vector[Any]): Unit = property.writable(entity).get.fill(refs)
+
+  /** The ids the holder references now, sorted; reading them loads the holder. An empty reference is refused. */
+  def ids(entity: Any): Vector[UUID] =
+    property.instance(entity).snapshot.iterator.map { r =>
+      r.asInstanceOf[Ref[?]].id.getOrElse(throw new IllegalArgumentException(s"$path holds an empty reference (3.2)"))
+    }.toVector.distinct.sorted
+
+
 /** The mapping of one entity class: its table, its columns (`id` first, then `version` for a root, then the rest in
   * Reflection's order), its owned collections. An owned entity type has exactly one owner type (3.1 rule 2), reached
   * through [[parent]]; owned entities may own entities (rule 4), every level guarded by the root's version.
@@ -365,6 +397,8 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
 
   private var cols: Vector[ColumnMapping]        = Vector.empty
   private var colls: Vector[CollectionMapping]   = Vector.empty
+  private var lnks: Vector[LinkMapping]          = Vector.empty
+  private val linkBuf                            = mutable.ArrayBuffer.empty[LinkMapping]
   private var owning: Option[CollectionMapping]  = None
   private var pointer: LogicalProperty.Scalar[Any] | Null = null
   private var pointerTarget: SymbolId | Null          = null
@@ -412,6 +446,12 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
 
   def columns: Vector[ColumnMapping]         = { if isHierarchyBase && !merged then merge(); cols }
   def collections: Vector[CollectionMapping] = colls
+  /** The many-to-many members (1.1, WP11); a variant has its base's. */
+  def links: Vector[LinkMapping]             = if isVariant then base.links else lnks
+  /** Every many-to-many member of this aggregate, the root's first, then those of the owned entities in the tree's
+    * order: the order of the write statements' link parameters.
+    */
+  def linkTree: Vector[LinkMapping]          = links ++ tree.flatMap(_.element.links)
   /** The collection that holds this owned entity; `None` for a root. */
   def parent: Option[CollectionMapping]      = if isVariant then base.parent else owning
   /** The aggregate's root type: this one, or the root its owners lead to. */
@@ -513,6 +553,27 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
     e.ownedBy(c)
     c
 
+  /** The link of a `SetProperty[Ref[T]]` member (WP11): a variant's is declared on its base. */
+  private def link(s: LogicalProperty.SetOf[Any], target: SymbolId): Unit =
+    if isVariant then
+      if !base.links.exists(_.name == s.name) then
+        throw new MappingException(s"${descriptor.name}.${s.name}: a many-to-many member in a hierarchy is declared on its base (3.5)")
+    else
+      if !Reflection.registry.bySymbol(target).exists(mapping.isRoot) then
+        throw new MappingException(s"${descriptor.name}.${s.name}: a SetProperty[Ref[T]] links roots; ${target.value} is not one (3.2)")
+      val ann  = annotationOf[JoinTable](s)
+      def named(f: JoinTable => String) = ann.map(f).filter(_.nonEmpty)
+      val tbl  = named(_.name).getOrElse(table + "_" + Mapping.snake(s.name))
+      val own  = named(_.ownerColumn).getOrElse(Mapping.snake(descriptor.name) + "_id")
+      val tgt  = named(_.targetColumn).getOrElse(Mapping.snake(s.name) + "_id")
+      if own == tgt || own == Statements.TenantColumn || tgt == Statements.TenantColumn then
+        throw new MappingException(s"${descriptor.name}.${s.name}: the link table $tbl needs distinct columns for the owner ($own), the target ($tgt) and the tenant; name them with @JoinTable")
+      linkBuf += new LinkMapping(this, s, target, tbl, own, tgt, annotationOf[BatchSize](s).map(_.size))
+
+  private def refTarget(t: Type): Option[SymbolId] = t match
+    case Type.Applied(Type.Class(r), Seq(Type.Class(target))) if r.value == "com/anjunar/scalaee/orm/Ref#" => Some(target)
+    case _ => None
+
   private[core] def complete(): Unit =
     if !mapping.isEntity(descriptor) then throw new MappingException(s"${descriptor.fullName} does not extend Entity")
     val columns     = Vector.newBuilder[ColumnMapping]
@@ -526,6 +587,7 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
     for d <- discriminatorColumn if own.contains(d) do
       throw new MappingException(s"${descriptor.name}: a member maps to the discriminator column $d (3.5)")
     colls = collections.result()
+    lnks = linkBuf.toVector
     if isVariant && pointer != null && base.ownerPointer.isEmpty then
       throw new MappingException(s"${descriptor.name}.${pointer.nn.name}: @Owner in a hierarchy is declared on its base (3.5, 14.3)")
 
@@ -586,9 +648,14 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
                 column.localeIndexed = ann.indexed
               columns += column
         case l: LogicalProperty.ListOf[Any] if l.isWritable =>
+          if refTarget(l.elementType).isDefined then
+            throw new MappingException(s"${where(l)}: references in a list are not mapped; a many-to-many member is a SetProperty[Ref[T]] (WP11)")
           ownedType(l.name, l.elementType) match
             case Some(sym) => noOwned(l); collections += owned(l, Holding.List, sym)
             case None      => columns += valueColumn(l, l.elementType, sorted = false, prefix, via)
+        case s: LogicalProperty.SetOf[Any] if s.isWritable && refTarget(s.elementType).isDefined =>
+          if embedded then throw new MappingException(s"${where(s)}: an @Embedded class holds values, not many-to-many members (WP11)")
+          link(s, refTarget(s.elementType).get)
         case s: LogicalProperty.SetOf[Any] if s.isWritable =>
           ownedType(s.name, s.elementType) match
             case Some(sym) => noOwned(s); collections += owned(s, Holding.Set, sym)

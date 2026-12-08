@@ -22,6 +22,14 @@ trait AggregateStatements:
   def loadRoots: String
   /** One load step of an owned collection for a chunk of owners (4.2). */
   def loadCollection(c: CollectionMapping): String
+  /** Every many-to-many member of the aggregate (1.1, WP11), `root.linkTree`: after the tree's, the write statements
+    * take two parameters per member in an update (the removed and the added links), one in an insert.
+    */
+  def links: Vector[LinkMapping] = Vector.empty
+  /** One load step of a many-to-many member for a chunk of owners (WP11): `[owner id, root version, target id or null]`
+    * per row, grouped by owner.
+    */
+  def loadLinks(l: LinkMapping): String = throw new UnsupportedOperationException(s"${l.path}: no link statements in this dialect")
   /** A new aggregate (5.2). */
   def insert: String
   /** A save of aggregates that exist (5.2, 5.3, 5.4). */

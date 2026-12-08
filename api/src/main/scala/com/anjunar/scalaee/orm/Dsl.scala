@@ -2,7 +2,7 @@ package com.anjunar.scalaee.orm
 
 import scala.annotation.targetName
 
-import com.anjunar.scalaee.property.Property
+import com.anjunar.scalaee.property.{Property, SetProperty}
 import com.anjunar.scalaee.property.path.{Captured, PathCapture}
 
 // The query language's expressions (docs/ARCHITECTURE.md 7). A query's lambdas are entry points of Property's capture
@@ -129,6 +129,20 @@ extension [R <: Root](inline p: Property[Ref[R]])
   inline def is(target: R): Pred  = Pred.Cmp(Expr.Path(PathCapture.path[Ref[R]](p)), "=", Expr.Value(Ref.of(target)))
   @targetName("refIsEmpty") inline def isEmpty: Pred     = Pred.IsNull(Expr.Path(PathCapture.path[Ref[R]](p)), negated = false)
   @targetName("refIsDefined") inline def isDefined: Pred = Pred.IsNull(Expr.Path(PathCapture.path[Ref[R]](p)), negated = true)
+
+extension [R <: Root](inline p: SetProperty[Ref[R]])
+  /** A many-to-many member holds `target` (1.1, WP11): `where(c => c.roles.includes(admin))`. `contains` and `isEmpty`
+    * are the holder's own methods, so the query terms have names of their own.
+    */
+  inline def includes(target: R): Pred =
+    Pred.Exists(Pred.Cmp(Expr.Path(PathCapture.path[Ref[R]](p.each)), "=", Expr.Value(Ref.of(target))))
+  /** A many-to-many member holds the root with this id (WP11). */
+  inline def includesId(id: java.util.UUID): Pred =
+    Pred.Exists(Pred.Cmp(Expr.Path(PathCapture.path[Ref[R]](p.each)), "=", Expr.Value(Ref[R](id))))
+  /** A many-to-many member holds at least one root (WP11). */
+  inline def hasAny: Pred = Pred.Exists(Pred.IsNull(Expr.Path(PathCapture.path[Ref[R]](p.each)), negated = true))
+  /** A many-to-many member holds none (WP11). */
+  inline def hasNone: Pred = Pred.Not(Pred.Exists(Pred.IsNull(Expr.Path(PathCapture.path[Ref[R]](p.each)), negated = true)))
 
 // ---- functions, aggregates, tuples -------------------------------------------------------------------------------
 

@@ -22,6 +22,10 @@ i18n: de-AT reads Hello; de reads Hallo; a value only in fr read in de-AT: Bonjo
 i18n: an edit of it alone saves true; version moved true; en still Hello
 i18n: read back de=Hallo,en=Hello,it=Ciao
 i18n: in(de) = Hallo 1; missing(it) 1; exact Hello 1
+links: loaded false; on access statements 1; the chunk true; green,red
+links: change tags; version moved true; statements 1; again false
+links: includes blue a; hasNone c; exists green a,b
+links: a linked tag is StillReferenced
 rules: LoadInBatch inside Property.batch; still not loaded true
 rules: NotLoaded after close
 rules: deleted; find None

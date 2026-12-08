@@ -5,7 +5,7 @@ import java.util.UUID
 import scala.collection.mutable
 
 import com.anjunar.scalaee.json.Json
-import com.anjunar.scalaee.orm.core.{CollectionMapping, Codec, ColumnMapping, Compiled, CountingCompiled, EntityMapping, Mapping, QueryCompiler, RefBinder, RowReader, Schema, SchemaDef, Statements, AggregateStatements, WriteCheck, WriteStep}
+import com.anjunar.scalaee.orm.core.{CollectionMapping, LinkMapping, Codec, ColumnMapping, Compiled, CountingCompiled, EntityMapping, Mapping, QueryCompiler, RefBinder, RowReader, Schema, SchemaDef, Statements, AggregateStatements, WriteCheck, WriteStep}
 import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, Dialect, FailureKind, SqlFailure, Validator}
 import com.anjunar.scalaee.property.{Observable, Property, ReadOnlyListProperty, ReadOnlySetProperty}
 import com.anjunar.scalaee.property.path.{PathStep, PropertyPath}
@@ -63,9 +63,9 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
         .toSet
     tenantTablesFound.nn
 
-  /** A root's table and the tables of everything it owns, at any depth (3.1); each carries the tenant column (8.1). */
+  /** A root's table and the tables of everything it owns, at any depth (3.1) and its link tables (WP11); each carries the tenant column (8.1). */
   private[orm] def aggregateTables(m: EntityMapping): Vector[String] =
-    (m.table +: m.collections.flatMap(c => aggregateTables(c.element))).distinct
+    (m.table +: (m.links.map(_.table) ++ m.collections.flatMap(c => aggregateTables(c.element)))).distinct
 
   /** A session (4.1). `readOnly`: what it loads carries no snapshot to diff against, and `save` refuses it (4.2).
     * `scope`: the tenant (8.1) and the locale (8.2) the session works in.
@@ -195,6 +195,28 @@ private[orm] final class CollectionStates:
   def apply(name: String): CollectionState =
     val i = index(name)
     if i < 0 then throw new NoSuchElementException(s"no collection $name") else states(i)
+
+  // the many-to-many members' states (WP11), by the member's name
+  private var linkNames  = new Array[String](0)
+  private var linkStates = new Array[LinkState](0)
+  def setLink(name: String, state: LinkState): Unit =
+    val i = linkNames.indexOf(name)
+    if i >= 0 then linkStates(i) = state
+    else
+      linkNames = java.util.Arrays.copyOf(linkNames, linkNames.length + 1)
+      linkStates = java.util.Arrays.copyOf(linkStates, linkStates.length + 1)
+      linkNames(linkNames.length - 1) = name
+      linkStates(linkStates.length - 1) = state
+  def link(name: String): Option[LinkState] =
+    val i = linkNames.indexOf(name)
+    if i < 0 then None else Some(linkStates(i))
+
+/** A many-to-many member's state (1.1, WP11): unloaded until first access, as an owned collection (4.2); once loaded,
+  * the target ids as last read or written, sorted.
+  */
+private[orm] final class LinkState(val mapping: LinkMapping, val session: Session, val root: Root):
+  var loaded: Boolean    = false
+  var ids: Vector[UUID]  = Vector.empty
 
 /** A request's or a job step's unit of work (4.1): an identity map, at most one transaction, no connection between
   * operations. One direct-style API on every platform (Q-O5).
@@ -406,6 +428,10 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         st.elements = elementSnapshots(c.element, xs)
       else c.unload(e, () => loadCollection(e, st))
       states(c.name) = st
+    for l <- rowM.links do
+      val st = new LinkState(l, this, root)
+      l.unload(e, () => loadLinks(e, st))
+      states.setLink(l.name, st)
     if fresh then hookHolders(rowM, e)
     e.ormSnapshot = new EntitySnapshot(columnsOf(am, e), states, readOnly)
     byMapping.getOrElseUpdate(rowM.table, mutable.ArrayBuffer.empty) += e
@@ -466,6 +492,53 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         st.elements = elementSnapshots(e, elements)
     if !found then
       throw new StaleAggregate(rm.descriptor.name, state.root.id.get, version(state.root), s"the root or this owner of ${c.path} was deleted")
+
+  /** The loader of a many-to-many member (1.1, WP11), as [[loadCollection]]: `owner`'s links and the same member's of
+    * up to `@BatchSize - 1` further owners of this session that still have it not loaded, in one statement. The holder
+    * gets references bound to this session, which load their targets in chunks as any other (Q-O14).
+    */
+  private def loadLinks(owner: Entity, state: LinkState): Unit =
+    val l    = state.mapping
+    val m    = l.owner
+    val path = s"${l.path} of ${m.idOf(owner)}"
+    checkOpen(path)
+    checkMayWait(path)
+    val n = math.max(1, l.batchSize.getOrElse(defaultBatchSize))
+    val others = byMapping.getOrElse(m.table, mutable.ArrayBuffer.empty).iterator
+      .filter(o => !(o eq owner))
+      .filter { o =>
+        val s = snapshotOf(o)
+        s != null && s.collections.link(l.name).exists(x => !x.loaded && (x.session eq this) && !l.isLoaded(o))
+      }
+      .distinct.take(n - 1).toVector
+    val byId  = (owner +: others).map(o => m.idOf(o) -> o).toMap
+    val rm    = m.rootMapping
+    val rows  = run(db.statements(rm).loadLinks(l), Seq(uuidArray(byId.keys)))
+    val grouped = mutable.LinkedHashMap.empty[UUID, (Long, mutable.ArrayBuffer[UUID])]
+    for row <- rows do
+      val values = rowReader.elements(row.nn)
+      val id     = m.id.codec.decode(values(0), binder).asInstanceOf[UUID]
+      val entry  = grouped.getOrElseUpdate(id,
+        (rm.version.get.codec.decode(values(1), binder).asInstanceOf[Long], mutable.ArrayBuffer.empty[UUID]))
+      values(2) match
+        case Json.Str(t) => entry._2 += UUID.fromString(t)
+        case _           => ()
+    var found = false
+    val target = l.target
+    for (id, (now, ids)) <- grouped do
+      val o   = byId(id)
+      val st  = snapshotOf(o).nn.collections.link(l.name).get
+      val was = version(st.root)
+      if o eq owner then found = true
+      if now != was then
+        if o eq owner then
+          throw new StaleAggregate(rm.descriptor.name, st.root.id.get, was, s"the root is at version $now; ${l.path} would mix two states")
+      else if !st.loaded then
+        l.fill(o, ids.toVector.map(t => binder.bind(target, t)))
+        st.loaded = true
+        st.ids = ids.toVector.sorted
+    if !found then
+      throw new StaleAggregate(rm.descriptor.name, state.root.id.get, version(state.root), s"the root or this owner of ${l.path} was deleted")
 
   private def resolveReference(target: EntityMapping, id: UUID): Root =
     identity.get((target.table, id)) match
@@ -708,7 +781,17 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val after     = mutable.ArrayBuffer.empty[(Entity, EntitySnapshot | Null, EntitySnapshot)]
     /** What the save does, for its caller and the observers (4.3, 8.4). */
     val changes   = mutable.ArrayBuffer.empty[EntityChange]
-    def rows: Int = del.map(_.size).sum + upd.map(_.size).sum + ins.map(_.size).sum
+    /** Per many-to-many member of the aggregate (WP11) the removed and the added links, `{"o": owner, "t": target}`. */
+    val linkDel   = Array.fill(statements.links.size)(mutable.ArrayBuffer.empty[Json])
+    val linkIns   = Array.fill(statements.links.size)(mutable.ArrayBuffer.empty[Json])
+    def rows: Int = del.map(_.size).sum + upd.map(_.size).sum + ins.map(_.size).sum + linkDel.map(_.size).sum + linkIns.map(_.size).sum
+    def linkIndex(l: LinkMapping): Int = statements.links.indexWhere(_ eq l)
+
+    /** Adds `props` to the update this diff records for `id`, or records one (WP11: a member's links beside its columns). */
+    def mergeUpdate(m: EntityMapping, id: UUID, path: String, root: Root, entity: Entity, props: Vector[PropertyChange]): Unit =
+      val at = changes.lastIndexWhere(ch => ch.kind == ChangeKind.Updated && ch.id == id)
+      if at >= 0 then changes(at) = changes(at).copy(properties = changes(at).properties ++ props)
+      else record(ChangeKind.Updated, m, id, path, root, Some(entity), props)
     def index(c: CollectionMapping): Int = statements.tree.indexWhere(_ eq c)
 
     /** Undo what a root contributed that turned out unchanged (nothing but snapshots). */
@@ -774,7 +857,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val ys = snapshotOf(ye).nn
     if ys.readOnly then throw new IllegalStateException(s"${c.path}: $yid was loaded read-only (4.2); save refuses it")
     diff.moves += new Move(k, c, ea, ye, yid, owner, i, ea.written.filter(col => !ys.columns.same(col, ye) || edited(col, ye)), root)
-    val sub = diffBelow(ea, ye, ys, root, diff)
+    val sub = diffBelow(ea, ye, ys, root, diff, c.path)
     diff.after += ((ye, ys, new EntitySnapshot(columnsOf(ea, ye), sub)))
 
   private def elementJson(c: CollectionMapping, owner: UUID, x: Any, position: Int, mask: Option[Iterable[String]],
@@ -790,6 +873,49 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     st.loaded = true
     st.elements = elementSnapshots(c.element, xs)
     st
+
+  private def linkJson(owner: UUID, target: UUID): Json =
+    obj(Seq("o" -> Json.Str(owner.toString), "t" -> Json.Str(target.toString)))
+
+  private def idsJson(ids: Vector[UUID]): Json = Json.Arr(ids.map(i => Json.Str(i.toString)))
+
+  private def loadedLink(l: LinkMapping, root: Root, ids: Vector[UUID]): LinkState =
+    val st = new LinkState(l, this, root)
+    st.loaded = true
+    st.ids = ids
+    st
+
+  /** The links of an entity new to the database (WP11): every one inserted. */
+  private def insertLinks(m: EntityMapping, x: Entity, root: Root, states: CollectionStates, diff: Diff): Unit =
+    val id = m.idOf(x)
+    for l <- m.links do
+      val ids = l.ids(x)
+      val j   = diff.linkIndex(l)
+      for t <- ids do diff.linkIns(j) += linkJson(id, t)
+      states.setLink(l.name, loadedLink(l, root, ids))
+
+  /** The links of an entity that exists, against its snapshot (WP11): a member not loaded is not written (a write
+    * loads it first). Answers the members that changed, their ids before and after.
+    */
+  private def diffLinks(m: EntityMapping, x: Entity, snap: EntitySnapshot, root: Root, states: CollectionStates,
+                        diff: Diff): Vector[PropertyChange] =
+    val id = m.idOf(x)
+    m.links.flatMap { l =>
+      snap.collections.link(l.name) match
+        case Some(st) if st.loaded =>
+          val now    = l.ids(x)
+          val before = st.ids.toSet
+          val after  = now.toSet
+          val j      = diff.linkIndex(l)
+          for t <- st.ids if !after.contains(t) do diff.linkDel(j) += linkJson(id, t)
+          for t <- now if !before.contains(t) do diff.linkIns(j) += linkJson(id, t)
+          states.setLink(l.name, loadedLink(l, root, now))
+          if before == after then None else Some(PropertyChange(l.name, idsJson(st.ids), idsJson(now)))
+        case Some(st) =>
+          states.setLink(l.name, st)
+          None
+        case None => None
+    }
 
   /** The collections of an entity that is new to the database, at every level: all their elements are inserted. */
   private def insertBelow(m: EntityMapping, x: Entity, root: Root, diff: Diff): CollectionStates =
@@ -812,10 +938,11 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
           diff.after += ((ye, snapshotOf(ye), new EntitySnapshot(columnsOf(e, ye), sub)))
 
       states(c.name) = loadedState(c, root, xs)
+    insertLinks(m, x, root, states, diff)
     states
 
   /** The diff of an entity that exists, against its snapshot, at every level below it (4.3 step 2). */
-  private def diffBelow(m: EntityMapping, x: Entity, snap: EntitySnapshot, root: Root, diff: Diff): CollectionStates =
+  private def diffBelow(m: EntityMapping, x: Entity, snap: EntitySnapshot, root: Root, diff: Diff, path: String): CollectionStates =
     val states = new CollectionStates
     val id     = m.idOf(x)
     for c <- m.collections do
@@ -861,9 +988,11 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
                     (if moved then Vector(PropertyChange("position", Json.Num(old.position), Json.Num(i))) else Vector.empty))
               val ys = snapshotOf(ye)
               if ys == null then throw new IllegalStateException(s"${c.path}: $yid was loaded but has no snapshot")
-              val sub = diffBelow(ea, ye, ys, root, diff)
+              val sub = diffBelow(ea, ye, ys, root, diff, c.path)
               diff.after += ((ye, ys, new EntitySnapshot(columnsOf(ea, ye), sub)))
         states(c.name) = loadedState(c, root, current)
+    val linked = diffLinks(m, x, snap, root, states, diff)
+    if linked.nonEmpty then diff.mergeUpdate(m, id, path, root, x, linked)
     states
 
   /** What one root contributes to a write statement, and the collection states its snapshot gets if it succeeds. */
@@ -871,7 +1000,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
                               val states: CollectionStates)
 
   private def inserted(m: EntityMapping, x: Any): Vector[PropertyChange] =
-    m.written.map(c => PropertyChange(c.name, Json.Null, c.read(x)))
+    m.written.map(c => PropertyChange(c.name, Json.Null, c.read(x))) ++
+      m.links.map(l => PropertyChange(l.name, Json.Null, idsJson(l.ids(x))))
 
   private def planInsert(base: EntityMapping, root: Root, diff: Diff): Planned =
     val m = actual(base, root)
@@ -890,14 +1020,18 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val changed  = m.written.filter(c => !snap.columns.same(c, root) || edited(c, root))
     val expected = root.version.get
     val first    = diff.changes.size
-    val states   = diffBelow(m, root, snap, root, diff)
+    val states   = diffBelow(m, root, snap, root, diff, m.descriptor.name)
     if changed.isEmpty && diff.rows == rows && expected == version(root) then
       diff.truncate(after)
       None
     else
-      if changed.nonEmpty then // the root first, then what it owns
+      // the root first, then what it owns; its links' changes (WP11) join its columns'
+      val own   = (first until diff.changes.size).find(i => diff.changes(i).kind == ChangeKind.Updated && diff.changes(i).id == root.id.get)
+      val links = own.map(i => diff.changes.remove(i).properties).getOrElse(Vector.empty)
+      val props = changed.map(c => PropertyChange(c.name, snap.columns.json(c), c.read(root))) ++ links
+      if props.nonEmpty then
         diff.changes.insert(first, EntityChange(ChangeKind.Updated, m.descriptor.name, root.id.get, m.descriptor.name, root,
-          Some(root), changed.map(c => PropertyChange(c.name, snap.columns.json(c), c.read(root)))))
+          Some(root), props))
       val rootJson = obj(Seq(m.id.column -> m.id.read(root), "expected" -> Json.Num(expected),
         "m" -> obj(changed.map(_.column -> Json.True))) ++ m.written.map(c => c.column -> written(c, root)))
       Some(new Planned(root, snap, rootJson, states))
@@ -1013,6 +1147,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         params += Json.Arr(diff.del(k).toVector).render
         params += Json.Arr(diff.upd(k).toVector).render
         params += Json.Arr(diff.ins(k).toVector).render
+    for j <- diff.statements.links.indices do
+      if !insert then params += Json.Arr(diff.linkDel(j).toVector).render
+      params += Json.Arr(diff.linkIns(j).toVector).render
     val steps = if insert then diff.statements.insertSteps else diff.statements.updateSteps
     val rows =
       if steps.nonEmpty then executeSteps(m, plans, steps, params.result())
