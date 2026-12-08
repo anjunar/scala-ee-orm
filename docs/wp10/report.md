@@ -102,3 +102,12 @@ that trap.
 | `pilotUser/testFull`, `pilotGallery/testFull` | 6 and 3 passed |
 | `apiCheck` (MiMa and TASTy-MiMa against `1.0.x`) | PASS |
 | `conformanceCheck` (JVM, native image, Node.js, SQLite rows) | PASS |
+
+## F-AS24 (the stack's audit, draft 0.39)
+
+`OrmExtension.units`, at `AfterDeploymentValidation`, made the `Database` bean and the `CurrentSession` client proxy,
+which CDI refuses in validation mode (`cdiValidate`, C192): every application with a `Database` bean failed its
+validation. CdiTestKit runs in `Run` mode and never met it. The observer now does nothing unless
+`beanManager.bootstrapMode == BootstrapMode.Run`; the other observers only declare a type and beans. `Wp10CurrentSuite`
+runs CDI's validator (`Validation.runSelected`) on the extension with the `@Singleton` producer `OrmDatabases`: no
+error, no C192 (and with the guard removed the case fails with C192).

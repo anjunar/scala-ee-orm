@@ -4,6 +4,8 @@ import java.nio.charset.StandardCharsets.UTF_8
 import java.util.UUID
 
 import com.anjunar.scalaee.cdi.context.ContextNotActiveException
+import com.anjunar.scalaee.cdi.runtime.{Level, Validation}
+import com.anjunar.scalaee.cdi.spi.Severity
 import com.anjunar.scalaee.cdi.testkit.CdiTestKit
 import com.anjunar.scalaee.orm.*
 import com.anjunar.scalaee.orm.cdi.{CurrentSession, OrmExtension}
@@ -165,6 +167,12 @@ class Wp10CurrentSuite extends LabSuite:
     finally
       server.stop()
       RestProbe.onWrite = () => ""
+
+  test("F-AS24: CDI's validator (cdiValidate) accepts a deployment with the extension and a @Singleton Database producer"):
+    val report = Validation.runSelected(Level.Deployment, Seq(described("OrmDatabases"), described("OrmScopes")), Seq(OrmExtension()))
+    assertEquals(report.diagnostics.filter(_.severity == Severity.Error).map(d => s"${d.code} ${d.subject}: ${d.message}"), Vector.empty)
+    assert(!report.diagnostics.exists(_.code == "C192"), report.diagnostics.toString)
+    assert(report.beans.exists(_.contains("CurrentSession")), report.beans.mkString("\n"))
 
   test("two units in one request (the CDI request opens a second, unjoined) are refused"):
     OrmDatabases.source = source

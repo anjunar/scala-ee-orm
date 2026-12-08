@@ -1641,7 +1641,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.36 | 2026-12-08 | CDI 6.1: `CurrentSession` answers the request's unit of work, `Database.onUnitOfWork`, `SessionScopes` for the own session; WP10 complete (14.7); header |
 | 0.37 | 2026-12-08 | WP7: references and owner pointers on the JSON mapper's 1.1 (`OrmJson.RefAdapter`, `@Owner`), D-W1 as built, F-W7-1 (14.7); header |
 | 0.38 | 2026-12-08 | WP8: Validation 1.1's canonical paths, `UniqueKeys` for the database's unique keys (14.7); header |
-| 0.39 | 2026-12-08 | WP17: `JdbcSource` over a `DataSource` (`over`, `pool`), untyped binding; siblings JSON and Servlet at 1.1.0-SNAPSHOT; F-W7-1 fixed in the mapper (14.7); F-ORS-1 fixed in JAX-RS: `OrmUnitOfWork` joins the servlet filter's unit; header |
+| 0.39 | 2026-12-08 | WP17: `JdbcSource` over a `DataSource` (`over`, `pool`), untyped binding; siblings JSON and Servlet at 1.1.0-SNAPSHOT; F-W7-1 fixed in the mapper (14.7); F-ORS-1 fixed in JAX-RS: `OrmUnitOfWork` joins the servlet filter's unit; F-AS24: `OrmExtension` makes nothing in CDI's validation mode; header |
 | 0.23 | 2026-12-08 | SQLite on Node.js, G2's SQLite row (14.4, E-O39); header |
 | 0.22 | 2026-12-08 | SQLite on the JVM built (14.4, E-O37); the ORM DDL manager decided for 1.1 (14.6, E-O38), 14.2 point 17, 14.5 point 6; header |
 | 0.21 | 2026-12-08 | Q-O17, the browser (14.5, E-O36), 14.2 point 16; a lost `@Localized` in 14.4; header |

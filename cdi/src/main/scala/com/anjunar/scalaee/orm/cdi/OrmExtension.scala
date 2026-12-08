@@ -7,7 +7,7 @@ import com.anjunar.scalaee.cdi.context.{ContextNotActiveException, RequestScoped
 import com.anjunar.scalaee.cdi.event.{Observes, TransactionPhase}
 import com.anjunar.scalaee.cdi.inject.Singleton
 import com.anjunar.scalaee.cdi.interceptor.{AroundInvoke, Interceptor, InterceptorBinding, InvocationContext}
-import com.anjunar.scalaee.cdi.spi.{AfterBeanDiscovery, AfterDeploymentValidation, BeanManager, BeforeBeanDiscovery, Extension, TransactionServices}
+import com.anjunar.scalaee.cdi.spi.{AfterBeanDiscovery, AfterDeploymentValidation, BeanManager, BeforeBeanDiscovery, BootstrapMode, Extension, TransactionServices}
 import com.anjunar.scalaee.orm.{Database, EntityChange, Isolation, Propagation, SaveObserver, Session, SessionScope, SessionScopes, TransactionOptions, UnitOfWork}
 import com.anjunar.scalaee.reflection.Reflection
 import com.anjunar.scalaee.reflection.annotation.reflect
@@ -212,15 +212,18 @@ final class OrmTransactionServices(current: CurrentSession) extends TransactionS
   /** 1.1 (WP10, design 6.1): every unit of work of the application's `Database` bean is attached to the request
     * context active when it opens, whichever integration opened it; a unit outside a request context (a job) is left
     * alone. The `Database` bean is made here, once, so it must be `@Singleton` or `@ApplicationScoped`, as 8.3 says.
+    * Nothing is made in CDI's validation mode (`cdiValidate`, 12.5), which refuses contextual instances and client
+    * proxies (F-AS24); the other observers only declare types and beans.
     */
   def units(@Observes event: AfterDeploymentValidation, beanManager: BeanManager): Unit =
-    val databases = beanManager.createInstance().select[Database]
-    if databases.isResolvable then
-      val current = beanManager.createInstance().select[CurrentSession].get
-      databases.get.onUnitOfWork { unit =>
-        try current.attach(unit)
-        catch case _: ContextNotActiveException => ()
-      }
+    if beanManager.bootstrapMode == BootstrapMode.Run then
+      val databases = beanManager.createInstance().select[Database]
+      if databases.isResolvable then
+        val current = beanManager.createInstance().select[CurrentSession].get
+        databases.get.onUnitOfWork { unit =>
+          try current.attach(unit)
+          catch case _: ContextNotActiveException => ()
+        }
 
 
 object OrmExtension:
