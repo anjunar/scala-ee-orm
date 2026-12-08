@@ -27,7 +27,7 @@ final case class Diagnostic(code: String, subject: String, message: String):
   *
   * Codes: ORM001 a mapping error; ORM002 (a reference to a class that is no root) is a compile error, `Ref[T <: Root]`; ORM003 a `@BatchSize` below 1;
   * ORM004 a persistent member that is not a stable `val`; ORM005 the schema cannot be derived; ORM006 a statement
-  * cannot be rendered; ORM007 an `@Owner` member the mapping refuses (1.1, 14.3); ORM008 `@Localized` on a member not stored as text (1.1, D-I4); ORM101 a statement the database refuses; ORM102 the schema differs.
+  * cannot be rendered; ORM007 an `@Owner` member the mapping refuses (1.1, 14.3); ORM008 `@Localized` on a member not stored as text (1.1, D-I4); ORM009 an annotation of the ORM present without an instance, Reflection older than 1.1 (1.1, F-C4-2); ORM101 a statement the database refuses; ORM102 the schema differs.
   */
 object OrmValidator:
 
@@ -50,7 +50,7 @@ object OrmValidator:
         catch case NonFatal(e) => out += Diagnostic("ORM006", d.name, e.getMessage)
         good += d
       catch
-        case e: MappingException => out += Diagnostic(if e.getMessage.contains("@Owner") then "ORM007" else if e.getMessage.contains("@Localized") then "ORM008" else "ORM001", d.name, e.getMessage)
+        case e: MappingException => out += Diagnostic(codeOf(e), d.name, e.getMessage)
         case NonFatal(e)         => out += Diagnostic("ORM001", d.name, s"${e.getClass.getSimpleName}: ${e.getMessage}")
     val ok = good.result()
     if ok.nonEmpty then
@@ -58,6 +58,13 @@ object OrmValidator:
       catch case NonFatal(e) => out += Diagnostic("ORM005", ok.map(_.name).mkString(", "), e.getMessage)
     out.toVector
 
+  /** The code of a mapping error: ORM009, ORM007, ORM008 by what it names, else ORM001. */
+  private[orm] def codeOf(e: MappingException): String =
+    val m = String.valueOf(e.getMessage)
+    if m.contains(Mapping.noInstanceHint) then "ORM009"
+    else if m.contains("@Owner") then "ORM007"
+    else if m.contains("@Localized") then "ORM008"
+    else "ORM001"
   private def checkTree(mapping: Mapping, root: EntityMapping, out: collection.mutable.Growable[Diagnostic]): Unit =
     for m <- root +: root.tree.map(_.element) do
       // a `var` holding a property is not a logical property, so the mapping would leave it out without a word

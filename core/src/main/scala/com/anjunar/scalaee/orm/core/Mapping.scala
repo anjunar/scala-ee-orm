@@ -51,6 +51,27 @@ object Mapping:
 
   def quote(identifier: String): String = "\"" + identifier.replace("\"", "\"\"") + "\""
 
+  /** The package of the ORM's own annotations (`@Column`, `@Table`, ...), as Reflection spells a symbol. */
+  private val ownAnnotations = "com/anjunar/scalaee/orm/"
+
+  /** The text of the model error ORM009 (F-C4-2): an annotation present without an instance. */
+  val noInstanceHint: String =
+    "Reflection older than 1.1 cannot instantiate secondary annotation constructors; move the reflection version (build or sbt plugin) to 1.1"
+
+  /** Refuses an annotation of the ORM's own (a class directly in `com.anjunar.scalaee.orm`) that Reflection describes
+    * without an instance (1.1, F-C4-2, ORM009). Reflection 1.0 gives none for an annotation written through a secondary
+    * constructor, `@Column("x")` since WP13, and only warns (R102); read past, the column would silently fall back to
+    * its derived name. The ORM never ignores one of its own annotations.
+    */
+  def requireInstances(annotations: Iterable[com.anjunar.scalaee.reflection.Annotation], where: => String): Unit =
+    val it = annotations.iterator
+    while it.hasNext do
+      val a = it.next()
+      val t = a.annotationType.value
+      if t.startsWith(ownAnnotations) && t.indexOf('/', ownAnnotations.length) < 0 && a.instance.isEmpty then
+        val name = t.substring(ownAnnotations.length).stripSuffix("#").stripSuffix(".")
+        throw new MappingException(s"$where: @$name has no instance; $noInstanceHint")
+
   /** The class and the described classes it extends. */
   def ancestry(d: ClassDescriptor[?]): Seq[ClassDescriptor[?]] =
     d +: d.baseTypes.flatMap {
@@ -497,6 +518,7 @@ final class LinkMapping(val owner: EntityMapping, val property: LogicalProperty[
   * through [[parent]]; owned entities may own entities (rule 4), every level guarded by the root's version.
   */
 final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[Any]):
+  Mapping.ancestry(descriptor).foreach(d => Mapping.requireInstances(d.annotations, d.name)) // F-C4-2, ORM009
   val isRoot: Boolean = mapping.isRoot(descriptor)
   val model: PropertyModel[Any] = mapping.resolver.resolve(descriptor)
 
@@ -771,6 +793,7 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
     def columnName(p: LogicalProperty[Any], base: String) = annotationOf[Column](p).map(_.name).filter(_.nonEmpty).getOrElse(prefix + base)
     def noOwned(p: LogicalProperty[Any]): Unit =
       if embedded then throw new MappingException(s"${where(p)}: an @Embedded class holds values, not owned entities")
+    for p <- model.properties do Mapping.requireInstances(p.annotations, where(p)) // F-C4-2, ORM009
     for p <- model.properties do
       p match
         // left alone (1.1, WP12, A-O2): `@Transient`, and a parameterless `def`, which is derived (F-UP17)

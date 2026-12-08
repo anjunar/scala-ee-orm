@@ -45,3 +45,20 @@ download):
 Full regression, `apiCheck` and `conformanceCheck`: see the commit's run (section below).
 
 Run of the commit: `pocTests/testFull` 32 suites green (167 passed lines with the pilots), `pilotUser` and `pilotGallery` green, `apiCheck` PASS (fixture MiMa 3, TASTy-MiMa 3; the tool's TASTy classpath now has java.sql and what it refers to; one exclusion for the private `failure` default getter, `api-check/exclusions.txt`), `conformanceCheck` PASS.
+
+## A driver from another class loader (the stack's finding, 2026-12-08)
+
+Two modules' lab suites in one sbt JVM: the second failed with "No suitable driver". pgJDBC had registered with
+`DriverManager` from the first module's class loader, and `DriverManager` offers a driver only to classes that see its
+class.
+
+* `JdbcSource.byDriver(driver, url, properties, maxIdle)`: the URL kind over `driver.connect`, no `DriverManager`; the same
+  properties (`stringtype`, `prepareThreshold`, the plan setting in `options`).
+* `new JdbcSource(url, …)` asks `DriverManager.getDriver(url)` first; where it offers none, `ServiceLoader[Driver]` over the
+  ORM's class loader and then the thread's context class loader finds one that accepts the URL (kept per URL), and
+  `connect` is called on it. Without either, `DriverManager`'s own "No suitable driver" stands.
+* `JdbcSource.over(dataSource)` never needed `DriverManager`: `JdbcSource.over(new PGSimpleDataSource { setURL(url) })`
+  works in any class-loader arrangement.
+* `DriverLoaderSuite` (the laboratory): pgJDBC loaded a second time in a `URLClassLoader` of its own; `byDriver` over that
+  driver; then this loader's driver deregistered, so that `DriverManager.getConnection` fails as in the stack, and
+  `new JdbcSource(url)` still connects with the plan setting (the driver re-registered after).

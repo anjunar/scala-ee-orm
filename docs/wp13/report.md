@@ -98,3 +98,20 @@ The pilot also checks that a violated role name is named, and that an operator's
 | `@Column(length = 80)` | the same (`@Column(name, length = 80)` with a name) |
 | `@Column(precision = 12, scale = 2)` | the same |
 | the platform's `id`/`version` ids in the DDL manager's model | `@SchemaIds(id = …, version = …)` on the platform's base class |
+
+## F-C4-2: an ORM annotation without an instance is a model error (ORM009)
+
+The stack found it (2026-12-08): sbt-scala-ee-cdi 1.1.0-SNAPSHOT still generated descriptors with Reflection 1.0.1. There
+`@Column("x")`, a secondary constructor since this package, has no instance; Reflection warns R102 only, and the mapping,
+which read the instances, fell back to the derived column name without a word.
+
+* `Mapping.requireInstances` refuses every annotation of the ORM's own (a class directly in `com.anjunar.scalaee.orm`)
+  that Reflection describes without an instance: on the entity class and its ancestry, on every member the mapping reads
+  (an `@Embedded` class's too). The `MappingException` names the member and the annotation and says "Reflection older
+  than 1.1 cannot instantiate secondary annotation constructors; move the reflection version (build or sbt plugin) to 1.1".
+* `ormValidate`/`ormVerify` report it as **ORM009** (`OrmValidator.codeOf`); the sbt plugin adds that the descriptors come
+  from Reflection older than 1.1 and that `sbt-scala-ee-reflection`, or a plug-in that brings its own Reflection, must move.
+* Annotations of other packages are left as they were: the ORM refuses only what it would otherwise misread.
+* `NoInstanceSuite` simulates the missing instance with an `Annotation` of its own (this build runs Reflection 1.1, which
+  gives `@Column("x")` one): the error, its code, no error with an instance or for another package, and the real
+  descriptors mapping `@Column("display")`.

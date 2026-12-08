@@ -1,6 +1,6 @@
 package com.anjunar.scalaee.orm.jdbc
 
-import java.sql.{Connection, DriverManager, SQLException, Types}
+import java.sql.{Connection, Driver, DriverManager, SQLException, Types}
 import java.util.Properties
 import javax.sql.DataSource
 
@@ -18,8 +18,14 @@ import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, SqlFailure}
   * Three kinds (1.1, WP17, A-O10):
   *  - `new JdbcSource(url, properties)`: the driver's connections from a URL, kept idle here (up to `maxIdle`); an
   *    `options` property of the caller's replaces the plan setting.
+  *    The driver is found by `DriverManager`, else, where `DriverManager` offers none to this class (pgJDBC registered
+  *    from another class loader, as when two modules' suites share one sbt JVM), through `ServiceLoader[Driver]` over
+  *    the ORM's class loader and the thread's context class loader (1.1, the stack's driver finding).
+  *  - [[JdbcSource.byDriver]]`(driver, url, properties)`: the same over a given driver's `connect`, without
+  *    `DriverManager` (1.1, the stack's driver finding).
   *  - [[JdbcSource.over]]`(dataSource)`: connections from a `javax.sql.DataSource` that opens a new one each time
-  *    (`PGSimpleDataSource`), kept idle here the same way.
+  *    (`PGSimpleDataSource`), kept idle here the same way. It needs no `DriverManager` either:
+  *    `JdbcSource.over(new PGSimpleDataSource { setURL(url) })`.
   *  - [[JdbcSource.pool]]`(dataSource)`: a pool (Agroal, HikariCP) does the pooling. A lease borrows a connection, its
   *    release closes it (back to the pool), and a broken one is aborted (`Connection.abort`), so that the pool
   *    discards it. The plan setting is sent once per physical connection the pool hands out.
@@ -153,7 +159,43 @@ object JdbcSource:
   def pool(dataSource: DataSource, genericPlans: Boolean = true): JdbcSource =
     new JdbcSource(() => dataSource.getConnection, 0, true, genericPlans)
 
-  private def byUrl(url: String, properties: Properties): Connection =
+  /** Connections from `driver.connect(url, properties)`, without `DriverManager`, up to `maxIdle` kept idle; the
+    * properties and the plan setting as for a URL (1.1, the stack's driver finding).
+    */
+  def byDriver(driver: Driver, url: String, properties: Properties = new Properties, maxIdle: Int = 8): JdbcSource =
+    new JdbcSource(() => connectWith(driver, url, settings(properties)), maxIdle, false, false)
+
+  private def connectWith(driver: Driver, url: String, p: Properties): Connection =
+    val c = driver.connect(url, p)
+    if c == null then throw new SQLException(s"${driver.getClass.getName} does not accept $url", "08001") else c
+
+  // the driver ServiceLoader found for a URL DriverManager offers none for
+  private val found = new java.util.concurrent.ConcurrentHashMap[String, Driver]
+
+  /** A driver that accepts `url`, by `ServiceLoader[Driver]` over the ORM's class loader, then the thread's context
+    * class loader .
+    */
+  private def serviced(url: String): Option[Driver] =
+    val known = found.get(url)
+    if known != null then Some(known)
+    else
+      val loaders = Vector(classOf[JdbcSource].getClassLoader, Thread.currentThread.getContextClassLoader).filter(_ != null).distinct
+      var hit: Driver | Null = null
+      for cl <- loaders if hit == null do
+        val it = java.util.ServiceLoader.load(classOf[Driver], cl).iterator
+        var more = true
+        while hit == null && more do
+          try
+            more = it.hasNext
+            if more then
+              val d = it.next()
+              if (try d.acceptsURL(url) catch case _: SQLException => false) then hit = d
+          catch case _: java.util.ServiceConfigurationError => () // a provider that cannot be loaded here
+      if hit == null then None
+      else
+        found.put(url, hit)
+        Some(hit)
+  private def settings(properties: Properties): Properties =
     val p = new Properties
     p.putAll(properties)
     p.putIfAbsent("stringtype", "unspecified")
@@ -161,7 +203,15 @@ object JdbcSource:
     // The generic plan from the first execution (5.5 point 3, E-O19): the save of a deep aggregate costs about 2.2 ms
     // while PostgreSQL plans its first five executions on a connection one by one, 0.8 ms with the generic plan.
     p.putIfAbsent("options", "-c plan_cache_mode=force_generic_plan")
-    DriverManager.getConnection(url, p)
+    p
+
+  private def byUrl(url: String, properties: Properties): Connection =
+    val p = settings(properties)
+    val offered = try DriverManager.getDriver(url) != null catch case _: SQLException => false
+    if offered then DriverManager.getConnection(url, p)
+    else serviced(url) match
+      case Some(d) => connectWith(d, url, p)
+      case None    => DriverManager.getConnection(url, p) // its "No suitable driver"
 
   /** The generic plan from the first execution (E-O19) on a connection a data source opened. */
   private def generic(c: Connection): Unit =
