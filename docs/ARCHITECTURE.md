@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.28 · 8 December 2026**
+**Draft 0.29 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1471,6 +1471,9 @@ Validation's `PropertyPath` (Q-V21), WP9 the release.
 
 **[V]** WP0 as built: `1.0.x` from eb9b2fa with the 1.0 part of the move to Reflection 1.0.1 (76 tests, `ormValidate`, `conformanceCheck` PASS, `publishLocal` of 1.0.0-SNAPSHOT); `master` at `1.1.0-SNAPSHOT` with `apiCheck` (MiMa and TASTy-MiMa against that `publishLocal`, the JVM rows of the ten modules of 1.0). Its first run found one break, `core.Compiled`, which 1.1 had given a third field: it keeps 1.0's shape again, the counting statements of SQLite are a subclass, `CountingCompiled`. TASTy-MiMa also reported the generated `toString` of `Compiled` missing in each of the four variants tried with an explicit companion (not in the one without), so it has none.
 
+**[V]** The stack's packages (2026-12-08, the stack plan's A-O1 to A-O13, the owner's yes to Q-AS9): WP10 transactions and the unit of work (`docs/uow/design.md`), WP11 many-to-many, WP12 codecs and ignored members, WP13 unique keys and composite indexes, WP14 lifecycle callbacks, WP15 locks and the query language's gaps, WP16 lazy loads after another writer, WP17 a pool over any `DataSource`, WP18 the stack's data, WP19 what this document names and the code lacks, WP20 documents; open decisions D-S1 to D-S6 and Q-UOW1 to Q-UOW4 (`ORM-1.1-PLAN.md`). They were fixed after a second pilot (A-O7): the user feature, `pilot/user`, `pilotUser/testFull` (6 tests on the laboratory), its findings F-UP1 to F-UP17 in `pilot/README.md`. One of them was a fault of WP1's D4, fixed with it: `sql"…".from[T]` shadowed the root's table only, so a table the aggregate owns was read across tenants and an undeclared fragment naming it was not refused; now every table of a declared aggregate is shadowed and checked (`Database.aggregateTables`).
+
+
 ---
 
 ## 15. Roadmap and gates
@@ -1609,6 +1612,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.26 | 2026-12-08 | The DDL manager's backfills, hooks, live check and sbt preview (14.6, E-O42); header |
 | 0.27 | 2026-12-08 | The 1.1 plan and the owner's decisions D1 to D7, D-I1 to D-I5 (14.7, E-O43), the fallback chain of 1.1 in 8.2; header |
 | 0.28 | 2026-12-08 | D-I3 refined: after `en`, the language present (14.7, 8.2); WP0 as built (14.7); header |
+| 0.29 | 2026-12-08 | The stack's packages WP10 to WP20 and the second pilot (A-O7, `pilot/user`, F-UP1 to F-UP17); D4 shadows every table of a declared aggregate (F-UP11, 14.7); header |
 | 0.23 | 2026-12-08 | SQLite on Node.js, G2's SQLite row (14.4, E-O39); header |
 | 0.22 | 2026-12-08 | SQLite on the JVM built (14.4, E-O37); the ORM DDL manager decided for 1.1 (14.6, E-O38), 14.2 point 17, 14.5 point 6; header |
 | 0.21 | 2026-12-08 | Q-O17, the browser (14.5, E-O36), 14.2 point 16; a lost `@Localized` in 14.4; header |

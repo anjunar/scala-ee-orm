@@ -1,0 +1,2248 @@
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/Address.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/Address.scala
+@@ -1,69 +1,12 @@
+-package com.anjunar.stack.user
+-
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.stack.platform.entity.{AbstractEntity, AbstractEntitySchema}
+-import com.anjunar.json.mapper.provider.{EntityProvider, OwnerProvider}
+-import com.anjunar.json.mapper.schema.{EntitySchema, SchemaProvider}
+-import com.anjunar.stack.platform.RuntimeContext
+-import com.anjunar.stack.user.Address.Schema
+-import jakarta.json.bind.annotation.JsonbProperty
+-import jakarta.persistence.{Column, Entity, FetchType, OneToOne, Table}
+-import jakarta.validation.constraints.{NotBlank, Size}
+-
+-import scala.compiletime.uninitialized
+-
+-@Entity
+-@SchemaId("4b69617a")
+-@Table(name = "Core#Address")
+-class Address extends AbstractEntity, OwnerProvider {
+-
+-  @NotBlank
+-  @Size(min = 2, max = 80)
+-  @Column(nullable = false, length = 80)
+-  @SchemaId("4cc6721f")
+-  @JsonbProperty
+-  var street: String = uninitialized
+-
+-  @NotBlank
+-  @Size(min = 1, max = 80)
+-  @Column(nullable = false, length = 80)
+-  @SchemaId("4dc0d8d8")
+-  @JsonbProperty
+-  var number: String = uninitialized
+-
+-  @NotBlank
+-  @Size(min = 5, max = 5)
+-  @Column(name = "zip_code", nullable = false, length = 5)
+-  @SchemaId("4f229be7")
+-  @JsonbProperty
+-  var zipCode: String = uninitialized
+-
+-  @NotBlank
+-  @Size(min = 2, max = 80)
+-  @Column(nullable = false, length = 80)
+-  @SchemaId("4f9ebe55")
+-  @JsonbProperty
+-  var country: String = uninitialized
+-
+-  @OneToOne(optional = false, mappedBy = "address", fetch = FetchType.LAZY, targetEntity = classOf[User])
+-  @SchemaId("5000cdc1")
+-  var user: User = uninitialized
+-
+-  override def owner(): EntityProvider = user.owner()
+-
+-}
+-
+-object Address extends SchemaProvider[Schema] {
+-
+-  class Schema extends AbstractEntitySchema[Address](RuntimeContext.entityManager()) {
+-    @JsonbProperty
+-    val street = property(_.street, classOf[ManagedRule[Address]])
+-    @JsonbProperty
+-    val number = property(_.number, classOf[ManagedRule[Address]])
+-    @JsonbProperty
+-    val zipCode = property(_.zipCode, classOf[ManagedRule[Address]])
+-    @JsonbProperty
+-    val country = property(_.country, classOf[ManagedRule[Address]])
+-  }
+-
+-}
++package com.anjunar.scalaee.orm.pilot.user
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.property.Property
++
++/** The postal address of an account, owned by the user like [[UserInfo]] (F-UP13, F-UP15). */
++@Table("Core#Address") @SchemaId("4b69617a")
++final class Address extends Entity:
++  @SchemaId("4cc6721f") val street  = Property("")
++  @SchemaId("4dc0d8d8") val number  = Property("")
++  @SchemaId("4f229be7") val zipCode = Property("")
++  @SchemaId("4f9ebe55") val country = Property("")
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/Credential.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/Credential.scala
+@@ -1,55 +1,29 @@
+-package com.anjunar.stack.user
+-
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.stack.platform.entity.AbstractEntity
+-import com.anjunar.stack.platform.hibernate.RepositoryContext
+-import jakarta.json.bind.annotation.JsonbProperty
+-import jakarta.persistence.*
+-import jakarta.validation.constraints.Size
+-
+-import scala.compiletime.uninitialized
+-import java.lang.{Long as JavaLong}
+-import java.util
+-
+-@Entity
+-@SchemaId("50990b1d")
+-@Inheritance(strategy = InheritanceType.SINGLE_TABLE)
+-@DiscriminatorColumn(name = "dtype")
+-@Table(
+-  name = "Core#Credential",
+-  uniqueConstraints = Array(
+-    new UniqueConstraint(name = "uq_credential_tenant_google_subject", columnNames = Array("tenant", "google_subject")),
+-    new UniqueConstraint(name = "uq_credential_tenant_twitch_user", columnNames = Array("tenant", "twitch_user_id")),
+-    new UniqueConstraint(name = "uq_credential_tenant_webauthn_id", columnNames = Array("tenant", "credential_id"))
+-  )
+-)
+-class Credential extends AbstractEntity {
+-
+-  def signInMethod: String = "Other"
+-
+-  @Column(nullable = false)
+-  @SchemaId("52e81698")
+-  var authenticationVersion: Long = 0L
+-
+-  @ManyToMany(targetEntity = classOf[Role])
+-  @Size(min = 1, max = 10)
+-  @SchemaId("54375909")
+-  @JsonbProperty
+-  val roles: util.Set[Role] = new util.HashSet[Role]()
+-
+-  @ManyToOne(optional = false, targetEntity = classOf[EMail])
+-  @SchemaId("548faba0")
+-  var email: EMail = uninitialized
+-
+-}
+-
+-object Credential extends RepositoryContext[Credential] {
+-  def countByRole(role: String)(using entityManager: EntityManager): Long = entityManager
+-    .createQuery(
+-      "select count(credential) from Credential credential join credential.roles role where role.name = :role",
+-      classOf[JavaLong]
+-    )
+-    .setParameter("role", role)
+-    .getSingleResult
+-    .longValue()
+-}
++package com.anjunar.scalaee.orm.pilot.user
++
++import java.util.UUID
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.orm.pilot.user.platform.Rows
++import com.anjunar.scalaee.property.{Property, SetProperty}
++
++/** A way to sign in, owned by an e-mail address: one table for every kind, told apart by `dtype` (3.5), the values the
++  * application's (the simple names). Its unique keys per site (Google subject, Twitch user, WebAuthn id) wait for A-O4.
++  *
++  * `roles` is a many-to-many in the application (`@ManyToMany` to `Role`, a join table). The ORM refuses a
++  * `SetProperty[Ref[Role]]` ("no array element type", the reference codec is nullable) and has no link table yet
++  * (A-O1, F-UP2): the pilot keeps the role ids, `uuid[]` without a foreign key, and resolves them by a query.
++  */
++@Table("Core#Credential") @SchemaId("50990b1d") @Discriminator(column = "dtype")
++abstract class Credential extends Entity:
++  // `()`: a parameterless `def` is read as a plain member and refused, "a plain member is not mapped" (F-UP17, A-O2's
++  // `@Transient`)
++  def signInMethod(): String = "Other"
++
++  @SchemaId("52e81698") val authenticationVersion = Property(0L)
++  @SchemaId("54375909") val roles                 = SetProperty[UUID]()
++
++object Credential:
++  /** How many credentials grant the role; a role id inside a `uuid[]` is no path of the query language (A-O8, F-UP9). */
++  def countByRole(role: String)(using s: Session): Long =
++    val id = Role.named(role).id.get
++    s.rows(sql"""select count(*) as n from "Core#Credential" c where ${id}::uuid = any(c.roles)""".from[User]).map(Rows.long(_, "n")).head
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/EMail.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/EMail.scala
+@@ -1,89 +1,28 @@
+-package com.anjunar.stack.user
+-
+-import com.anjunar.json.mapper.schema.{EntitySchema, SchemaProvider}
+-import jakarta.persistence.UniqueConstraint
+-import jakarta.persistence.ManyToOne
+-import jakarta.persistence.OneToMany
+-import jakarta.persistence.CascadeType
+-import java.lang.{Boolean as JavaBoolean}
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.stack.platform.entity.{AbstractEntity, AbstractEntitySchema}
+-import com.anjunar.json.mapper.provider.{EntityProvider, OwnerProvider}
+-import com.anjunar.stack.platform.hibernate.RepositoryContext
+-import jakarta.persistence.*
+-import jakarta.validation.constraints.{Email, NotBlank}
+-import java.util
+-import scala.jdk.CollectionConverters.*
+-import com.anjunar.stack.platform.RuntimeContext
+-import com.anjunar.stack.user.EMail.Schema
+-import jakarta.persistence.EntityManager
+-import jakarta.json.bind.annotation.JsonbProperty
+-import scala.compiletime.uninitialized
+-
+-@Entity
+-@SchemaId("5bafa1db")
+-@Table(
+-  name = "Core#Email",
+-  uniqueConstraints = Array(
+-    new UniqueConstraint(name = "uq_email_tenant_value", columnNames = Array("tenant", "value"))
+-  )
+-)
+-class EMail extends AbstractEntity, OwnerProvider {
+-
+-  @JsonbProperty
+-  @Email
+-  @NotBlank
+-  @Column(nullable = false)
+-  @SchemaId("5c89c831")
+-  var value: String = uninitialized
+-
+-  @ManyToOne(optional = false)
+-  @SchemaId("5cdb4c16")
+-  var user: User = uninitialized
+-
+-  @OneToMany(
+-    cascade = Array(CascadeType.ALL),
+-    orphanRemoval = true,
+-    mappedBy = "email",
+-    targetEntity = classOf[Credential]
+-  )
+-  @SchemaId("5d3d2090")
+-  val credentials: util.Set[Credential] = new util.HashSet[Credential]()
+-
+-  override def owner(): EntityProvider = user.owner()
+-
+-}
+-
+-object EMail extends RepositoryContext[EMail] with SchemaProvider[Schema] {
+-  def withSignInCredentials(address: String)(using entityManager: EntityManager): Vector[EMail] =
+-    entityManager
+-      .createQuery(
+-        "select distinct e from EMail e " + "left join fetch e.user " + "left join fetch e.credentials c " +
+-          "left join fetch c.roles " + "where lower(e.value) = :value",
+-        classOf[EMail]
+-      )
+-      .setHint("org.hibernate.cacheable", JavaBoolean.TRUE)
+-      .setHint("org.hibernate.cacheRegion", "security.emailByValue")
+-      .setParameter("value", EMail.canonical(address))
+-      .getResultList
+-      .asScala
+-      .toVector
+-
+-  def canonical(value: String): String = Option(value).map(_.trim.toLowerCase(util.Locale.ROOT)).getOrElse("")
+-
+-  def findCanonical(value: String)(using entityManager: EntityManager): EMail =
+-    entityManager
+-      .createQuery("select email from EMail email where lower(email.value) = :value", classOf[EMail])
+-      .setParameter("value", canonical(value))
+-      .setMaxResults(1)
+-      .getResultList
+-      .asScala
+-      .headOption
+-      .orNull
+-
+-  class Schema extends AbstractEntitySchema[EMail](RuntimeContext.entityManager()) {
+-    @JsonbProperty
+-    val value = property(_.value, classOf[PrivateOwnerRule[EMail]])
+-  }
+-
+-}
++package com.anjunar.scalaee.orm.pilot.user
++
++import java.util.Locale
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.property.{Property, SetProperty}
++
++/** An address of an account with the credentials that sign in through it: owned by the user, owning its credentials
++  * (3.1 rule 4). `value` is unique per site (`uq_email_tenant_value`, A-O4, F-UP6). The key to the user is the ORM's
++  * `user_id`; the `user` back-pointer waits for `@Owner` (F-UP13).
++  */
++@Table("Core#Email") @SchemaId("5bafa1db")
++final class EMail extends Entity:
++  @SchemaId("5c89c831") val value       = Property("")
++  @SchemaId("5d3d2090") val credentials = SetProperty[Credential]()
++
++object EMail:
++  def canonical(value: String): String = Option(value).map(_.trim.toLowerCase(Locale.ROOT)).getOrElse("")
++
++  /** The application queries the address itself; an owned entity is reached through its root (F-UP12): the accounts that
++    * hold the address, then the address in each.
++    */
++  def withSignInCredentials(address: String)(using s: Session): Vector[(User, EMail)] =
++    val key = canonical(address)
++    s.query[User].where(u => exists(lower(u.emails.each.value.col) === key)).list
++      .flatMap(u => u.emails.iterator.filter(e => canonical(e.value.get) == key).map(u -> _))
++
++  def findCanonical(value: String)(using s: Session): Option[(User, EMail)] = withSignInCredentials(value).headOption
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/PasswordCredential.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/PasswordCredential.scala
+@@ -1,40 +1,17 @@
+-package com.anjunar.stack.user
+-
+-import jakarta.persistence.EntityManager
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import jakarta.persistence.{Column, DiscriminatorValue, Entity}
+-import jakarta.validation.constraints.{NotBlank, Size}
+-import scala.compiletime.uninitialized
+-
+-@Entity
+-@SchemaId("5518f4c4")
+-@DiscriminatorValue("PasswordCredential")
+-class PasswordCredential extends Credential {
+-
+-  // Not `nullable = false`: this column belongs only to PasswordCredential rows of the shared single-table
+-  // hierarchy and stays null for TwitchCredential/WebAuthnCredential rows (see WebAuthnCredential's counter).
+-  @NotBlank
+-  @Size(min = 8, max = 256)
+-  @Column(length = 256)
+-  @SchemaId("55d795a0")
+-  var password: String = uninitialized
+-
+-}
+-
+-object PasswordCredential {
+-  def uniqueForReset(email: String)(using entityManager: EntityManager): Option[PasswordCredential] = {
+-    val matches =
+-      entityManager
+-        .createQuery(
+-          "select distinct c from PasswordCredential c join fetch c.email e join fetch e.user where lower(e.value) = :email",
+-          classOf[PasswordCredential]
+-        )
+-        .setParameter("email", email)
+-        .getResultList
+-    if (matches.size() == 1)
+-      Some(matches.get(0))
+-    else
+-      None
+-  }
+-
+-}
++package com.anjunar.scalaee.orm.pilot.user
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.property.Property
++
++/** The column is nullable by itself: a variant's member is (3.5), so the application's comment on it is the ORM's rule. */
++@SchemaId("5518f4c4") @Discriminator("PasswordCredential")
++final class PasswordCredential extends Credential:
++  @SchemaId("55d795a0") val password = Property("")
++
++object PasswordCredential:
++  /** The one password credential of an address, for a reset; none if the address is ambiguous. */
++  def uniqueForReset(email: String)(using s: Session): Option[(User, PasswordCredential)] =
++    val matches = EMail.withSignInCredentials(email).flatMap { (u, e) =>
++      e.credentials.iterator.collect { case c: PasswordCredential => (u, c) }
++    }
++    Option.when(matches.size == 1)(matches.head)
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/RegistrationRetention.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/RegistrationRetention.scala
+@@ -1,160 +1,90 @@
+-package com.anjunar.stack.user
+-
+-import com.anjunar.stack.user.security.FlowToken
+-import jakarta.persistence.{EntityManager, LockModeType}
+-import org.hibernate.Session
+-import org.hibernate.engine.spi.SessionFactoryImplementor
+-import org.hibernate.persister.collection.AbstractCollectionPersister
+-
+-import java.sql.{Connection, DatabaseMetaData}
+-import java.time.LocalDateTime
+-import java.util
+-import scala.jdk.CollectionConverters.*
+-import scala.util.Using
+-
+-/** Only the account and its registration data are eligible for automatic deletion. */
+-object RegistrationRetention {
+-  private val BatchSize = 100
+-
+-  final case class Batch(next: Option[util.UUID], eligible: Int, protectedAccounts: Int)
+-
+-  def process(cutoff: LocalDateTime, after: util.UUID, dryRun: Boolean)(
+-    cancelMail: Credential => Unit
+-  )(using em: EntityManager): Batch = {
+-    val ids = User.expiredRegistrationIds(cutoff, after, BatchSize)
+-    if (ids.isEmpty)
+-      return Batch(None, 0, 0)
+-    val references = foreignKeys()
+-    var eligible = 0
+-    var protectedAccounts = 0
+-    ids.foreach { id =>
+-      val user = em.find(
+-        classOf[User],
+-        id,
+-        if (dryRun)
+-          LockModeType.NONE
+-        else
+-          LockModeType.PESSIMISTIC_WRITE
+-      )
+-      if (user != null && isExpiredRegistration(user, cutoff)) {
+-        if (hasBusinessReferences(user, references))
+-          protectedAccounts += 1
+-        else {
+-          eligible += 1
+-          if (!dryRun) {
+-            cancelMail(UserAdministration.credentials(user).head)
+-            FlowToken.removeForUser(user)
+-            // The account only cascades to its own profile, emails and credentials. Profile data is excluded above.
+-            // Full account deletion delegates to feature participants that may delete business records.
+-            em.remove(user)
+-          }
+-        }
+-      }
+-    }
+-    Batch(Option.when(ids.size == BatchSize)(ids.last), eligible, protectedAccounts)
+-  }
+-
+-  private def isExpiredRegistration(user: User, cutoff: LocalDateTime): Boolean = {
+-    val credentials = UserAdministration.credentials(user)
+-    user.created != null && !user.created.isAfter(cutoff) && !user.locked && user.image == null && user.info == null &&
+-    user.address == null && user.membershipRoles.isEmpty && user.emails.size() == 1 && credentials.length == 1 &&
+-    credentials.forall { credential =>
+-      (credential.isInstanceOf[PasswordCredential] || credential.isInstanceOf[WebAuthnCredential]) &&
+-      credential.roles.asScala.map(_.name).toSet == Set(UserAdministration.Guest)
+-    }
+-  }
+-
+-  private final case class Reference(
+-    schema: String,
+-    table: String,
+-    column: String,
+-    targetColumn: String,
+-    deleteRule: Int
+-  ) {
+-    def exists(id: util.UUID, connection: Connection): Boolean = {
+-      // Only identifiers supplied by JDBC metadata reach this query. The account id is always bound.
+-      def quoted(name: String): String = "\"" + name.replace("\"", "\"\"") + "\""
+-      val relation = Option(schema).fold(quoted(table))(value => s"${quoted(value)}.${quoted(table)}")
+-      Using.resource(connection.prepareStatement(s"select 1 from $relation where ${quoted(column)} = ?")) { query =>
+-        query.setObject(1, id)
+-        query.setMaxRows(1)
+-        Using.resource(query.executeQuery())(_.next())
+-      }
+-    }
+-  }
+-
+-  private val accountTable = "Core#User"
+-  private val emailTable = "Core#Email"
+-  private val credentialTable = "Core#Credential"
+-
+-  private def foreignKeys()(using em: EntityManager): Map[String, Seq[Reference]] = {
+-    val session = em.unwrap(classOf[Session])
+-    val mappings = session.getSessionFactory.asInstanceOf[SessionFactoryImplementor].getMappingMetamodel
+-    val roles = mappings
+-      .getCollectionDescriptor(s"${classOf[Credential].getName}.roles")
+-      .asInstanceOf[AbstractCollectionPersister]
+-      .getTableName
+-      .split('.')
+-      .last
+-      .replace("\"", "")
+-    val owned = Map(
+-      accountTable -> Set((emailTable, "user_id")),
+-      emailTable -> Set((credentialTable, "email_id")),
+-      credentialTable -> Set(("Security#FlowToken", "credential_id"), (roles, "credential_id"))
+-    )
+-    session.doReturningWork { connection =>
+-      val tables =
+-        Using.resource(connection.getMetaData.getTables(null, connection.getSchema, "%", null)) { rows =>
+-          Iterator.continually(rows.next()).takeWhile(identity).map(_ => rows.getString("TABLE_NAME")).toVector
+-        }
+-      Seq(accountTable, emailTable, credentialTable)
+-        .map { name =>
+-          val table = tables
+-            .find(_.equalsIgnoreCase(name))
+-            .getOrElse(throw IllegalStateException(s"Registration retention cannot verify references to $name"))
+-          val refs =
+-            Using.resource(connection.getMetaData.getExportedKeys(null, connection.getSchema, table)) { rows =>
+-              Iterator
+-                .continually(rows.next())
+-                .takeWhile(identity)
+-                .map { _ =>
+-                  Reference(
+-                    rows.getString("FKTABLE_SCHEM"),
+-                    rows.getString("FKTABLE_NAME"),
+-                    rows.getString("FKCOLUMN_NAME"),
+-                    rows.getString("PKCOLUMN_NAME"),
+-                    rows.getInt("DELETE_RULE")
+-                  )
+-                }
+-                .filterNot { ref =>
+-                  ref.schema == connection.getSchema && ref.targetColumn.equalsIgnoreCase("id") &&
+-                  owned(name).exists((table, column) =>
+-                    table.equalsIgnoreCase(ref.table) && column.equalsIgnoreCase(ref.column)
+-                  )
+-                }
+-                .toVector
+-            }
+-          name -> refs
+-        }
+-        .toMap
+-    }
+-  }
+-
+-  private def hasBusinessReferences(user: User, references: Map[String, Seq[Reference]])(using
+-    em: EntityManager
+-  ): Boolean = em
+-    .unwrap(classOf[Session])
+-    .doReturningWork { connection =>
+-      val email = user.emails.iterator().next()
+-      val credential = email.credentials.iterator().next()
+-      Seq(accountTable -> user.id, emailTable -> email.id, credentialTable -> credential.id).exists { (table, id) =>
+-        references(table).exists { ref =>
+-          // A restrictive FK also stops deletion if a new reference races with the checks.
+-          val restrictive =
+-            ref.deleteRule == DatabaseMetaData.importedKeyNoAction ||
+-              ref.deleteRule == DatabaseMetaData.importedKeyRestrict
+-          !restrictive || !ref.targetColumn.equalsIgnoreCase("id") || ref.exists(id, connection)
+-        }
+-      }
+-    }
+-}
++package com.anjunar.scalaee.orm.pilot.user
++
++import java.time.Instant
++import java.util.UUID
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.orm.core.ConstraintKind
++import com.anjunar.scalaee.orm.pilot.user.platform.{Media, Rows}
++import com.anjunar.scalaee.orm.pilot.user.security.FlowToken
++import com.anjunar.scalaee.reflection.Reflection
++
++/** Only the account and its registration data are eligible for automatic deletion. */
++object RegistrationRetention:
++  private val BatchSize = 100
++
++  final case class Batch(next: Option[UUID], eligible: Int, protectedAccounts: Int)
++
++  def process(cutoff: Instant, after: Option[UUID], dryRun: Boolean)(cancelMail: Credential => Unit)(using s: Session): Batch =
++    val ids = User.expiredRegistrationIds(cutoff, after, BatchSize)
++    if ids.isEmpty then Batch(None, 0, 0)
++    else
++      val references        = foreignKeys()
++      var eligible          = 0
++      var protectedAccounts = 0
++      ids.foreach { id =>
++        // The application's `em.find(…, PESSIMISTIC_WRITE)`: a locking load, the lock on the root row (4.5)
++        val user =
++          if dryRun then s.find[User](id)
++          else try Some(s.get[User](id, lock = true)) catch case _: NotFound => None
++        user.filter(isExpiredRegistration(_, cutoff)).foreach { user =>
++          if hasBusinessReferences(user, references) then protectedAccounts += 1
++          else
++            eligible += 1
++            if !dryRun then
++              cancelMail(UserAdministration.credentials(user).head)
++              FlowToken.removeForUser(user)
++              // The account cascades to its own profile, addresses and credentials (owned, `on delete cascade`)
++              s.delete(user)
++        }
++      }
++      Batch(Option.when(ids.size == BatchSize)(ids.last), eligible, protectedAccounts)
++
++  private def isExpiredRegistration(user: User, cutoff: Instant)(using Session): Boolean =
++    val credentials = UserAdministration.credentials(user)
++    !user.created.get.isAfter(cutoff) && !user.locked.get && user.image.get.id.isEmpty && user.info.get.isEmpty &&
++    user.address.get.isEmpty && user.membershipRoles.isEmpty && user.emails.size == 1 && credentials.length == 1 &&
++    credentials.forall { credential =>
++      (credential.isInstanceOf[PasswordCredential] || credential.isInstanceOf[WebAuthnCredential]) &&
++      Role.byIds(credential.roles.toSet).map(_.name.get).toSet == Set(UserAdministration.Guest)
++    }
++
++  /** A foreign key into one of the account's tables. `columns` without the tenant column of a tenant's key (8.1). */
++  private final case class Reference(table: String, column: String, restrictive: Boolean):
++    def exists(id: UUID)(using s: Session): Boolean =
++      // Only names from the catalogue reach the text; the id is bound. A dynamic table is no declared source (F-UP14):
++      // a tenant-scoped table of the ORM would be refused here, which the account's own tables are not.
++      def quoted(name: String): String = "\"" + name.replace("\"", "\"\"") + "\""
++      s.rows(Fragment(Seq(s"select 1 as hit from ${quoted(table)} where ${quoted(column)} = ", "::uuid limit 1"), Seq(id))).nonEmpty
++
++  private val accountTable    = "Core#User"
++  private val emailTable      = "Core#Email"
++  private val credentialTable = "Core#Credential"
++
++  /** The account's own tables reference it `on delete cascade`, as the ORM derives them (3.1): the application named its
++    * owned tables and found the join table in Hibernate's metamodel; here the ORM's schema says which keys are owned.
++    * The flow tokens go before the account (`FlowToken.removeForUser`).
++    */
++  private def foreignKeys()(using s: Session): Map[String, Seq[Reference]] =
++    val schema = s.db.schema(Reflection.of[User], Reflection.of[Media], Reflection.of[FlowToken])
++    val owned = (for
++      t <- schema.tables
++      c <- t.constraints if c.kind == ConstraintKind.ForeignKey && c.cascade
++    yield (t.name, c.columns.last, c.references.get)).toSet + (("Security#FlowToken", "user_id", accountTable))
++    Seq(accountTable, emailTable, credentialTable).map { name =>
++      val rows = s.rows(sql"""select c.conrelid::regclass::text as tbl, a.attname as col, c.confdeltype as rule
++          from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[cardinality(c.conkey)]
++          where c.contype = 'f' and c.confrelid = ${"\"" + name + "\""}::regclass""")
++      name -> rows.map { r =>
++        val table = Rows.text(r, "tbl").stripPrefix("\"").stripSuffix("\"").replace("\"\"", "\"")
++        Reference(table, Rows.text(r, "col"), restrictive = Set("a", "r")(Rows.text(r, "rule")))
++      }.filterNot(r => owned((r.table, r.column, name)))
++    }.toMap
++
++  private def hasBusinessReferences(user: User, references: Map[String, Seq[Reference]])(using Session): Boolean =
++    val email      = user.emails.iterator.next()
++    val credential = email.credentials.iterator.next()
++    Seq(accountTable -> user.id.get, emailTable -> email.id.get, credentialTable -> credential.id.get).exists { (table, id) =>
++      // A restrictive key also stops the deletion if a new reference races with the checks
++      references(table).exists(ref => !ref.restrictive || ref.exists(id))
++    }
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/Role.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/Role.scala
+@@ -1,40 +1,23 @@
+-package com.anjunar.stack.user
+-
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.stack.platform.entity.AbstractEntity
+-import com.anjunar.stack.platform.hibernate.RepositoryContext
+-import jakarta.json.bind.annotation.JsonbProperty
+-import jakarta.persistence.{Cacheable, Column, Entity, Table, UniqueConstraint}
+-import jakarta.validation.constraints.{NotBlank, Size}
+-import org.hibernate.annotations.CacheConcurrencyStrategy
+-
+-import scala.compiletime.uninitialized
+-import org.hibernate.annotations.Cache
+-
+-@Entity
+-@SchemaId("65b5515c")
+-@Table(
+-  name = "Core#Role",
+-  uniqueConstraints = Array(new UniqueConstraint(name = "uq_role_tenant_name", columnNames = Array("tenant", "name")))
+-)
+-@Cacheable
+-@Cache(usage = CacheConcurrencyStrategy.READ_WRITE)
+-class Role extends AbstractEntity {
+-
+-  @Size(min = 3, max = 80)
+-  @NotBlank
+-  @Column(nullable = false, length = 80)
+-  @SchemaId("6619bfcf")
+-  @JsonbProperty
+-  var name: String = uninitialized
+-
+-  @Size(min = 3, max = 80)
+-  @NotBlank
+-  @Column(nullable = false, length = 80)
+-  @SchemaId("678d4caa")
+-  @JsonbProperty
+-  var description: String = uninitialized
+-
+-}
+-
+-object Role extends RepositoryContext[Role]
++package com.anjunar.scalaee.orm.pilot.user
++
++import java.util.UUID
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.orm.pilot.user.platform.AbstractEntity
++import com.anjunar.scalaee.property.Property
++
++/** A role a credential grants. `name` is unique per site: the application's `uq_role_tenant_name`, which the ORM cannot
++  * declare yet (A-O4, F-UP6). Hibernate's second-level cache (`@Cacheable`) has no counterpart (F-UP16).
++  */
++@Table("Core#Role") @SchemaId("65b5515c")
++final class Role extends AbstractEntity:
++  @SchemaId("6619bfcf") val name        = Property("")
++  @SchemaId("678d4caa") val description = Property("")
++
++object Role:
++  /** The application's `Role.query("name" -> …)`. */
++  def named(name: String)(using s: Session): Role = s.query[Role].where(_.name === name).one
++
++  /** The roles behind a set of role ids (A-O1, F-UP2: a credential holds ids, not references). */
++  def byIds(ids: Iterable[UUID])(using s: Session): Vector[Role] =
++    if ids.isEmpty then Vector.empty else s.query[Role].where(_.id.isIn(ids)).list
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/TwitchCredential.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/TwitchCredential.scala
+@@ -1,30 +1,24 @@
+-package com.anjunar.stack.user
+-
+-import jakarta.persistence.EntityManager
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.stack.platform.hibernate.RepositoryContext
+-import jakarta.persistence.{Column, DiscriminatorValue, Entity}
+-import jakarta.validation.constraints.NotBlank
+-import scala.compiletime.uninitialized
+-
+-@Entity
+-@SchemaId("565347e2")
+-@DiscriminatorValue("TwitchCredential")
+-class TwitchCredential extends Credential {
+-  @NotBlank
+-  @Column(name = "twitch_user_id", length = 32)
+-  @SchemaId("56820b94")
+-  var twitchUserId: String = uninitialized
+-}
+-
+-object TwitchCredential extends RepositoryContext[TwitchCredential] {
+-  def byTwitchId(id: String)(using entityManager: EntityManager): TwitchCredential = entityManager
+-    .createQuery(
+-      "select distinct c from TwitchCredential c join fetch c.email e join fetch e.user where c.twitchUserId = :id",
+-      classOf[TwitchCredential]
+-    )
+-    .setParameter("id", id)
+-    .getResultStream
+-    .findFirst()
+-    .orElse(null)
+-}
++package com.anjunar.scalaee.orm.pilot.user
++
++import java.util.UUID
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.orm.pilot.user.platform.Rows
++import com.anjunar.scalaee.property.Property
++
++@SchemaId("565347e2") @Discriminator("TwitchCredential")
++final class TwitchCredential extends Credential:
++  @SchemaId("56820b94") val twitchUserId = Property("")
++
++object TwitchCredential:
++  /** A variant's member is no path from the root (`u.emails.each.credentials.each` is a `Credential`; A-O8, F-UP9): the
++    * account is found in SQL, the credential in it.
++    */
++  def byTwitchId(id: String)(using s: Session): Option[(User, TwitchCredential)] =
++    val owners = s.rows(
++      sql"""select e.user_id from "Core#Credential" c join "Core#Email" e on e.id = c.e_mail_id
++            where c.dtype = 'TwitchCredential' and c.twitch_user_id = ${id}""".from[User]
++    ).map(Rows.uuid(_, "user_id")).distinct
++    owners.headOption.map(s.get[User](_)).flatMap { u =>
++      UserAdministration.credentials(u).collectFirst { case c: TwitchCredential if c.twitchUserId.get == id => (u, c) }
++    }
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/User.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/User.scala
+@@ -1,274 +1,74 @@
+-package com.anjunar.stack.user
+-
+-import com.anjunar.json.mapper.schema.{EntitySchema, SchemaProvider}
+-import jakarta.persistence.UniqueConstraint
+-import jakarta.persistence.Cacheable
+-import jakarta.persistence.NamedEntityGraphs
+-import jakarta.persistence.NamedEntityGraph
+-import jakarta.persistence.NamedAttributeNode
+-import jakarta.persistence.ManyToOne
+-import jakarta.persistence.CascadeType
+-import jakarta.persistence.FetchType
+-import jakarta.persistence.OneToOne
+-import jakarta.persistence.OneToMany
+-import jakarta.persistence.ManyToMany
+-import jakarta.persistence.JoinColumn
+-import jakarta.persistence.PrePersist
+-import jakarta.persistence.PreUpdate
+-import jakarta.persistence.EntityManager
+-import jakarta.persistence.FlushModeType
+-import jakarta.persistence.NoResultException
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.stack.media.Media
+-import com.anjunar.stack.platform.entity.{AbstractEntity, AbstractEntitySchema}
+-import com.anjunar.json.mapper.provider.{EntityProvider, OwnerProvider}
+-import com.anjunar.json.mapper.schema.property.Property
+-import com.anjunar.stack.platform.RuntimeContext
+-import com.anjunar.stack.user.User.Schema
+-import com.anjunar.stack.platform.hibernate.RepositoryContext
+-import jakarta.persistence.*
+-import jakarta.validation.constraints.{NotBlank, Size}
+-import org.hibernate.annotations.CacheConcurrencyStrategy
+-import java.util
+-import java.time.LocalDateTime
+-import scala.jdk.CollectionConverters.*
+-import java.lang.{Boolean as JavaBoolean, Long as JavaLong}
+-import org.hibernate.annotations.Cache
+-import jakarta.json.bind.annotation.JsonbProperty
+-import scala.compiletime.uninitialized
+-
+-@Entity
+-@SchemaId("6cc275af")
+-@Table(
+-  name = "Core#User",
+-  uniqueConstraints = Array(
+-    new UniqueConstraint(name = "uq_user_tenant_nick_name_key", columnNames = Array("tenant", "nick_name_key"))
+-  )
+-)
+-@Cacheable
+-@Cache(usage = CacheConcurrencyStrategy.READ_WRITE)
+-@NamedEntityGraphs(value =
+-  Array(
+-    new NamedEntityGraph(
+-      name = "User.list",
+-      attributeNodes = Array(
+-        new NamedAttributeNode("id"),
+-        new NamedAttributeNode("nickName"),
+-        new NamedAttributeNode("image"),
+-        new NamedAttributeNode("info")
+-      )
+-    ),
+-    new NamedEntityGraph(
+-      name = "User.full",
+-      attributeNodes = Array(
+-        new NamedAttributeNode("id"),
+-        new NamedAttributeNode("nickName"),
+-        new NamedAttributeNode("image"),
+-        new NamedAttributeNode("info"),
+-        new NamedAttributeNode("address"),
+-        new NamedAttributeNode("emails")
+-      )
+-    )
+-  )
+-)
+-class User extends AbstractEntity, OwnerProvider {
+-
+-  @JsonbProperty
+-  @NotBlank
+-  @Size(min = 2, max = 80)
+-  @Column(name = "nick_name", nullable = false, length = 80)
+-  @SchemaId("6de5b56a")
+-  var nickName: String = uninitialized
+-
+-  /**
+-   * The nickname as it is compared: trimmed and lower-case. Unique per site, so nobody can pose as somebody else by
+-   * case or spaces alone. Not in the public schema.
+-   */
+-  @Column(name = "nick_name_key", length = 80)
+-  @SchemaId("6e2e6372")
+-  var nickNameKey: String = uninitialized
+-
+-  @ManyToOne(cascade = Array(CascadeType.ALL), fetch = FetchType.LAZY, targetEntity = classOf[Media])
+-  @SchemaId("6fa75395")
+-  @JsonbProperty
+-  var image: Media = uninitialized
+-
+-  @OneToOne(cascade = Array(CascadeType.ALL), fetch = FetchType.LAZY, targetEntity = classOf[UserInfo])
+-  @SchemaId("6fef4392")
+-  @JsonbProperty
+-  var info: UserInfo = uninitialized
+-
+-  @OneToOne(cascade = Array(CascadeType.ALL), fetch = FetchType.LAZY, targetEntity = classOf[Address])
+-  @SchemaId("70a39755")
+-  @JsonbProperty
+-  var address: Address = uninitialized
+-
+-  @OneToMany(cascade = Array(CascadeType.ALL), orphanRemoval = true, mappedBy = "user", targetEntity = classOf[EMail])
+-  @SchemaId("7216b338")
+-  @JsonbProperty
+-  val emails: util.Set[EMail] = new util.HashSet[EMail]()
+-
+-  /** Business memberships that grant no sign-in rights; currently only the Newsletter role. */
+-  @ManyToMany(targetEntity = classOf[Role])
+-  @JoinTable(
+-    name = "Core#UserMembership",
+-    joinColumns = Array(new JoinColumn(name = "user_id")),
+-    inverseJoinColumns = Array(new JoinColumn(name = "role_id"))
+-  )
+-  @SchemaId("673d43a2")
+-  val membershipRoles: util.Set[Role] = new util.HashSet[Role]()
+-
+-  /** Set by an administrator: the account cannot sign in and its running sessions end. Not in the public schema. */
+-  @Column(nullable = false)
+-  @SchemaId("7241b606")
+-  var locked: Boolean = false
+-
+-  override def owner(): EntityProvider = this
+-
+-  @PrePersist
+-  @PreUpdate
+-  def keyNickName(): Unit = nickNameKey = User.nickNameKey(nickName)
+-
+-}
+-
+-object User extends RepositoryContext[User] with SchemaProvider[Schema] {
+-
+-  private[user] def expiredRegistrationIds(cutoff: LocalDateTime, after: util.UUID, limit: Int)(using
+-    em: EntityManager
+-  ): Seq[util.UUID] = {
+-    val continuation =
+-      if (after == null)
+-        ""
+-      else
+-        " and account.id > :after"
+-    val query = em
+-      .createQuery(
+-        "select distinct account.id from User account join account.emails email join email.credentials credential " +
+-          "join credential.roles role where account.created <= :cutoff and account.locked = false " +
+-          "and account.membershipRoles is empty and role.name = :guest " +
+-          "and type(credential) in (PasswordCredential, WebAuthnCredential)" + continuation + " order by account.id",
+-        classOf[util.UUID]
+-      )
+-      .setParameter("cutoff", cutoff)
+-      .setParameter("guest", UserAdministration.Guest)
+-      .setMaxResults(limit)
+-    if (after != null)
+-      query.setParameter("after", after)
+-    query.getResultList.asScala.toVector
+-  }
+-
+-  def countLocked(locked: Boolean)(using entityManager: EntityManager): Long = entityManager
+-    .createQuery("select count(account) from User account where account.locked = :locked", classOf[JavaLong])
+-    .setParameter("locked", locked)
+-    .getSingleResult
+-    .longValue()
+-
+-  def storedViews(userId: util.UUID)(using em: EntityManager): util.List[User.View] =
+-    em.createQuery("select v from UserView v where v.user.id = :userId", classOf[User.View])
+-      .setParameter("userId", userId)
+-      .getResultList
+-  def releaseVisibility(user: User)(using entityManager: EntityManager): Unit = {
+-    ManagedProperty.removeSharedUser(user)
+-    storedViews(user.id).forEach(entityManager.remove(_))
+-  }
+-  def activeAdministrators(role: String)(using entityManager: EntityManager): Long = entityManager
+-    .createQuery(
+-      "select count(distinct email.user) from Credential credential join credential.email email join credential.roles role " +
+-        "where role.name = :role and email.user.locked = false",
+-      classOf[JavaLong]
+-    )
+-    .setParameter("role", role)
+-    .getSingleResult
+-    .longValue()
+-
+-  def imageOwners(mediaId: util.UUID)(using entityManager: EntityManager): Seq[User] =
+-    entityManager
+-      .createQuery(
+-        "select distinct owner from User owner " + "join owner.image image left join image.thumbnail thumbnail " +
+-          "where image.id = :mediaId or thumbnail.id = :mediaId",
+-        classOf[User]
+-      )
+-      .setParameter("mediaId", mediaId)
+-      .getResultList
+-      .asScala
+-      .toSeq
+-
+-  def referencesMedia(media: Media)(using em: EntityManager): Boolean =
+-    em.createQuery("select count(user) from User user where user.image = :media", classOf[JavaLong])
+-      .setParameter("media", media)
+-      .getSingleResult
+-      .longValue() > 0
+-
+-  def nickNameKey(value: String): String = Option(value).map(_.trim.toLowerCase(util.Locale.ROOT)).getOrElse("")
+-
+-  /** The account with this nickname, whatever its case. */
+-  def findByNickName(value: String)(using entityManager: EntityManager): Option[User] =
+-    entityManager
+-      .createQuery("select user from User user where lower(trim(user.nickName)) = :key", classOf[User])
+-      .setParameter("key", nickNameKey(value))
+-      .setFlushMode(FlushModeType.COMMIT)
+-      .setMaxResults(1)
+-      .getResultList
+-      .asScala
+-      .headOption
+-
+-  /** Whether another account than `except` already uses this nickname, whatever its case. */
+-  def nickNameTaken(value: String, except: User = null)(using entityManager: EntityManager): Boolean =
+-    entityManager
+-      .createQuery(
+-        "select count(user) from User user where lower(trim(user.nickName)) = :key and user.id <> :except",
+-        classOf[JavaLong]
+-      )
+-      .setParameter("key", nickNameKey(value))
+-      .setParameter("except", Option(except).map(_.id).getOrElse(new util.UUID(0L, 0L)))
+-      // Checked before the change is flushed; the unique key would reject it at flush time otherwise.
+-      .setFlushMode(FlushModeType.COMMIT)
+-      .getSingleResult
+-      .longValue() > 0
+-
+-  class Schema extends AbstractEntitySchema[User](RuntimeContext.entityManager()) {
+-    @JsonbProperty
+-    val nickName: Property[User, String] = property(_.nickName, classOf[ManagedRule[User]])
+-    @JsonbProperty
+-    val image: Property[User, Media] = property(_.image, classOf[ManagedRule[User]])
+-    @JsonbProperty
+-    val info: Property[User, UserInfo] = property(_.info, classOf[OwnerRule[User]])
+-    @JsonbProperty
+-    val address: Property[User, Address] = property(_.address, classOf[OwnerRule[User]])
+-    @JsonbProperty
+-    val emails: Property[User, util.Set[EMail]] = property(_.emails, classOf[PrivateOwnerRule[User]])
+-  }
+-
+-  @Entity(name = "UserView")
+-  @SchemaId("72b35b42")
+-  class View extends EntityView
+-
+-  def findViewByUser(user: User): EntityView = {
+-    if (user == null || user.id == null) {
+-      null
+-    } else {
+-      findViewByUserId(user.id)
+-    }
+-  }
+-
+-  def findViewByUserId(userId: util.UUID): EntityView = {
+-    val entityManager = RuntimeContext.entityManager()
+-
+-    try {
+-      entityManager
+-        .createQuery(
+-          "select distinct v from UserView v " + "left join fetch v.properties p " + "left join fetch p.users " +
+-            "where v.user.id = :userId",
+-          classOf[View]
+-        )
+-        .setHint("org.hibernate.cacheable", JavaBoolean.TRUE)
+-        .setHint("org.hibernate.cacheRegion", "core.userView.byUserId")
+-        .setParameter("userId", userId)
+-        .getSingleResult
+-    } catch {
+-      case _: NoResultException =>
+-        null
+-    }
+-  }
+-
+-}
++package com.anjunar.scalaee.orm.pilot.user
++
++import java.time.Instant
++import java.util.{Locale, UUID}
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.orm.pilot.user.platform.{AbstractEntity, Media, Rows}
++import com.anjunar.scalaee.property.{Property, SetProperty}
++
++/** An account: the root of the aggregate that owns its profile, its addresses and, below them, its credentials (3.1).
++  * The application's entity graphs (`User.list`, `User.full`) are gone: what is read is loaded on access (Q-O7).
++  */
++@Table("Core#User") @SchemaId("6cc275af")
++final class User extends AbstractEntity:
++  @SchemaId("6de5b56a") val nickName = Property("")
++  /** The nickname as it is compared: trimmed and lower-case; unique per site in the application
++    * (`uq_user_tenant_nick_name_key`), which the ORM cannot declare yet (A-O4, F-UP6).
++    */
++  @SchemaId("6e2e6372") @Index val nickNameKey = Property("")
++  @SchemaId("6fa75395") val image              = Property(Ref.empty[Media])
++  @SchemaId("6fef4392") val info               = Property(Option.empty[UserInfo])
++  @SchemaId("70a39755") val address            = Property(Option.empty[Address])
++  @SchemaId("7216b338") val emails             = SetProperty[EMail]()
++  /** Business memberships that grant no sign-in rights; the application's join table `Core#UserMembership` (A-O1, F-UP2). */
++  @SchemaId("673d43a2") val membershipRoles    = SetProperty[UUID]()
++  @SchemaId("7241b606") val locked             = Property(false)
++
++  /** The application's `@PrePersist @PreUpdate keyNickName` (A-O5, F-UP5). */
++  override def beforeSave(): Unit = nickNameKey.set(User.nickNameKey(nickName.get))
++
++object User:
++  /** Accounts that never confirmed their registration before `cutoff`, in id order after `after`. The application's
++    * JPQL walks the credentials' roles, their type and the empty membership set: none of them is a path of the query
++    * language (A-O8, F-UP9), so that part is a condition in SQL on the root's alias.
++    */
++  def expiredRegistrationIds(cutoff: Instant, after: Option[UUID], limit: Int)(using s: Session): Vector[UUID] =
++    val guest = Role.named(UserAdministration.Guest).id.get
++    var q = s.query[User]
++      .where(u => u.created <= cutoff && u.locked === false)
++      .withPred(raw(sql"""cardinality(r.membership_roles) = 0 and exists (select 1 from "Core#Email" e
++            join "Core#Credential" c on c.e_mail_id = e.id where e.user_id = r.id and ${guest}::uuid = any(c.roles)
++            and c.dtype in ('PasswordCredential', 'WebAuthnCredential'))"""))
++    after.foreach(a => q = q.where(_.id > a))
++    q.select(_.id.col).orderBy(_.id.asc).limit(limit).list
++
++  def countLocked(locked: Boolean)(using s: Session): Long = s.query[User].where(_.locked === locked).count
++
++  /** Active accounts with a credential that grants `role`. */
++  def activeAdministrators(role: String)(using s: Session): Long =
++    val id = Role.named(role).id.get
++    s.rows(
++      sql"""select count(distinct e.user_id) as n from "Core#Credential" c join "Core#Email" e on e.id = c.e_mail_id
++            join "Core#User" u on u.id = e.user_id where ${id}::uuid = any(c.roles) and not u.locked""".from[User]
++    ).map(Rows.long(_, "n")).head
++
++  def imageOwners(mediaId: UUID)(using s: Session): Vector[User] =
++    s.query[User].where(u => u.image.get.get.id === mediaId || u.image.get.get.thumbnail.get.get.id === mediaId).list
++
++  def referencesMedia(media: Media)(using s: Session): Boolean = s.query[User].where(_.image.is(media)).exists
++
++  def nickNameKey(value: String): String = Option(value).map(_.trim.toLowerCase(Locale.ROOT)).getOrElse("")
++
++  /** The account with this nickname, whatever its case. The application compares `lower(trim(nick_name))`; the query
++    * language has `lower` but no `trim` (F-UP9), and the stored key is the same value, indexed.
++    */
++  def findByNickName(value: String)(using s: Session): Option[User] =
++    s.query[User].where(_.nickNameKey === nickNameKey(value)).limit(1).option
++
++  /** Whether another account than `except` already uses this nickname, whatever its case. The application sets
++    * `FlushModeType.COMMIT` so that its own pending change is not flushed first; the ORM never flushes behind a query.
++    */
++  def nickNameTaken(value: String, except: Option[User] = None)(using s: Session): Boolean =
++    val other = except.map(_.id.get).getOrElse(new UUID(0L, 0L))
++    s.query[User].where(u => u.nickNameKey === nickNameKey(value) && u.id =!= other).exists
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/UserAdministration.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/UserAdministration.scala
+@@ -1,117 +1,91 @@
+-package com.anjunar.stack.user
+-
+-import java.lang.{Long as JavaLong}
+-import jakarta.persistence.{EntityManager, LockModeType}
+-import scala.jdk.CollectionConverters.*
+-
+-/**
+- * What an administrator may do to another account. Every change ends the account's running sessions
+- * (their principal carries a snapshot of the roles), and the site never loses its last active administrator.
+- */
+-object UserAdministration {
+-
+-  val Administrator = "Administrator"
+-  val Member = "User"
+-  val Guest = "Guest"
+-  val Newsletter = "Newsletter"
+-
+-  enum Status {
+-    case Active,
+-      Unconfirmed,
+-      NewsletterOnly,
+-      Locked
+-  }
+-
+-  def credentials(user: User): Seq[Credential] = user.emails.asScala.toSeq.flatMap(_.credentials.asScala)
+-
+-  def roleNames(user: User): Seq[String] =
+-    (credentials(user).flatMap(_.roles.asScala.map(_.name)) ++ user.membershipRoles.asScala.map(_.name)).distinct.sorted
+-
+-  def isAdministrator(user: User): Boolean = credentials(user).exists(_.roles.asScala.exists(_.name == Administrator))
+-
+-  def status(user: User): Status =
+-    if (user.locked)
+-      Status.Locked
+-    else if (credentials(user).isEmpty)
+-      Status.NewsletterOnly
+-    else if (credentials(user).flatMap(_.roles.asScala.map(_.name)).forall(_ == Guest))
+-      Status.Unconfirmed
+-    else
+-      Status.Active
+-
+-  /** How the account signs in, e.g. Password, Passkey, Twitch. */
+-  def signInMethods(user: User): Seq[String] =
+-    credentials(user)
+-      .map {
+-        case _: PasswordCredential =>
+-          "Password"
+-        case _: WebAuthnCredential =>
+-          "Passkey"
+-        case _: TwitchCredential =>
+-          "Twitch"
+-        case credential =>
+-          credential.signInMethod
+-      }
+-      .distinct
+-      .sorted
+-
+-  def activeAdministrators()(using entityManager: EntityManager): Long = User.activeAdministrators(Administrator)
+-
+-  /** Why the acting administrator may not take this account's rights away, if anything forbids it. */
+-  def protectedFromDemotion(user: User, acting: User, lockForMutation: Boolean = false)(using
+-    entityManager: EntityManager
+-  ): Option[String] =
+-    if (acting != null && acting.id == user.id)
+-      Some("You cannot take away your own administrator rights or lock yourself out")
+-    else if (isAdministrator(user) && !user.locked) {
+-      // Every demotion/lock/delete of an administrator locks the same tenant role row.
+-      // The count is then evaluated after any concurrent change has committed.
+-      if (lockForMutation)
+-        entityManager.lock(Role.query("name" -> Administrator), LockModeType.PESSIMISTIC_WRITE)
+-      if (activeAdministrators() <= 1)
+-        Some("The last active administrator must stay")
+-      else
+-        None
+-    } else
+-      None
+-
+-  def grantAdministrator(user: User)(using em: EntityManager): Unit = {
+-    em.lock(user, LockModeType.PESSIMISTIC_WRITE)
+-    val role = Role.query("name" -> Administrator)
+-    credentials(user).foreach(_.roles.add(role))
+-    endSessions(user)
+-  }
+-
+-  def revokeAdministrator(user: User)(using EntityManager): Unit = {
+-    val member = Role.query("name" -> Member)
+-    credentials(user).foreach { credential =>
+-      credential.roles.removeIf(_.name == Administrator)
+-      if (credential.roles.isEmpty)
+-        credential.roles.add(member)
+-    }
+-    endSessions(user)
+-  }
+-
+-  /** Confirms an account whose owner never entered the email code, as the confirmation flow would. */
+-  def confirm(user: User)(using em: EntityManager): Unit = {
+-    em.lock(user, LockModeType.PESSIMISTIC_WRITE)
+-    val member = Role.query("name" -> Member)
+-    credentials(user).foreach { credential =>
+-      credential.roles.removeIf(_.name == Guest)
+-      credential.roles.add(member)
+-    }
+-    endSessions(user)
+-  }
+-
+-  def lock(user: User): Unit = {
+-    user.locked = true
+-    endSessions(user)
+-  }
+-
+-  def unlock(user: User): Unit = user.locked = false
+-
+-  private def endSessions(user: User): Unit = credentials(user).foreach(credential =>
+-    credential.authenticationVersion += 1
+-  )
+-
+-}
++package com.anjunar.scalaee.orm.pilot.user
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.orm.pilot.user.platform.Saving
++
++/** What an administrator may do to another account. Every change ends the account's running sessions (their principal
++  * carries a snapshot of the roles), and the site never loses its last active administrator.
++  *
++  * The roles are ids (A-O1, F-UP2), so reading their names needs the session; the application walks references.
++  */
++object UserAdministration:
++  val Administrator = "Administrator"
++  val Member        = "User"
++  val Guest         = "Guest"
++  val Newsletter    = "Newsletter"
++
++  enum Status:
++    case Active, Unconfirmed, NewsletterOnly, Locked
++
++  def credentials(user: User): Seq[Credential] = user.emails.iterator.flatMap(_.credentials.iterator).toSeq
++
++  private def names(ids: Iterable[java.util.UUID])(using Session): Seq[String] = Role.byIds(ids.toSet).map(_.name.get)
++
++  def roleNames(user: User)(using Session): Seq[String] =
++    names(credentials(user).flatMap(_.roles.iterator) ++ user.membershipRoles.iterator).distinct.sorted
++
++  def isAdministrator(user: User)(using s: Session): Boolean =
++    val admin = Role.named(Administrator).id.get
++    credentials(user).exists(_.roles.contains(admin))
++
++  def status(user: User)(using Session): Status =
++    if user.locked.get then Status.Locked
++    else if credentials(user).isEmpty then Status.NewsletterOnly
++    else if names(credentials(user).flatMap(_.roles.iterator)).forall(_ == Guest) then Status.Unconfirmed
++    else Status.Active
++
++  /** How the account signs in, e.g. Password, Passkey, Twitch. */
++  def signInMethods(user: User): Seq[String] =
++    credentials(user).map {
++      case _: PasswordCredential => "Password"
++      case _: WebAuthnCredential => "Passkey"
++      case _: TwitchCredential   => "Twitch"
++      case credential            => credential.signInMethod()
++    }.distinct.sorted
++
++  def activeAdministrators()(using Session): Long = User.activeAdministrators(Administrator)
++
++  /** Why the acting administrator may not take this account's rights away, if anything forbids it. */
++  def protectedFromDemotion(user: User, acting: Option[User], lockForMutation: Boolean = false)(using s: Session): Option[String] =
++    if acting.exists(_.id.get == user.id.get) then Some("You cannot take away your own administrator rights or lock yourself out")
++    else if isAdministrator(user) && !user.locked.get then
++      // Every demotion, lock or delete of an administrator locks the same role row; the count is then evaluated after
++      // any concurrent change has committed. A query cannot lock (A-O8, F-UP10): find the row, then a locking load.
++      if lockForMutation then s.get[Role](Role.named(Administrator).id.get, lock = true)
++      if activeAdministrators() <= 1 then Some("The last active administrator must stay") else None
++    else None
++
++  def grantAdministrator(user: User)(using s: Session): Unit =
++    s.get[User](user.id.get, lock = true)
++    val role = Role.named(Administrator).id.get
++    credentials(user).foreach(_.roles.add(role))
++    endSessions(user)
++
++  def revokeAdministrator(user: User)(using s: Session): Unit =
++    val admin  = Role.named(Administrator).id.get
++    val member = Role.named(Member).id.get
++    credentials(user).foreach { credential =>
++      credential.roles.remove(admin)
++      if credential.roles.isEmpty then credential.roles.add(member)
++    }
++    endSessions(user)
++
++  /** Confirms an account whose owner never entered the e-mail code, as the confirmation flow would. */
++  def confirm(user: User)(using s: Session): Unit =
++    s.get[User](user.id.get, lock = true)
++    val guest  = Role.named(Guest).id.get
++    val member = Role.named(Member).id.get
++    credentials(user).foreach { credential =>
++      credential.roles.remove(guest)
++      credential.roles.add(member)
++    }
++    endSessions(user)
++
++  def lock(user: User): Unit =
++    user.locked.set(true)
++    endSessions(user)
++
++  def unlock(user: User): Unit = user.locked.set(false)
++
++  private def endSessions(user: User): Unit =
++    credentials(user).foreach(c => c.authenticationVersion.set(c.authenticationVersion.get + 1))
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/UserInfo.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/UserInfo.scala
+@@ -1,62 +1,16 @@
+-package com.anjunar.stack.user
+-
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.stack.platform.entity.AbstractEntity
+-import com.anjunar.json.mapper.provider.{EntityProvider, OwnerProvider}
+-import com.anjunar.json.mapper.schema.{EntitySchema, SchemaProvider}
+-import jakarta.json.bind.annotation.JsonbProperty
+-import jakarta.persistence.{Column, Entity, FetchType, OneToOne, Table}
+-import jakarta.validation.constraints.{NotBlank, NotNull, Size}
+-
+-import java.time.LocalDate
+-import scala.compiletime.uninitialized
+-import com.anjunar.stack.platform.RuntimeContext
+-import com.anjunar.stack.user.UserInfo.Schema
+-
+-@Entity
+-@SchemaId("67f61d58")
+-@Table(name = "Core#UserInfo")
+-class UserInfo extends AbstractEntity, OwnerProvider {
+-
+-  @NotBlank
+-  @Size(min = 2, max = 80)
+-  @Column(name = "first_name", nullable = false, length = 80)
+-  @SchemaId("685bcd50")
+-  @JsonbProperty
+-  var firstName: String = uninitialized
+-
+-  @NotBlank
+-  @Size(min = 2, max = 80)
+-  @Column(name = "last_name", nullable = false, length = 80)
+-  @SchemaId("69ed1364")
+-  @JsonbProperty
+-  var lastName: String = uninitialized
+-
+-  @NotNull
+-  @Column(name = "birth_date", nullable = false)
+-  @SchemaId("6b86ba11")
+-  @JsonbProperty
+-  var birthDate: LocalDate = uninitialized
+-
+-  @OneToOne(optional = false, mappedBy = "info", fetch = FetchType.LAZY)
+-  @SchemaId("6c7401d8")
+-  var user: User = uninitialized
+-
+-  override def owner(): EntityProvider = user.owner()
+-
+-}
+-
+-object UserInfo extends SchemaProvider[Schema] {
+-
+-  class Schema extends EntitySchema[UserInfo](RuntimeContext.entityManager()) {
+-    @JsonbProperty
+-    val id = property(_.id, classOf[ManagedRule[UserInfo]])
+-    @JsonbProperty
+-    val firstName = property(_.firstName, classOf[ManagedRule[UserInfo]])
+-    @JsonbProperty
+-    val lastName = property(_.lastName, classOf[ManagedRule[UserInfo]])
+-    @JsonbProperty
+-    val birthDate = property(_.birthDate, classOf[ManagedRule[UserInfo]])
+-  }
+-
+-}
++package com.anjunar.scalaee.orm.pilot.user
++
++import java.time.LocalDate
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.property.Property
++
++/** The person behind an account: owned by the user, read with it (an owned to-one entity, 3.1). Its key to the user is
++  * `user_id` in this table; the application keeps `info_id` in the user's table (F-UP15, A-O6). The `user` back-pointer
++  * waits for `@Owner` (14.3, WP6; F-UP13).
++  */
++@Table("Core#UserInfo") @SchemaId("67f61d58")
++final class UserInfo extends Entity:
++  @SchemaId("685bcd50") val firstName = Property("")
++  @SchemaId("69ed1364") val lastName  = Property("")
++  @SchemaId("6b86ba11") val birthDate = Property(LocalDate.EPOCH)
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/WebAuthnCredential.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/WebAuthnCredential.scala
+@@ -1,84 +1,35 @@
+-package com.anjunar.stack.user
+-
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.stack.platform.RuntimeContext
+-import com.anjunar.stack.platform.hibernate.RepositoryContext
+-import jakarta.persistence.{Column, DiscriminatorValue, Entity}
+-import jakarta.validation.constraints.{NotBlank, NotNull}
+-
+-import java.util
+-import scala.compiletime.uninitialized
+-import scala.jdk.CollectionConverters.*
+-import java.lang.{Long as JavaLong}
+-
+-@Entity
+-@SchemaId("5778869d")
+-@DiscriminatorValue("WebAuthnCredential")
+-class WebAuthnCredential extends Credential {
+-
+-  /** Base64url id the authenticator chose; unique per site, see [[Credential]]'s table constraints. */
+-  @NotBlank
+-  @Column(name = "credential_id")
+-  @SchemaId("57ea2841")
+-  var credentialId: String = uninitialized
+-
+-  @NotNull
+-  @SchemaId("58790970")
+-  var publicKey: Array[Byte] = uninitialized
+-
+-  // Boxed, not primitive: this column is shared by every subtype of the single-table hierarchy and stays null on
+-  // rows of other subtypes, which a primitive Long can't represent (Hibernate would otherwise guard it with a
+-  // conditional CHECK constraint tied to the discriminator, which the schema migration tool cannot represent).
+-  @SchemaId("5a7f35ca")
+-  var publicKeyAlgorithm: JavaLong = uninitialized
+-
+-  @SchemaId("5aab13d9")
+-  var counter: JavaLong = uninitialized
+-
+-  @NotNull
+-  @SchemaId("5b94282c")
+-  var aaguid: util.UUID = uninitialized
+-}
+-
+-object WebAuthnCredential extends RepositoryContext[WebAuthnCredential] {
+-
+-  /**
+-   * Whether an authenticator already registered this credential id. The id is not secret (sign-in options list it for
+-   * any email address), so a second registration of it must be refused, or it would shadow the first.
+-   */
+-  def registered(credentialId: String): Boolean =
+-    !RuntimeContext
+-      .entityManager()
+-      .createQuery("select c.id from WebAuthnCredential c where c.credentialId = :credentialId", classOf[util.UUID])
+-      .setParameter("credentialId", credentialId)
+-      .setMaxResults(1)
+-      .getResultList
+-      .isEmpty
+-
+-  /** The credential that signs in `email`, with everything the session needs; only ever the one bound to that address. */
+-  def forSignIn(credentialId: String, email: String): Option[WebAuthnCredential] =
+-    RuntimeContext
+-      .entityManager()
+-      .createQuery(
+-        "select distinct c from WebAuthnCredential c join fetch c.roles join fetch c.email e join fetch e.user " +
+-          "where c.credentialId = :credentialId and lower(e.value) = :email",
+-        classOf[WebAuthnCredential]
+-      )
+-      .setParameter("credentialId", credentialId)
+-      .setParameter("email", EMail.canonical(email))
+-      .getResultList
+-      .asScala
+-      .headOption
+-
+-  def findByEmail(email: String): util.List[WebAuthnCredential] = {
+-    val entityManager = RuntimeContext.entityManager()
+-
+-    entityManager
+-      .createQuery(
+-        "select c from WebAuthnCredential c join c.email e where lower(e.value) = :email and type(c) = WebAuthnCredential",
+-        classOf[WebAuthnCredential]
+-      )
+-      .setParameter("email", EMail.canonical(email))
+-      .getResultList
+-  }
+-}
++package com.anjunar.scalaee.orm.pilot.user
++
++import java.util.UUID
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.orm.pilot.user.platform.Rows
++import com.anjunar.scalaee.property.Property
++
++/** `publicKey` is a byte array in the application, `bytea`; the ORM has no codec for it (A-O2, F-UP4), so the pilot keeps
++  * it as Base64 text. The boxed `Long`s are `Option[Long]`: a variant's column is nullable by itself (3.5).
++  */
++@SchemaId("5778869d") @Discriminator("WebAuthnCredential")
++final class WebAuthnCredential extends Credential:
++  @SchemaId("57ea2841") @Column("credential_id") val credentialId = Property("")
++  @SchemaId("58790970") val publicKey          = Property("")
++  @SchemaId("5a7f35ca") val publicKeyAlgorithm = Property(Option.empty[Long])
++  @SchemaId("5aab13d9") val counter            = Property(Option.empty[Long])
++  @SchemaId("5b94282c") val aaguid             = Property(new UUID(0L, 0L))
++
++object WebAuthnCredential:
++  /** Whether an authenticator already registered this credential id on this site. */
++  def registered(credentialId: String)(using s: Session): Boolean =
++    s.rows(
++      sql"""select 1 as hit from "Core#Credential" c where c.dtype = 'WebAuthnCredential' and c.credential_id = ${credentialId} limit 1"""
++        .from[User]
++    ).nonEmpty
++
++  /** The credential that signs in `email`, only ever the one bound to that address. */
++  def forSignIn(credentialId: String, email: String)(using s: Session): Option[(User, WebAuthnCredential)] =
++    EMail.withSignInCredentials(email).iterator.flatMap { (u, e) =>
++      e.credentials.iterator.collect { case c: WebAuthnCredential if c.credentialId.get == credentialId => (u, c) }
++    }.nextOption()
++
++  def findByEmail(email: String)(using s: Session): Vector[WebAuthnCredential] =
++    EMail.withSignInCredentials(email).flatMap((_, e) => e.credentials.iterator.collect { case c: WebAuthnCredential => c })
+--- a/platform/jvm/src/main/scala/com/anjunar/stack/platform/entity/AbstractEntity.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/platform/AbstractEntity.scala
+@@ -1,18 +1,9 @@
+-package com.anjunar.stack.platform.entity
+-
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import jakarta.persistence.{Column, MappedSuperclass}
+-import org.hibernate.annotations.TenantId
+-
+-import scala.compiletime.uninitialized
+-
+-@MappedSuperclass
+-abstract class AbstractEntity extends AbstractGlobalEntity {
+-
+-  /** Owning tenant; Hibernate fills it on persist and restricts every query to the current tenant. */
+-  @TenantId
+-  @SchemaId("02831638")
+-  @Column(nullable = false, updatable = false, length = 40)
+-  var tenant: String = uninitialized
+-
+-}
++package com.anjunar.scalaee.orm.pilot.user.platform
++
++import com.anjunar.scalaee.orm.*
++
++/** The stand-in of the application's `AbstractEntity`: its `@TenantId tenant` is the ORM's own column of a
++  * `@TenantScoped` aggregate (8.1), in every table of the aggregate, the owned ones too.
++  */
++@TenantScoped
++abstract class AbstractEntity extends AbstractGlobalEntity
+--- a/platform/jvm/src/main/scala/com/anjunar/stack/platform/entity/AbstractGlobalEntity.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/platform/AbstractGlobalEntity.scala
+@@ -1,54 +1,29 @@
+-package com.anjunar.stack.platform.entity
+-
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.json.mapper.provider.{DTO, EntityProvider}
+-import com.anjunar.stack.platform.rest.types.LinksContainer
+-import com.anjunar.stack.platform.validation.ValidatedEntity
+-import jakarta.json.bind.annotation.JsonbProperty
+-import jakarta.persistence.{Id, MappedSuperclass, PrePersist, PreUpdate, Version}
+-
+-import java.time.LocalDateTime
+-import java.time.temporal.ChronoUnit
+-import java.util
+-import scala.compiletime.uninitialized
+-
+-/**
+- * An entity shared by all tenants, such as the system settings. Only [[AbstractEntity]] adds the tenant; everything
+- * else about identity, versioning and timestamps is the same for both.
+- */
+-@MappedSuperclass
+-abstract class AbstractGlobalEntity extends EntityProvider with DTO with LinksContainer with ValidatedEntity {
+-
+-  @Id
+-  @SchemaId("0060340f")
+-  @JsonbProperty
+-  override val id: util.UUID = util.UUID.randomUUID()
+-
+-  @Version
+-  @SchemaId("00917c88")
+-  @JsonbProperty
+-  var version: Long = -1L
+-
+-  @SchemaId("01795adf")
+-  @JsonbProperty
+-  var created: LocalDateTime = uninitialized
+-
+-  @SchemaId("01a86e8f")
+-  @JsonbProperty
+-  var modified: LocalDateTime = uninitialized
+-
+-  // Database precision: the managed value equals the stored one, so a response needs no refresh after saving.
+-  @PreUpdate
+-  def preUpdate(): Unit = {
+-    modified = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS)
+-  }
+-
+-  @PrePersist
+-  def prePersist(): Unit = {
+-    created = LocalDateTime.now().truncatedTo(ChronoUnit.MICROS)
+-    modified = created
+-  }
+-
+-  def isNew(): Boolean = version == -1L
+-
+-}
++package com.anjunar.scalaee.orm.pilot.user.platform
++
++import java.time.Instant
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.property.Property
++
++// The second pilot (pilot/README.md, A-O7): the user feature of anjunar-stack on Scala EE ORM. A copy, the application
++// stays as it is; original/ holds the files it comes from, user.patch the difference.
++
++/** The stand-in of the application's `AbstractGlobalEntity`. `id` and `version` are the ORM's (`Entity`, `Root`), so
++  * their stable ids `0060340f` and `00917c88` have no member to sit on (F-UP7). `created` and `modified` are `Instant`s,
++  * `timestamptz`: the ORM has no `LocalDateTime` (A-O2, F-UP1). The database fills `created`; nothing fills
++  * `modified`, so [[Saving]] does what `@PreUpdate` did (A-O5, F-UP5).
++  */
++abstract class AbstractGlobalEntity extends Root:
++  @SchemaId("01795adf") @Generated val created = Property(Instant.EPOCH)
++  @SchemaId("01a86e8f") val modified           = Property(Instant.EPOCH)
++
++  /** What `@PrePersist` and `@PreUpdate` did besides the timestamps; [[Saving.save]] calls it (A-O5). */
++  def beforeSave(): Unit = ()
++
++/** The lifecycle callbacks the ORM does not have yet (A-O5): every save of the pilot goes through here. */
++object Saving:
++  def save[T <: AbstractGlobalEntity](root: T)(using s: Session): Boolean =
++    root.beforeSave()
++    // Microseconds, the database's precision, as the application truncates
++    root.modified.set(Instant.now().truncatedTo(java.time.temporal.ChronoUnit.MICROS))
++    s.save(root)
+--- a/platform/jvm/src/main/scala/com/anjunar/stack/platform/tenant/TenantTransaction.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/platform/TenantTransaction.scala
+@@ -1,45 +1,13 @@
+-package com.anjunar.stack.platform.tenant
+-
+-import jakarta.persistence.EntityManager
+-import jakarta.transaction.{Status, TransactionManager}
+-
+-import scala.util.control.NonFatal
+-
+-/**
+- * Work outside a request, such as a TenantWorker's batch: the tenant's scope, a JTA transaction of its own and a session
+- * opened for it, committed when the work returns and rolled back when it fails. The caller opens the session, so it
+- * chooses the locale of translated fields; the transaction runs on the calling thread.
+- */
+-object TenantTransaction {
+-
+-  def apply[A](transactions: TransactionManager, tenant: String, timeoutSeconds: Option[Int] = None)(
+-    session: => EntityManager
+-  )(work: EntityManager => A): A = TenantScope.run(tenant)(withoutTenant(transactions, timeoutSeconds)(session)(work))
+-
+-  /** The same transaction for work across all sites, such as the operator's monitoring, which names no tenant. */
+-  def withoutTenant[A](transactions: TransactionManager, timeoutSeconds: Option[Int] = None)(
+-    session: => EntityManager
+-  )(work: EntityManager => A): A = {
+-    timeoutSeconds.foreach(transactions.setTransactionTimeout)
+-    transactions.begin()
+-    var em: EntityManager = null
+-    try {
+-      em = session
+-      em.joinTransaction()
+-      val result = work(em)
+-      transactions.commit()
+-      result
+-    } catch {
+-      case NonFatal(error) =>
+-        if (transactions.getStatus != Status.STATUS_NO_TRANSACTION)
+-          try transactions.rollback()
+-          catch {
+-            case NonFatal(failure) =>
+-              error.addSuppressed(failure)
+-          }
+-        throw error
+-    } finally
+-      if (em != null)
+-        em.close()
+-  }
+-}
++package com.anjunar.scalaee.orm.pilot.user.platform
++
++import com.anjunar.scalaee.orm.*
++
++/** Work outside a request, such as a worker's batch: the tenant's session and one transaction, committed when the work
++  * returns, rolled back when it fails. The application's time-out (`setTransactionTimeout`) has no counterpart yet
++  * (A-O3, docs/uow/design.md).
++  */
++object TenantTransaction:
++  def apply[A](db: Database, tenant: String, locale: Option[String] = None)(work: Session ?=> A): A =
++    db.sessionIn(SessionScope(Some(tenant), locale)):
++      val s = Session.current
++      s.transaction(work(using s))
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/security/FlowPurpose.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/security/FlowPurpose.scala
+@@ -1,15 +1,16 @@
+-package com.anjunar.stack.user.security
+-
+-import java.time.Duration
+-import java.lang.Enum
+-
+-/**
+- * Every short-lived secret of a security flow has a purpose. The purpose fixes how long the secret
+- * lives and what it looks like; a secret issued for one purpose is never accepted for another.
+- */
+-enum FlowPurpose(val lifetime: Duration, val secret: FlowSecret) extends Enum[FlowPurpose] {
+-  case PasskeySignIn extends FlowPurpose(Duration.ofSeconds(60), FlowSecret.Challenge)
+-  case PasskeyRegistration extends FlowPurpose(Duration.ofSeconds(60), FlowSecret.Challenge)
+-  case EmailConfirmation extends FlowPurpose(Duration.ofDays(2), FlowSecret.Code)
+-  case PasswordReset extends FlowPurpose(Duration.ofMinutes(30), FlowSecret.Link)
+-}
++package com.anjunar.scalaee.orm.pilot.user.security
++
++import java.time.Duration
++
++import com.anjunar.scalaee.reflection.annotation.reflect
++
++/** Every short-lived secret of a security flow has a purpose. The purpose fixes how long the secret lives and what it
++  * looks like; a secret issued for one purpose is never accepted for another. A column of `text` with a check (3.4);
++  * the application's `extends Enum[FlowPurpose]` (a Java enum, for `@Enumerated`) is not needed.
++  */
++@reflect
++enum FlowPurpose(val lifetime: Duration, val secret: FlowSecret):
++  case PasskeySignIn       extends FlowPurpose(Duration.ofSeconds(60), FlowSecret.Challenge)
++  case PasskeyRegistration extends FlowPurpose(Duration.ofSeconds(60), FlowSecret.Challenge)
++  case EmailConfirmation   extends FlowPurpose(Duration.ofDays(2), FlowSecret.Code)
++  case PasswordReset       extends FlowPurpose(Duration.ofMinutes(30), FlowSecret.Link)
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/security/FlowSecret.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/security/FlowSecret.scala
+@@ -1,16 +1,13 @@
+-package com.anjunar.stack.user.security
+-
+-import java.time.Duration
+-
+-/** How a secret is presented to its owner. */
+-enum FlowSecret {
+-
+-  /** 32 random bytes signed by an authenticator, never shown to the person. */
+-  case Challenge
+-
+-  /** Six digits typed in by the person. */
+-  case Code
+-
+-  /** 32 random bytes in a link, URL-safe Base64. */
+-  case Link
+-}
++package com.anjunar.scalaee.orm.pilot.user.security
++
++import com.anjunar.scalaee.reflection.annotation.reflect
++
++/** How a secret is presented to its owner. */
++@reflect
++enum FlowSecret:
++  /** 32 random bytes signed by an authenticator, never shown to the person. */
++  case Challenge
++  /** Six digits typed in by the person. */
++  case Code
++  /** 32 random bytes in a link, URL-safe Base64. */
++  case Link
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/security/FlowSecrets.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/security/FlowSecrets.scala
+@@ -1,32 +1,32 @@
+-package com.anjunar.stack.user.security
+-
+-import java.nio.charset.StandardCharsets
+-import java.security.{MessageDigest, SecureRandom}
+-import java.util
+-
+-object FlowSecrets {
+-
+-  private val random = new SecureRandom()
+-
+-  def bytes(): Array[Byte] = {
+-    val value = new Array[Byte](32)
+-    random.nextBytes(value)
+-    value
+-  }
+-
+-  def generate(secret: FlowSecret): String =
+-    secret match {
+-      case FlowSecret.Code =>
+-        f"${random.nextInt(1000000)}%06d"
+-      case FlowSecret.Link | FlowSecret.Challenge =>
+-        util.Base64.getUrlEncoder.withoutPadding().encodeToString(bytes())
+-    }
+-
+-  def hash(value: String): String =
+-    MessageDigest
+-      .getInstance("SHA-256")
+-      .digest(Option(value).map(_.trim).getOrElse("").getBytes(StandardCharsets.UTF_8))
+-      .map(byte => f"${byte & 0xff}%02x")
+-      .mkString
+-
+-}
++package com.anjunar.scalaee.orm.pilot.user.security
++
++import java.nio.charset.StandardCharsets
++import java.security.{MessageDigest, SecureRandom}
++import java.util
++
++object FlowSecrets {
++
++  private val random = new SecureRandom()
++
++  def bytes(): Array[Byte] = {
++    val value = new Array[Byte](32)
++    random.nextBytes(value)
++    value
++  }
++
++  def generate(secret: FlowSecret): String =
++    secret match {
++      case FlowSecret.Code =>
++        f"${random.nextInt(1000000)}%06d"
++      case FlowSecret.Link | FlowSecret.Challenge =>
++        util.Base64.getUrlEncoder.withoutPadding().encodeToString(bytes())
++    }
++
++  def hash(value: String): String =
++    MessageDigest
++      .getInstance("SHA-256")
++      .digest(Option(value).map(_.trim).getOrElse("").getBytes(StandardCharsets.UTF_8))
++      .map(byte => f"${byte & 0xff}%02x")
++      .mkString
++
++}
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/security/FlowToken.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/security/FlowToken.scala
+@@ -1,186 +1,90 @@
+-package com.anjunar.stack.user.security
+-
+-import jakarta.persistence.Index
+-import jakarta.persistence.Enumerated
+-import jakarta.persistence.EnumType
+-import jakarta.persistence.ManyToOne
+-import jakarta.persistence.FetchType
+-import com.anjunar.stack.user.User
+-import com.anjunar.hibernateddl.hibernate.annotation.SchemaId
+-import com.anjunar.stack.platform.entity.AbstractEntity
+-import com.anjunar.stack.platform.hibernate.RepositoryContext
+-import com.anjunar.stack.user.Credential
+-import jakarta.persistence.*
+-import java.time.LocalDateTime
+-import java.util
+-import scala.jdk.CollectionConverters.*
+-import jakarta.persistence.EntityManager
+-
+-/** A persisted flow secret. Only its SHA-256 hash is stored; it can be redeemed once until it expires. */
+-@Entity
+-@SchemaId("7437d227")
+-@Table(
+-  name = "Security#FlowToken",
+-  indexes = Array(
+-    new Index(name = "idx_flow_token_secret", columnList = "purpose, secret_hash"),
+-    new Index(name = "idx_flow_token_credential", columnList = "credential_id, purpose")
+-  )
+-)
+-class FlowToken extends AbstractEntity {
+-
+-  @Enumerated(EnumType.STRING)
+-  @Column(nullable = false, length = 40)
+-  @SchemaId("747a4760")
+-  var purpose: FlowPurpose = null
+-
+-  @ManyToOne(optional = false, fetch = FetchType.LAZY)
+-  @SchemaId("74eabe60")
+-  var credential: Credential = null
+-
+-  @Column(name = "secret_hash", nullable = false, length = 64)
+-  @SchemaId("75777e7c")
+-  var secretHash: String = ""
+-
+-  @Column(nullable = false)
+-  @SchemaId("75e6dc88")
+-  var expiresAt: LocalDateTime = null
+-
+-  @SchemaId("77045f5a")
+-  var usedAt: LocalDateTime = null
+-
+-}
+-
+-object FlowToken extends RepositoryContext[FlowToken] {
+-  def expiredConfirmationIds(now: LocalDateTime, maximum: Int)(using em: EntityManager): util.List[util.UUID] =
+-    em.createQuery(
+-        "select t.id from FlowToken t where t.purpose = :purpose and t.expiresAt <= :now order by t.expiresAt",
+-        classOf[util.UUID]
+-      )
+-      .setParameter("purpose", FlowPurpose.EmailConfirmation)
+-      .setParameter("now", now)
+-      .setMaxResults(maximum)
+-      .getResultList
+-
+-  def removeExpiredConfirmations(now: LocalDateTime, maximum: Int)(using em: EntityManager): Int = {
+-    val ids = expiredConfirmationIds(now, maximum)
+-    if (ids.isEmpty)
+-      0
+-    else
+-      em.createQuery("delete from FlowToken t where t.id in :ids").setParameter("ids", ids).executeUpdate()
+-  }
+-
+-  def removeForCredentials(credentials: Seq[Credential])(using em: EntityManager): Unit =
+-    if (credentials.nonEmpty)
+-      em.createQuery("delete from FlowToken token where token.credential in :credentials")
+-        .setParameter("credentials", credentials.asJava)
+-        .executeUpdate()
+-  def removeForUser(user: User)(using em: EntityManager): Unit = em
+-    .createQuery(
+-      "delete from FlowToken token where token.credential in " +
+-        "(select credential from Credential credential join credential.email email where email.user = :user)"
+-    )
+-    .setParameter("user", user)
+-    .executeUpdate()
+-
+-  /** Redeems a bearer secret such as a reset link and answers whose it was. */
+-  def redeem(purpose: FlowPurpose, secret: String, now: LocalDateTime)(using
+-    entityManager: EntityManager
+-  ): Option[Credential] = open(
+-    "select t from FlowToken t join fetch t.credential c join fetch c.email where t.purpose = :purpose and t.secretHash = :hash",
+-    purpose,
+-    secret,
+-    now,
+-    Map.empty
+-  ).map(_.credential)
+-
+-  /** Redeems a secret that only counts for the given credential, such as a confirmation code. */
+-  def redeem(purpose: FlowPurpose, credential: Credential, secret: String, now: LocalDateTime)(using
+-    entityManager: EntityManager
+-  ): Boolean =
+-    open(
+-      "select t from FlowToken t where t.purpose = :purpose and t.secretHash = :hash and t.credential = :credential",
+-      purpose,
+-      secret,
+-      now,
+-      Map("credential" -> credential)
+-    ).nonEmpty
+-
+-  def revoke(purpose: FlowPurpose, credential: Credential, now: LocalDateTime = LocalDateTime.now())(using
+-    entityManager: EntityManager
+-  ): Unit = entityManager
+-    .createQuery(
+-      "update FlowToken t set t.usedAt = :now where t.purpose = :purpose and t.credential = :credential and t.usedAt is null"
+-    )
+-    .setParameter("now", now)
+-    .setParameter("purpose", purpose)
+-    .setParameter("credential", credential)
+-    .executeUpdate()
+-
+-  private def open(
+-    jpql: String,
+-    purpose: FlowPurpose,
+-    secret: String,
+-    now: LocalDateTime,
+-    parameters: Map[String, AnyRef]
+-  )(using entityManager: EntityManager): Option[FlowToken] = {
+-    if (Option(secret).forall(_.trim.isEmpty))
+-      return None
+-    val query = entityManager
+-      .createQuery(s"$jpql and t.usedAt is null and t.expiresAt > :now", classOf[FlowToken])
+-      .setParameter("purpose", purpose)
+-      .setParameter("hash", FlowSecrets.hash(secret))
+-      .setParameter("now", now)
+-    parameters.foreach { case (name, value) =>
+-      query.setParameter(name, value)
+-    }
+-    query
+-      .getResultList
+-      .asScala
+-      .headOption
+-      .filter { token =>
+-        entityManager
+-          .createQuery("update FlowToken t set t.usedAt = :now where t.id = :id and t.usedAt is null")
+-          .setParameter("now", now)
+-          .setParameter("id", token.id)
+-          .executeUpdate() == 1
+-      }
+-  }
+-
+-  def currentByHash(purpose: FlowPurpose, hash: String, now: LocalDateTime)(using em: EntityManager): Boolean =
+-    em.createQuery(
+-        "select t from FlowToken t where t.purpose = :purpose and t.secretHash = :hash " +
+-          "and t.usedAt is null and t.expiresAt > :now",
+-        classOf[FlowToken]
+-      )
+-      .setParameter("purpose", purpose)
+-      .setParameter("hash", hash)
+-      .setParameter("now", now)
+-      .setMaxResults(1)
+-      .getResultList
+-      .asScala
+-      .nonEmpty
+-
+-  /** Short confirmation codes can collide, so an outbox message must also match its recipient. */
+-  def confirmationForRecipient(hash: String, recipient: String, now: LocalDateTime, credential: Option[util.UUID])(using
+-    em: EntityManager
+-  ): Boolean = {
+-    val scope =
+-      if (credential.nonEmpty)
+-        " and t.credential.id = :credential"
+-      else
+-        ""
+-    val query = em
+-      .createQuery(
+-        "select t.id from FlowToken t where t.purpose = :purpose and t.secretHash = :hash " +
+-          "and lower(t.credential.email.value) = :recipient and t.usedAt is null and t.expiresAt > :now" + scope,
+-        classOf[util.UUID]
+-      )
+-      .setParameter("purpose", FlowPurpose.EmailConfirmation)
+-      .setParameter("hash", hash)
+-      .setParameter("recipient", com.anjunar.stack.user.EMail.canonical(recipient))
+-      .setParameter("now", now)
+-      .setMaxResults(1)
+-    credential.foreach(query.setParameter("credential", _))
+-    !query.getResultList.isEmpty
+-  }
+-}
++package com.anjunar.scalaee.orm.pilot.user.security
++
++import java.time.Instant
++import java.util.UUID
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.orm.pilot.user.{Credential, EMail, User, UserAdministration}
++import com.anjunar.scalaee.orm.pilot.user.platform.{AbstractEntity, Rows}
++import com.anjunar.scalaee.property.Property
++
++/** A persisted flow secret. Only its SHA-256 hash is stored; it can be redeemed once until it expires.
++  *
++  * The application references the credential (`@ManyToOne credential`, a foreign key into `Core#Credential`). A
++  * credential is owned by an address owned by an account, and a `Ref` points at roots only (3.2): the token holds the
++  * account as a reference and the credential's id as a plain value, without a foreign key (F-UP3). The two indexes are
++  * single-column: `@Index` cannot span `purpose, secret_hash` (A-O4, F-UP6).
++  */
++@Table("Security#FlowToken") @SchemaId("7437d227")
++final class FlowToken extends AbstractEntity:
++  @SchemaId("747a4760") val purpose                                   = Property(FlowPurpose.EmailConfirmation)
++  val user                                                            = Property(Ref.empty[User])
++  @SchemaId("74eabe60") @Column("credential_id") @Index val credential = Property(new UUID(0L, 0L))
++  @SchemaId("75777e7c") @Index val secretHash                         = Property("")
++  @SchemaId("75e6dc88") val expiresAt                                 = Property(Instant.EPOCH)
++  @SchemaId("77045f5a") val usedAt                                    = Property(Option.empty[Instant])
++
++  /** The credential in its account (F-UP3: loads the account). */
++  def credentialIn(using Session): Option[Credential] =
++    UserAdministration.credentials(user.get.get).find(_.id.get == credential.get)
++
++object FlowToken:
++  def issue(purpose: FlowPurpose, owner: User, credential: Credential, secret: String, now: Instant): FlowToken =
++    val t = FlowToken()
++    t.purpose.set(purpose); t.user.set(Ref.of(owner)); t.credential.set(credential.id.get)
++    t.secretHash.set(FlowSecrets.hash(secret)); t.expiresAt.set(now.plus(purpose.lifetime))
++    t
++
++  def expiredConfirmationIds(now: Instant, maximum: Int)(using s: Session): Vector[UUID] =
++    s.query[FlowToken].where(t => t.purpose === FlowPurpose.EmailConfirmation && t.expiresAt <= now)
++      .select(_.id.col).orderBy(_.expiresAt.asc).limit(maximum).list
++
++  def removeExpiredConfirmations(now: Instant, maximum: Int)(using s: Session): Int =
++    val ids = expiredConfirmationIds(now, maximum)
++    if ids.isEmpty then 0 else s.deleteWhere[FlowToken](_.id.isIn(ids))
++
++  def removeForCredentials(credentials: Seq[Credential])(using s: Session): Unit =
++    if credentials.nonEmpty then s.deleteWhere[FlowToken](_.credential.isIn(credentials.map(_.id.get)))
++
++  def removeForUser(user: User)(using s: Session): Unit = s.deleteWhere[FlowToken](_.user.is(user))
++
++  /** Redeems a bearer secret such as a reset link and answers whose it was. */
++  def redeem(purpose: FlowPurpose, secret: String, now: Instant)(using s: Session): Option[(User, Credential)] =
++    open(purpose, secret, now, None).flatMap(t => t.credentialIn.map(t.user.get.get -> _))
++
++  /** Redeems a secret that only counts for the given credential, such as a confirmation code. */
++  def redeem(purpose: FlowPurpose, credential: Credential, secret: String, now: Instant)(using Session): Boolean =
++    open(purpose, secret, now, Some(credential.id.get)).nonEmpty
++
++  def revoke(purpose: FlowPurpose, credential: Credential, now: Instant = Instant.now())(using s: Session): Unit =
++    s.update[FlowToken].set(_.usedAt := Some(now))
++      .where(t => t.purpose === purpose && t.credential === credential.id.get && t.usedAt.isEmpty).execute()
++
++  private def open(purpose: FlowPurpose, secret: String, now: Instant, credential: Option[UUID])(using s: Session): Option[FlowToken] =
++    if Option(secret).forall(_.trim.isEmpty) then None
++    else
++      var q = s.query[FlowToken].where(t =>
++        t.purpose === purpose && t.secretHash === FlowSecrets.hash(secret) && t.usedAt.isEmpty && t.expiresAt > now)
++      credential.foreach(c => q = q.where(_.credential === c))
++      q.list.headOption.filter { token =>
++        // Redeemed once: only the update that finds it unused wins
++        s.update[FlowToken].set(_.usedAt := Some(now)).where(t => t.id === token.id.get && t.usedAt.isEmpty).execute() == 1
++      }
++
++  def currentByHash(purpose: FlowPurpose, hash: String, now: Instant)(using s: Session): Boolean =
++    s.query[FlowToken].where(t => t.purpose === purpose && t.secretHash === hash && t.usedAt.isEmpty && t.expiresAt > now).exists
++
++  /** Short confirmation codes can collide, so an outbox message must also match its recipient. The application's path
++    * `t.credential.email.value` crosses into another aggregate's owned rows (F-UP3): SQL over the account's tables.
++    */
++  def confirmationForRecipient(hash: String, recipient: String, now: Instant, credential: Option[UUID])(using s: Session): Boolean =
++    val scope = credential.fold(sql"")(c => sql" and t.credential_id = ${c}::uuid")
++    val base = sql"""select t.id from "Security#FlowToken" t join "Core#Credential" c on c.id = t.credential_id
++          join "Core#Email" e on e.id = c.e_mail_id where t.purpose = ${FlowPurpose.EmailConfirmation} and t.secret_hash = ${hash}
++          and lower(e.value) = ${EMail.canonical(recipient)} and t.used_at is null and t.expires_at > ${now}::timestamptz"""
++    s.rows(concat(base, scope, " limit 1").from[FlowToken].from[User]).nonEmpty
++
++  // Fragments do not compose (F-UP14): the pilot joins two by hand
++  private def concat(a: Fragment, b: Fragment, tail: String): Fragment =
++    val joined = a.parts.init ++ Seq(a.parts.last + b.parts.head) ++ b.parts.tail
++    Fragment(joined.init :+ (joined.last + tail), a.args ++ b.args)
+--- a/features/user/domain/src/main/scala/com/anjunar/stack/user/security/RegistrationRetentionWorker.scala
++++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/security/RegistrationRetentionWorker.scala
+@@ -1,124 +1,40 @@
+-package com.anjunar.stack.user.security
+-
+-import com.anjunar.stack.platform.config.ExternalConfig
+-import com.anjunar.stack.platform.tenant.{TenantDirectory, TenantTransaction, TenantWorker}
+-import com.anjunar.stack.user.{RegistrationRetention, UserFeature}
+-import com.anjunar.stack.user.security.RegistrationStatistics.Event
+-import jakarta.annotation.PreDestroy
+-import jakarta.enterprise.context.ApplicationScoped
+-import jakarta.inject.Inject
+-import jakarta.persistence.EntityManagerFactory
+-import jakarta.transaction.TransactionManager
+-import org.slf4j.LoggerFactory
+-
+-import java.time.{Instant, LocalDateTime}
+-import java.util
+-import java.util.concurrent.{Executors, ScheduledExecutorService, TimeUnit}
+-import scala.collection.mutable
+-import scala.compiletime.uninitialized
+-import scala.util.control.NonFatal
+-
+-@ApplicationScoped
+-class RegistrationRetentionWorker extends TenantWorker {
+-  @Inject
+-  var factory: EntityManagerFactory = uninitialized
+-  @Inject
+-  var transactions: TransactionManager = uninitialized
+-  @Inject
+-  var directory: TenantDirectory = uninitialized
+-  @Inject
+-  var challenges: RegistrationChallenge = uninitialized
+-  @Inject
+-  var statistics: RegistrationStatistics = uninitialized
+-  @Inject
+-  var accountMail: AccountMailService = uninitialized
+-
+-  private val log = LoggerFactory.getLogger(classOf[RegistrationRetentionWorker])
+-  private val mode = ExternalConfig.load().value("registration.cleanup.mode", "dry-run")
+-  require(Set("off", "dry-run", "delete").contains(mode), "Invalid registration.cleanup.mode")
+-  private val cursors = mutable.Map.empty[String, util.UUID]
+-  private var worker: ScheduledExecutorService = null
+-
+-  override def start(ids: Seq[String]): Unit = synchronized {
+-    if (worker == null) {
+-      worker = Executors.newSingleThreadScheduledExecutor(
+-        Thread.ofPlatform().name("registration-retention").daemon(true).factory()
+-      )
+-      worker.scheduleWithFixedDelay(() => challenges.prune(Instant.now()), 1, 1, TimeUnit.MINUTES)
+-      worker.scheduleWithFixedDelay(() => run(ids), 1, 15, TimeUnit.MINUTES)
+-    }
+-  }
+-
+-  @PreDestroy
+-  def stop(): Unit = synchronized {
+-    if (worker != null)
+-      worker.shutdownNow()
+-    worker = null
+-  }
+-
+-  private def run(ids: Seq[String]): Unit = {
+-    try {
+-      if (mode != "off") {
+-        val active = directory.sites.filter(_.has(UserFeature.Name)).map(_.id).toSet
+-        ids
+-          .filter(active)
+-          .foreach { tenant =>
+-            try runTenant(tenant)
+-            catch {
+-              // SQL or user data from the cause must not reach the registration log.
+-              case NonFatal(error) =>
+-                log.warn("Registration retention failed for {} ({})", tenant, error.getClass.getSimpleName)
+-            }
+-          }
+-      }
+-      val snapshot = statistics.snapshot
+-      val totals = Event.values.map(event => s"$event=${snapshot(event)}").mkString(" ")
+-      log.info(s"Registration counters $totals")
+-    } catch {
+-      case NonFatal(error) =>
+-        log.warn("Registration maintenance failed ({})", error.getClass.getSimpleName)
+-    }
+-  }
+-
+-  private def runTenant(tenant: String): Unit = {
+-    val now = LocalDateTime.now()
+-    val cutoff = now.minus(FlowPurpose.EmailConfirmation.lifetime)
+-    val dryRun = mode == "dry-run"
+-    var batches = 0
+-    var candidates = 0
+-    var protectedAccounts = 0
+-    var more = true
+-    while (batches < 10 && more) {
+-      val batch =
+-        TenantTransaction(transactions, tenant)(factory.createEntityManager()) { em =>
+-          RegistrationRetention.process(cutoff, cursors.getOrElse(tenant, null), dryRun)(
+-            accountMail.cancelRegistration(_)(using em)
+-          )(using em)
+-        }
+-      candidates += batch.eligible
+-      protectedAccounts += batch.protectedAccounts
+-      if (!dryRun)
+-        statistics.record(Event.DeletedAccounts, batch.eligible)
+-      batch.next match {
+-        case Some(next) =>
+-          cursors.update(tenant, next)
+-        case None =>
+-          cursors.remove(tenant)
+-      }
+-      batches += 1
+-      more = batch.next.nonEmpty
+-    }
+-    val expired =
+-      TenantTransaction(transactions, tenant)(factory.createEntityManager()) { em =>
+-        if (dryRun)
+-          FlowToken.expiredConfirmationIds(now, 1000)(using em).size()
+-        else {
+-          accountMail.eraseExpiredRegistrations(now)(using em)
+-          FlowToken.removeExpiredConfirmations(now, 1000)(using em)
+-        }
+-      }
+-    log.info(
+-      s"Registration retention for $tenant in $mode mode accounts=$candidates protected=$protectedAccounts expiredConfirmationTokens=$expired"
+-    )
+-  }
+-}
++package com.anjunar.scalaee.orm.pilot.user.security
++
++import java.time.Instant
++import java.util.UUID
++
++import scala.collection.mutable
++
++import com.anjunar.scalaee.orm.*
++import com.anjunar.scalaee.orm.pilot.user.{Credential, RegistrationRetention}
++import com.anjunar.scalaee.orm.pilot.user.platform.TenantTransaction
++
++/** The worker's work for one site, without its scheduling, CDI and mail (the application's platform): batches of the
++  * retention, each in a transaction of its own, then the expired confirmation tokens. `now` is an `Instant` (A-O2).
++  */
++final class RegistrationRetentionWorker(db: Database, mode: String, cancelMail: Credential => Unit = _ => ()):
++  require(Set("off", "dry-run", "delete").contains(mode), "Invalid registration.cleanup.mode")
++  private val cursors = mutable.Map.empty[String, UUID]
++
++  final case class Report(accounts: Int, protectedAccounts: Int, expiredConfirmationTokens: Int)
++
++  def runTenant(tenant: String, now: Instant = Instant.now()): Report =
++    val cutoff = now.minus(FlowPurpose.EmailConfirmation.lifetime)
++    val dryRun = mode == "dry-run"
++    var batches = 0
++    var candidates = 0
++    var protectedAccounts = 0
++    var more = true
++    while batches < 10 && more do
++      val batch = TenantTransaction(db, tenant)(RegistrationRetention.process(cutoff, cursors.get(tenant), dryRun)(cancelMail))
++      candidates += batch.eligible
++      protectedAccounts += batch.protectedAccounts
++      batch.next match
++        case Some(next) => cursors.update(tenant, next)
++        case None       => cursors.remove(tenant)
++      batches += 1
++      more = batch.next.nonEmpty
++    val expired = TenantTransaction(db, tenant):
++      if dryRun then FlowToken.expiredConfirmationIds(now, 1000).size
++      else FlowToken.removeExpiredConfirmations(now, 1000)
++    Report(candidates, protectedAccounts, expired)

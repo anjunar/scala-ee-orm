@@ -404,6 +404,23 @@ lazy val pilotGallery = projectMatrix
   )
   .jvmPlatform(scalaVersions = Seq(scalaV))
 
+// The second pilot (A-O7): the user feature of anjunar-stack as a copy (pilot/README.md), like the gallery; not
+// aggregated, not published.
+lazy val pilotUser = projectMatrix
+  .in(file("pilot/user"))
+  .withId("pilotUser")
+  .dependsOn(jdbc, schema)
+  .enablePlugins(ScalaEeReflectionPlugin)
+  .settings(
+    name                     := "scala-ee-orm-pilot-user",
+    publish / skip           := true,
+    reflectionScope          := ReflectionScope.Annotated,
+    libraryDependencies      += "org.scalameta" %% "munit" % munitV % Test,
+    Test / fork              := true,
+    Test / parallelExecution := false
+  )
+  .jvmPlatform(scalaVersions = Seq(scalaV))
+
 // G3 (15): the ORM against Hibernate 7.4 and hand-written JDBC on the same tables (docs/phase2/report.md, G3). Not part of
 // the aggregate, not published; Hibernate comes from the local Coursier cache (the owner's decision 7, 14.2).
 lazy val g3Bench = projectMatrix

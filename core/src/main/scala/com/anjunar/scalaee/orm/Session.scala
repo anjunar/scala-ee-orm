@@ -41,16 +41,20 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
 
   private var tenantTablesFound: Set[String] | Null = null
 
-  /** The tables of every described, concrete, tenant-scoped root (8.1), found once: what an undeclared `sql"…"` in a
+  /** The tables of every described, concrete, tenant-scoped root (8.1) and of what it owns, found once: what an undeclared `sql"…"` in a
     * session of a tenant may not name (D4).
     */
   private[orm] def tenantTables: Set[String] = synchronized:
     if tenantTablesFound == null then
       tenantTablesFound = Reflection.registry.classes.iterator
         .filter(c => c.kind == ClassKind.Class && !c.modifiers.isAbstract && mapping.isRoot(c) && Mapping.annotatedUp[TenantScoped](c))
-        .flatMap(c => scala.util.Try(mapping.of(c).table).toOption)
+        .flatMap(c => scala.util.Try(aggregateTables(mapping.of(c))).getOrElse(Vector.empty))
         .toSet
     tenantTablesFound.nn
+
+  /** A root's table and the tables of everything it owns, at any depth (3.1); each carries the tenant column (8.1). */
+  private[orm] def aggregateTables(m: EntityMapping): Vector[String] =
+    (m.table +: m.collections.flatMap(c => aggregateTables(c.element))).distinct
 
   /** A session (4.1). `readOnly`: what it loads carries no snapshot to diff against, and `save` refuses it (4.2).
     * `scope`: the tenant (8.1) and the locale (8.2) the session works in.
@@ -531,7 +535,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     checkTenantTables(text._1, Set.empty)
     runQuery(Compiled(db.dialect.rowsAsJson(text._1), text._2), "sql").map(r => Json.parse(r.nn).asInstanceOf[Json.Obj])
 
-  /** `rows` with declared sources (D4, 8.1): in a session of a tenant each declared tenant-scoped table is shadowed by a
+  /** `rows` with declared sources (D4, 8.1): in a session of a tenant each declared tenant-scoped table, and each table its
+    * aggregate owns (every one has the tenant column, 8.1), is shadowed by a
     * common table expression of the same name that holds the tenant's rows only, `with "note" as (select * from "note"
     * where "tenant" = …) select * from (<the fragment>) q`, so that the fragment, its subqueries and its own `with`
     * read the tenant's rows. A tenant-scoped table the fragment names but does not declare is refused.
@@ -539,7 +544,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   def rows(d: DeclaredSql): Vector[Json.Obj] =
     val (sql, params) = fragmentText(d.fragment)
     val tenantTables  = d.sources.map(t => db.mappingOf(Reflection.of(using t.asInstanceOf[TypeToken[Any]])))
-      .filter(_.tenantScoped).map(_.table).distinct
+      .filter(_.tenantScoped).flatMap(db.aggregateTables).distinct
     checkTenantTables(sql, tenantTables.toSet)
     val text =
       if tenantTables.isEmpty || scope.tenant.isEmpty then sql
