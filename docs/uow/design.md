@@ -217,6 +217,12 @@ modules. It is built on stages JAX-RS provides. JAX-RS builds the stages; the OR
 
 An `EntityLoader` for path parameters (XR-RS6, first row) goes in the same module and uses the request's session. It
 is not part of this design's gate.
+**As built** (`docs/orm-rs/report.md`, draft 0.35): `OrmUnitOfWork` in `scala-ee-orm-rs`, registered as an instance
+with priority 500; the mode's annotations are the CDI module's `@Transactional` and `@ReadOnly` with its options, and
+`@ConsistentRead` of `orm-rs`; `OrmSessionBinder` gives a resource method its `Session`. A request's properties are not
+the servlet request's attributes on JAX-RS's Servlet floor (F-ORS-1), so a unit is not yet shared with the servlet
+filter: map one of them.
+
 
 ## 6. CDI (A-C2)
 

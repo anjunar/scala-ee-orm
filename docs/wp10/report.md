@@ -60,7 +60,7 @@ An application that declares a `TransactionServices` bean of its own beside the 
 `BeforeCompletion` and `AfterSuccess` observer break no commit; an unknown outcome reaches `AfterCompletion` only; a
 `@RequiresNew` call's own session, kept when the caller rolls back, and `@ReadOnly` refusing a save.
 
-**Still open in WP10:** `CurrentSession` taking `SessionScopes` and the request's unit of work (6.1), and `scala-ee-orm-rs` after JAX-RS's stages.
+**Still open in WP10:** `CurrentSession` taking `SessionScopes` and the request's unit of work (6.1). `scala-ee-orm-rs` is built: `docs/orm-rs/report.md` (draft 0.35).
 
 ## Decided on the way
 

@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.34 · 8 December 2026**
+**Draft 0.35 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1478,6 +1478,8 @@ Validation's `PropertyPath` (Q-V21), WP9 the release.
 **[V]** WP10's core as built (draft 0.31, `docs/wp10/report.md`): `TransactionOptions` with `session.transactionWith(options)` (a name of its own: an overload of `transaction(body)` caught bodies of type `Nothing`), joining rules, `RequiresNew` in a new session, read-only refusals before any statement, hooks around the commit, `TransactionTimedOut`; SQLite's one-writer refusals of `RequiresNew` (design 7).
 
 **[V]** WP6's first part as built (draft 0.32, `docs/wp6/report.md`): `@Owner` (no column; ORM007 for a root, a `Ref`, the wrong class), the pointer kept by Property 1.1's containment hook at the mutation, also in a batch, set on load, checked and set by a save; a new aggregate gets its pointers at its first save or `session.track`. Moves between owners follow.
+**[V]** `scala-ee-orm-rs` as built (draft 0.35, `docs/orm-rs/report.md`): `OrmUnitOfWork`, a request filter and a `RequestCompletion` on JAX-RS 1.1's stages (A-RS2): the unit opens after matching in the method's mode (`@Transactional`, `@ReadOnly` of the CDI module, `@ConsistentRead`, else the HTTP method), a write commits in `beforeWrite` before the status goes out, a failing commit becomes the error response, `afterCompletion` ends the unit; `OrmSessionBinder` for a `Session` parameter. F-ORS-1 to JAX-RS: a request's properties are not the servlet request's attributes, so the REST and the servlet unit cannot see each other.
+
 
 
 
@@ -1627,6 +1629,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.32 | 2026-12-08 | WP6 first part: `@Owner`, ORM007, the containment hook, loading, the save's check, `track` (14.3, 14.7); master on Property 1.1; header |
 | 0.33 | 2026-12-08 | WP10 CDI step: `OrmTransactionServices`, `@RequiresNew`, `@ReadOnly`, `@TransactionTimeout`, `@IsolationLevel`, `CurrentSession.swap` (14.7); header |
 | 0.34 | 2026-12-08 | WP6 second part: moves within an aggregate as an update of the parent column, G2 lines for `@Owner` (14.3, 14.7); header |
+| 0.35 | 2026-12-08 | `scala-ee-orm-rs`: the REST unit of work on JAX-RS 1.1 (`OrmUnitOfWork`, `OrmSessionBinder`, `@ConsistentRead`), F-ORS-1 (14.7); header |
 | 0.23 | 2026-12-08 | SQLite on Node.js, G2's SQLite row (14.4, E-O39); header |
 | 0.22 | 2026-12-08 | SQLite on the JVM built (14.4, E-O37); the ORM DDL manager decided for 1.1 (14.6, E-O38), 14.2 point 17, 14.5 point 6; header |
 | 0.21 | 2026-12-08 | Q-O17, the browser (14.5, E-O36), 14.2 point 16; a lost `@Localized` in 14.4; header |
