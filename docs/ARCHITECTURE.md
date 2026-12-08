@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.12 · 8 December 2026**
+**Draft 0.13 · 8 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -21,7 +21,7 @@ of any fixed depth with owned lists, sets and to-one entities, value arrays, `js
 `retrying`, read-only sessions, validation before SQL, and `plan_cache_mode = force_generic_plan` for the ORM's
 connections (5.5 point 3). Draft 0.9 records phase 2 on the JVM (`docs/phase2/report.md`, E-O21, E-O22): the query language of 7 with
 joins, projections, keyset paging, `sql"…"` and bulk statements, G4 met for queries, and the owner's twelve decisions
-of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. Draft 0.12 records G3 on loopback (`docs/g3/report.md`, E-O23, E-O27). The database experiments belong to draft 0.2. The new evidence comes from
+of 8 December 2026 on the ORM's open points (section 14.2). Draft 0.10 replaces the stand-in for XR-O2 with Property's own state "not loaded" (Property 7.9, E-O24): every read or write of an owned collection loads it, and `holder.loaded` is gone. Draft 0.11 records phase 3 on the JVM (`docs/phase3/report.md`, E-O25, E-O26): the schema module, `ormValidate`, `ormVerify` and the sbt plugin. Draft 0.12 records G3 on loopback (`docs/g3/report.md`, E-O23, E-O27). Draft 0.13 records phase 4 (`docs/phase4/report.md`, E-O28, E-O29): the same `Session` on Node.js linked to WebAssembly and in a native image (G2 for the runtimes), the changes `save` returns, save observers, and the validation, CDI, JSON mapper and servlet modules. The database experiments belong to draft 0.2. The new evidence comes from
 the sibling projects (E-O11 to E-O13), and the integrated ORM still needs the tests in section 15.
 [Draft 0.1](Scala-EE-ORM-Architecture.md) is preserved for comparison in Appendix A.
 
@@ -419,7 +419,7 @@ s.saveAll(orders)          // roots of one type: one statement, all or nothing
 
 **[V]** (E-O20) `saveAll` sends the new roots in one statement and the changed ones in another, inside one
 transaction where there are both; a stale root makes it write nothing and is named. Phase 1's `save` returns whether
-a statement ran, not yet the list of changes described below (P1-F6, open until phase 4).
+a statement ran, not yet the list of changes described below (P1-F6, open until phase 4). **[V]** (E-O29) Since phase 4 `saveChanges` and `saveAllChanges` return them as `EntityChange`s (`Changes.scala`): kind, entity type, id, place (`Order`, `Order.lines`), root, the instance where it is still in memory, and each property's old and new value in the ORM's JSON form, a list element's move as the pseudo-property `position`; a deleted element's own elements go with it unlisted. `save` and `saveAll` keep their answers.
 
 An aggregate without a snapshot is inserted. If its version is not -1, somebody built it by hand from a key and a
 version; `save` refuses that in 1.0 (Q-O3). What `save` does otherwise **[P]**:
@@ -474,6 +474,12 @@ identity and optional target, then rebuild it from the resolver's authorised ans
 JSON never loads data. A leaf `JsonCodec[Ref[T]]` would bypass resolution and access checks. Until the SPI
 exists, use an explicit input model with authorised application lookups for reference changes. Section 10.1
 covers asynchronous resolution on Node.js.
+
+**[V]** (E-O29, `docs/phase4/report.md`) Built in `scala-ee-orm-json-mapper`: `OrmJson.configure` registers `id` as the identity of
+every entity; `SessionResolver(session, policy)` answers a round with what the target holds, creates where the
+`ResolverPolicy` permits it, refuses a foreign child, and finds roots by `Session.findAll`, one statement per class and
+round, counted apart (`rounds`, `statements`). Until the mapper's reference SPI exists, `OrmJson.ref[T](accept)` writes a
+`Ref` as its id and reads one only where the application accepts it, by default never (P4-F2).
 
 ### 4.4 Deleting
 
@@ -837,7 +843,9 @@ part in each statement (Q-O8).
 over exactly the aggregate: the root and what it owns. Its `TraversalPolicy` does not follow a `Ref`, loaded or not:
 another aggregate is validated when it is saved. Constraint annotations also feed the schema (`@Required`, lengths)
 where they have a column meaning. **[V]** The hook is the SPI `Validator`, called for every root given to `save` or
-`saveAll` before the diff; a violation leaves no statement sent (E-O20). Scala EE Validation plugs in in phase 4.
+`saveAll` before the diff; a violation leaves no statement sent (E-O20). **[V]** (E-O29) Scala EE Validation plugs in through
+`scala-ee-orm-validation` (`OrmValidation.validator`), with the traversal policy above, which also skips what is not
+loaded: validating loads nothing.
 
 ### 8.4 Events, CDI, transactions
 
@@ -851,6 +859,13 @@ where they have a column meaning. **[V]** The hook is the SPI `Validator`, calle
   asynchronous transaction boundary.
 * An outbox row can be written by the save statement itself, as one more part of it: saved and announced atomically,
   without a transaction. After 1.0.
+
+**[V]** (E-O29) Built without Scala EE Transaction: the `Session` itself holds a transaction's changes until its commit and
+drops them on rollback, and calls the `SaveObservers` of its `Database`. `scala-ee-orm-cdi` adds `OrmExtension` with
+the request-scoped `CurrentSession` (opened on first use, closed with the request context), `@Transactional` and its
+interceptor around `Session.transaction`, and `CdiSaveEvents`, which fires `Saved(session, changes)`.
+`scala-ee-orm-servlet` adds `OrmFilter`, a session per request, optionally transactional for the synchronous part,
+closed after the request or when its asynchronous context completes. The tenant and locale join in phase 5 (P4-F5).
 
 ---
 
@@ -928,6 +943,10 @@ between the boundary and `js.await`. Test suspension through the servlet, CDI pr
 resolver with concurrent requests (G2). If it fails, Node.js has no database access until it is fixed: there is no
 `Future` fallback (Q-O5, R-O9).
 
+**[V]** (E-O28) `scala-ee-orm-node` over node-postgres: the conformance program gives the same 19 lines as on HotSpot and in
+a native image, and two interleaved programs both suspend in the driver. Suspension through Servlet's `DirectStyle`, CDI
+proxies and the resolver is still to be tested (P4-F1).
+
 ### 10.2 Modules
 
 | Module | Platforms | Content |
@@ -938,9 +957,9 @@ resolver with concurrent requests (G2). If it fails, Node.js has no database acc
 | `scala-ee-orm-node` | Scala.js on Node.js, WebAssembly with JSPI | The direct `Session` over node-postgres, suspending under JSPI (Q-O5) |
 | `scala-ee-orm-schema` | JVM | Schema derivation, comparison, change plans (9) |
 | `scala-ee-orm-validator`, `sbt-scala-ee-orm` | Build | Build-time checks (10.4) |
-| `scala-ee-orm-cdi`, `-validation` | JVM, Scala.js | Optional session producer, lifecycle and validation hooks. Asynchronous transaction interception requires the completion semantics of 8.4 |
-| `scala-ee-orm-json-mapper` | JVM, Scala.js | Optional identity registration, resolver, view integration and proposed reference adapter (4.3.1). Depends on the mapper, which remains independent of ORM |
-| `scala-ee-orm-servlet` | JVM, Scala.js on Node.js | Optional request setup and cleanup (Servlet XR-S7). The servlet container stays independent of ORM |
+| `scala-ee-orm-cdi`, `-validation` | JVM, Scala.js | Optional request session, `@Transactional`, save events (8.4) and validation hooks (8.3). **[V]** (E-O29) |
+| `scala-ee-orm-json-mapper` | JVM, Scala.js | Optional identity registration, resolver, view integration and proposed reference adapter (4.3.1). Depends on the mapper, which remains independent of ORM. **[V]** (E-O29) |
+| `scala-ee-orm-servlet` | JVM, Scala.js on Node.js | Optional request setup and cleanup (Servlet XR-S7). The servlet container stays independent of ORM. **[V]** (E-O29) |
 
 The execution boundary carries statement text, typed text parameters and text rows. The platform adapter
 also owns leasing and transaction control over the application's `DataSource` or `pg.Pool`. The shared core
@@ -1117,7 +1136,7 @@ in a native image and on Node.js. These are proposed acceptance tests for the OR
 | Gate | Evidence |
 |---|---|
 | G1 PostgreSQL 19 | E-O2 to E-O6 repeated with the same results; a save with a forged child id is undone by the assertion and reported as `AggregateDamaged`. **Met** 2026-12-08 (E-O16, E-O18) |
-| G2 Three runtimes | Run load, edit, save, no-op save, stale conflict, locking read and rollback through pgJDBC on JVM and native image and through the direct `Session` on Node.js linked to WebAssembly with JSPI, suspending through the servlet, CDI and the resolver with two interleaved requests. Compare 10.3, including collection order and holder identity. Assert one leased client per transaction and release on success and failure |
+| G2 Three runtimes | Run load, edit, save, no-op save, stale conflict, locking read and rollback through pgJDBC on JVM and native image and through the direct `Session` on Node.js linked to WebAssembly with JSPI, suspending through the servlet, CDI and the resolver with two interleaved requests. Compare 10.3, including collection order and holder identity. Assert one leased client per transaction and release on success and failure. **Met for the runtimes** 2026-12-08 (E-O28, `docs/phase4/report.md`): the conformance program equal to its golden file on all three, two interleaved programs suspending in the driver on WebAssembly; suspension through the servlet, CDI and the resolver is open (P4-F1), and the lease count per transaction is not asserted on its own |
 | G3 Cost | Compare a page of 50 aggregates and a save with Hibernate 7.4 and hand-written JDBC on a quiet machine with a network hop. Record p50, p99, round trips, bytes and allocations. Measure `scala-ee-json` against binary decoding on JVM and check wire fidelity on every target. **Met on the JVM over loopback** 2026-12-08 (E-O23, E-O27, `docs/g3/report.md`): page median within 1.06 to 1.18 of Hibernate's, lower tails, 3 statements per save against 8.5, three times the allocation; the network hop, a quiet repeat and the other targets are open |
 | G4 Queries and loading on access | Port E-O7 and the twenty most frequent application query shapes. Run the path-based DSL against PostgreSQL. Check the cases below and measure construction and rendering separately from execution |
 | G5 Web integration | Exercise the lifecycle and resolver cases below with the actual adapters. Record unsupported mapper features separately. A stub cannot establish end-to-end support |
@@ -1142,7 +1161,8 @@ with the stand-in for XR-O2 (E-O17). G2 on native image and Node.js, G3, G4's qu
 JVM is done (`docs/phase1/report.md`, E-O19, E-O20); phase 2 too (`docs/phase2/report.md`, E-O21, E-O22):
 G4 is met for queries on the JVM except the application's own query shapes, which come with the pilot (P2-F8). XR-O2
 is used since draft 0.10 (E-O24). Phase 3 is done on the JVM (`docs/phase3/report.md`, E-O25, E-O26). G3 is met on the JVM over
-loopback (`docs/g3/report.md`). Next: phase 4.
+loopback (`docs/g3/report.md`). Phase 4 is done (`docs/phase4/report.md`, E-O28, E-O29): G2 met for the runtimes, the
+integrations built and tested on the JVM. Next: phase 5.
 
 ### Implementation phases
 
@@ -1191,6 +1211,8 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O25 | exp | The sbt plugin in the metabuild on `pocTests`: `ormValidate` and `ormVerify` pass for the slice, find a missing table, and report `BadModel.scala`'s classes | `phase3/evidence/E-O25-orm-plugin.txt` |
 | E-O26 | code, test | Phase 3 on the JVM: the derived schema, catalogue, comparison and three modes; `ormValidate` and `ormVerify`; 6 tests against 19.0 (48 in all) | `docs/phase3/report.md` |
 | E-O27 | exp | G3 after G3-F1 (flat load steps) and G3-F2 (no UUID draw in hydration), three runs, pinned under LOADRUN.lock on a machine that was not quiet | `g3/evidence/E-O27-g3-final-pg19.txt` |
+| E-O28 | exp | G2: the conformance program on HotSpot, in a native image and on Node.js linked to WebAssembly with JSPI over node-postgres, against its golden file; two interleaved programs | `phase4/evidence/E-O28-g2-conformance.txt`, `conformance/` |
+| E-O29 | code, test | Phase 4: changes of a save, save observers, the validation, CDI, JSON mapper and servlet modules; 11 tests against 19.0 (59 in all) | `phase4/report.md`, `phase4/evidence/E-O29-phase4-tests.txt` |
 | E-O15 | decision | The owner's answers of 2026-12-08: Q-O7 ("Eine Collection sollte immer 0 sein, bis man drauf zugreift …"), Q-O12 "B", Q-O13 and Q-O14 "ja passt" (as recommended), passed on by the coordinator | This document, 4.2 and 14 |
 | E-O13 | doc, report | Servlet Q-S1, contracts A–C, request setup, XR-S3 and XR-S7. S0 experiment 1 exercised the shared core on four targets. It included no ORM driver | [Decisions](../../scala-ee-servlet/docs/evidence/E-S3-owner-decisions.md), [Servlet 7.3 and 12.5–12.6](../../scala-ee-servlet/docs/ARCHITECTURE.md), [S0 results](../../scala-ee-servlet/docs/s0/evidence/exp1/summary.txt) |
 
@@ -1219,6 +1241,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 
 | Draft | Date | What changed |
 |---|---|---|
+| 0.13 | 2026-12-08 | Phase 4 (E-O28, E-O29, `docs/phase4/report.md`): header; 4.3 and 4.3.1 verified with what is built; 8.3 and 8.4 verified; 10.1.3; 10.2; G2 and the state in 15 |
 | 0.12 | 2026-12-08 | G3 on loopback (E-O23, E-O27, `docs/g3/report.md`): header; A-O7 verified for the client; G3 and the state in 15 |
 | 0.11 | 2026-12-08 | Phase 3 on the JVM (E-O25, E-O26, `docs/phase3/report.md`): header; 9 and 10.4 verified; the state in 15 |
 | 0.10 | 2026-12-08 | XR-O2 delivered and used (E-O24): header; 4.2 (loading through Property 7.9, the refresh caveat of Q-O13); 14.1; 14.2 decision 1 |

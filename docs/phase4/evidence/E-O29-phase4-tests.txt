@@ -1,0 +1,72 @@
+E-O29: phase 4's integrations on the JVM, pocTests/testFull against PostgreSQL 19.0 (the laboratory, orm_ap0), 2026-12-08
+command: sbt --server -batch "pocTests/testFull" (commit cf489f5); judged by the log: no [error], no "==> X", 59 passed tests
+modules compiled for Scala.js too: cdiJS, jsonMapperJS, servletJS, validationJS (not run there)
+
+com.anjunar.scalaee.orm.poc.ValidationSuite:
+  + a violation in the root or in an owned element is thrown before any SQL; a valid aggregate is saved
+  + validating loads nothing: a collection that is not loaded is skipped, a Ref is not followed
+com.anjunar.scalaee.orm.poc.Phase4ServletSuite:
+  + a session per request, closed after it; transactional: committed, or rolled back when the servlet throws
+  + an asynchronous request keeps its session until it completes
+com.anjunar.scalaee.orm.poc.Phase2Suite:
+  + where and orderBy: one statement, roots in the identity map, collections unloaded
+  + navigation: a reference's get is a left join, reused for the same route
+  + Option, the owned to-one entity, isIn, like and the boolean operators
+  + exists over owned collections, two levels deep and through a reference
+  + a collection outside exists, and ill-typed or misused paths, are refused
+  + projections: tuples, grouping, aggregates, a single column
+  + explicit joins: along a reference, on any condition, a self-join; projections over both
+  + sql fragments: arguments bound, never spliced, as condition, expression and statement
+  + G4: building and compiling queries constructs no entity and sends nothing; wrong joins and rows do not compile
+  + keyset paging: a total order, no row twice, none left out
+  + bulk update bumps the version: an instance loaded before is stale; bulk delete cascades
+com.anjunar.scalaee.orm.poc.Phase4Suite:
+  + saveChanges: the root and its elements, inserted, changed, moved and deleted, with old and new values
+  + observers: after the statement, after the commit, never after a rollback; a delete too
+com.anjunar.scalaee.orm.poc.Phase4CdiSuite:
+  + the request's session: one per request, opened on use, closed with the request
+  + @Transactional: commit after the method, rollback when it throws; Saved events after the commit only
+com.anjunar.scalaee.orm.poc.Ap0Suite:
+  + the mapping: columns from the types, the snapshot slot is not a property
+  + insert a new aggregate: one statement, version 0, the database's values read back
+  + load on access: the root alone, the collection on first access, nothing on the second
+  + @BatchSize(16): one statement loads the lines of up to 16 orders of the session
+  + Ref.get loads on access with the target class's @BatchSize(8)
+  + save: the diff in one statement; a second save writes nothing
+  + an unloaded collection is not part of the diff; a write to it loads it first
+  + stale version: the second writer gets StaleAggregate and writes nothing
+  + StaleAggregate between load steps: the root changed before the collection loaded
+  + the assertion (5.4): children changed without the root make the save fail as AggregateDamaged, undone
+  + NotLoaded after close; LoadInBatch inside Property.batch
+  + XR-O2: a listener that reads during the refresh delivery gets LoadInBatch; the next access loads
+  + delete: the guard; a referenced root is StillReferenced
+  + transaction: a locking load, rollback puts snapshot and version back
+  + saveAll: three new orders in one statement, three changed ones in another
+  + saveAll is all or nothing: one stale root, StaleAggregate names it, nothing written
+  + values: a set as text[], a map as jsonb, a list as text[]; masked updates touch only what changed
+  + refresh: the database's state overwrites the instance; collections unloaded again
+  + retrying: a stale attempt runs the block again from the database's state
+com.anjunar.scalaee.orm.poc.Phase1Suite:
+  + insert: three levels, a set and a to-one entity in one statement
+  + load: the to-one entity with its owner; deeper collections on access, chunked by @BatchSize
+  + save: changes at every level, a removed line with its discounts, in one statement
+  + the to-one entity: None deletes it with its parcels, a new one is inserted
+  + unloaded deeper collections are not part of the diff; a write to one loads it first
+  + the assertion below the first level: a discount gone behind the version's back is AggregateDamaged
+  + StaleAggregate on a deeper load step: the root changed after the owner was loaded
+  + an owned entity does not move between owners (3.1 rule 2)
+  + readOnly: loads on access as usual, save refuses the aggregate
+  + validation runs before any SQL (8.3)
+  + Uuid7: version 7, RFC variant, ascending within a millisecond
+  + @Embedded: prefixed columns of the owner, merged into, masked like the owner's own
+com.anjunar.scalaee.orm.poc.Phase3Suite:
+  + the derived schema, created, reads back from the catalogue without a difference
+  + constraints: deferrable positions, an enum check, cascading ownership, foreign keys, their names
+  + drift: safe changes applied in one transaction, unsafe ones left to plan
+  + renames by stable id: a member, then the class's table; the data stays
+  + ormValidate: stable codes for what cannot be mapped; the Order slice passes
+  + ormVerify: every statement of every root prepared against the database; the schema compared
+com.anjunar.scalaee.orm.poc.Phase4JsonSuite:
+  + write: what the view selects, references as ids
+  + merge: held children by id, a new child where permitted, a foreign child refused; resolver rounds counted
+  + references are read-only by default; the resolver finds roots in one statement per class and round
