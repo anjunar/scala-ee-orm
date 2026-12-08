@@ -260,7 +260,7 @@ class UserPilotSuite extends munit.FunSuite:
       "Security#FlowToken_credential_id_purpose_idx (credential_id, purpose)",
       "Security#FlowToken_purpose_secret_hash_idx (purpose, secret_hash)",
       "Security#FlowToken_user_id_idx (tenant, user_id)"))
-    assertEquals(user.column("nick_name").map(_.sqlType), Some("character varying(80)"), "@Length as in the application")
+    assertEquals(user.column("nick_name").map(_.sqlType), Some("character varying(80)"), "@Column(length) as in the application")
     assertEquals((user.column("id").flatMap(_.id), user.column("version").flatMap(_.id)), (Some("0060340f"), Some("00917c88")),
       "the inherited columns' stable ids (F-UP7)")
     // a violated key names it, as the database has it

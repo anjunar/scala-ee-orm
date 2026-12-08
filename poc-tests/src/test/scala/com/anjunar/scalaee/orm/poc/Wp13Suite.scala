@@ -9,7 +9,7 @@ import com.anjunar.scalaee.orm.sqlite.Sqlite
 import com.anjunar.scalaee.orm.sqlite.jdbc.SqliteJdbcSource
 import com.anjunar.scalaee.reflection.Reflection
 
-/** WP13 (docs/wp13/report.md): `@Unique`, composite `@Index`, `@Length`, `@Precision`, `@SchemaIds`, extra
+/** WP13 (docs/wp13/report.md): `@Unique`, composite `@Index`, `@Column`'s sizes, `@SchemaIds`, extra
   * indexes as no drift; on PostgreSQL and SQLite.
   */
 class Wp13Suite extends LabSuite:
@@ -45,7 +45,7 @@ class Wp13Suite extends LabSuite:
   test("refused: an unknown member, a length on a number, a scale beyond the precision, a composite key on a member, two keys of one name"):
     def refused(d: com.anjunar.scalaee.reflection.ClassDescriptor[?]): String = intercept[MappingException](db.schema(d)).getMessage
     assert(refused(Reflection.of[BadW13Member]).contains("names nope"), refused(Reflection.of[BadW13Member]))
-    assert(refused(Reflection.of[BadW13Length]).contains("@Length is for a text member"))
+    assert(refused(Reflection.of[BadW13Length]).contains("@Column(length) is for a text member"))
     assert(refused(Reflection.of[BadW13Scale]).contains("exceeds its precision"))
     assert(refused(Reflection.of[BadW13Composite]).contains("a composite key goes on the class"))
     assert(refused(Reflection.of[BadW13Twice]).contains("are named same"))

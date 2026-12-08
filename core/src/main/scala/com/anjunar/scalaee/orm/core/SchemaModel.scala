@@ -1,6 +1,6 @@
 package com.anjunar.scalaee.orm.core
 
-import com.anjunar.scalaee.orm.{Index, Length, MappingException, Precision, SchemaId, SchemaIds, Unique, UniqueAcrossTenants}
+import com.anjunar.scalaee.orm.{Column, Index, MappingException, SchemaId, SchemaIds, Unique, UniqueAcrossTenants}
 import com.anjunar.scalaee.orm.core.Mapping.quote
 import com.anjunar.scalaee.property.resolution.LogicalProperty
 import com.anjunar.scalaee.reflection.ClassDescriptor
@@ -257,22 +257,24 @@ object Schema:
       throw new MappingException(s"$cls: two keys of $t are named $n")
     TableDef(t, e.descriptor.annotation[SchemaId].map(_.id), columns, constraints, fkIdx ++ asked ++ composite ++ byLocale, cls)
 
-  /** A text column with `@Length(n)` is `character varying(n)`, a decimal one with `@Precision(p, s)` `numeric(p,s)`
-    * (WP13, A-O4), in PostgreSQL's canonical names.
+  /** A text column with `@Column(length = n)` is `character varying(n)`, a decimal one with
+    * `@Column(precision = p, scale = s)` `numeric(p,s)` (WP13, A-O4), in PostgreSQL's canonical names; 0 is no size.
     */
   private def sized(c: ColumnMapping, sqlType: String, where: String): String =
-    (annotation[Length](c.property), annotation[Precision](c.property)) match
-      case (None, None) => sqlType
-      case (Some(_), Some(_)) => throw new MappingException(s"$where: @Length and @Precision exclude each other")
-      case (Some(l), None) =>
-        if sqlType != "text" then throw new MappingException(s"$where: @Length is for a text member, not $sqlType")
-        if l.length <= 0 then throw new MappingException(s"$where: @Length(${l.length}) is not positive")
-        s"character varying(${l.length})"
-      case (None, Some(p)) =>
-        if sqlType != "numeric" then throw new MappingException(s"$where: @Precision is for a decimal member, not $sqlType")
-        if p.precision <= 0 || p.scale < 0 then throw new MappingException(s"$where: @Precision(${p.precision}, ${p.scale}) is out of range")
-        if p.scale > p.precision then throw new MappingException(s"$where: @Precision's scale ${p.scale} exceeds its precision ${p.precision}")
-        s"numeric(${p.precision},${p.scale})"
+    annotation[Column](c.property).filter(a => a.length != 0 || a.precision != 0 || a.scale != 0) match
+      case None => sqlType
+      case Some(a) if a.length != 0 && (a.precision != 0 || a.scale != 0) =>
+        throw new MappingException(s"$where: @Column's length and precision exclude each other")
+      case Some(a) if a.length != 0 =>
+        if sqlType != "text" then throw new MappingException(s"$where: @Column(length) is for a text member, not $sqlType")
+        if a.length < 0 then throw new MappingException(s"$where: @Column(length = ${a.length}) is not positive")
+        s"character varying(${a.length})"
+      case Some(a) =>
+        if sqlType != "numeric" then throw new MappingException(s"$where: @Column(precision, scale) is for a decimal member, not $sqlType")
+        if a.precision <= 0 || a.scale < 0 then
+          throw new MappingException(s"$where: @Column(precision = ${a.precision}, scale = ${a.scale}) is out of range")
+        if a.scale > a.precision then throw new MappingException(s"$where: @Column's scale ${a.scale} exceeds its precision ${a.precision}")
+        s"numeric(${a.precision},${a.scale})"
 
   /** The link table of a many-to-many member (1.1, WP11): the owner's and the target's keys, the tenant where the owner's
     * aggregate has one; its key is the pair, the owner's rows go with the owner (cascade), a linked target stays until

@@ -8,7 +8,7 @@ import com.anjunar.scalaee.property.Property
 
 @SchemaId("565347e2") @Discriminator("TwitchCredential")
 final class TwitchCredential extends Credential:
-  @SchemaId("56820b94") @Length(32) @Unique val twitchUserId = Property("")
+  @SchemaId("56820b94") @Column(length = 32) @Unique val twitchUserId = Property("")
 
 object TwitchCredential:
   /** A variant's member is no path from the root (`u.emails.each.credentials.each` is a `Credential`; A-O8, F-UP9): the

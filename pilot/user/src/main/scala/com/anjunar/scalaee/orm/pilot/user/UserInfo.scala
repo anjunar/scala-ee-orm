@@ -11,6 +11,6 @@ import com.anjunar.scalaee.property.Property
   */
 @Table("Core#UserInfo") @SchemaId("67f61d58")
 final class UserInfo extends Entity:
-  @SchemaId("685bcd50") @Length(80) val firstName = Property("")
-  @SchemaId("69ed1364") @Length(80) val lastName  = Property("")
+  @SchemaId("685bcd50") @Column(length = 80) val firstName = Property("")
+  @SchemaId("69ed1364") @Column(length = 80) val lastName  = Property("")
   @SchemaId("6b86ba11") val birthDate = Property(LocalDate.EPOCH)

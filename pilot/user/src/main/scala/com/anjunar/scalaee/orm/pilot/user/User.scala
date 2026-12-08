@@ -12,11 +12,11 @@ import com.anjunar.scalaee.property.{Property, SetProperty}
   */
 @Table("Core#User") @SchemaId("6cc275af")
 final class User extends AbstractEntity:
-  @SchemaId("6de5b56a") @Length(80) val nickName = Property("")
+  @SchemaId("6de5b56a") @Column(length = 80) val nickName = Property("")
   /** The nickname as it is compared: trimmed and lower-case; unique per site in the application
     * (`uq_user_tenant_nick_name_key`), which the ORM cannot declare yet (A-O4, F-UP6).
     */
-  @SchemaId("6e2e6372") @Length(80) @Unique val nickNameKey = Property("")
+  @SchemaId("6e2e6372") @Column(length = 80) @Unique val nickNameKey = Property("")
   @SchemaId("6fa75395") val image              = Property(Ref.empty[Media])
   @SchemaId("6fef4392") val info               = Property(Option.empty[UserInfo])
   @SchemaId("70a39755") val address            = Property(Option.empty[Address])

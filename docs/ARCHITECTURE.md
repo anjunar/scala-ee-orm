@@ -949,7 +949,7 @@ come with phase 5 (8.1).
 **[V]** (1.1, WP13, `docs/wp13/report.md`) Keys, indexes and sizes the application declares:
 * `@Unique` on a member or a class, led by the tenant on a tenant's table; `@UniqueAcrossTenants` for a key without it.
 * `@Index(name, members*)` on a class for a composite index.
-* `@Length` and `@Precision` for `character varying(n)` and `numeric(p,s)`.
+* `@Column(length = n)` and `@Column(precision = p, scale = s)` for `character varying(n)` and `numeric(p,s)`; 1.0's `@Column(name)` stays a constructor of its own (Reflection 1.1 gives annotations built by a secondary constructor an instance; master is on Reflection 1.1.0-SNAPSHOT).
 * `@SchemaIds(id, version)` for the stable ids of the columns the ORM's base classes declare.
 
 Default names are PostgreSQL's (`<table>_<columns>_key`, `_idx`), and a duplicate name is refused. A violated key's
@@ -1702,7 +1702,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
-| 0.50 | 2026-12-08 | WP13: `@Unique`, `@UniqueAcrossTenants`, composite `@Index`, `@Length`, `@Precision`, `@SchemaIds` (9); extra indexes as no drift on request; widening of sizes; SQLite names a violated key; G2 line for keys; header |
+| 0.50 | 2026-12-08 | WP13: `@Unique`, `@UniqueAcrossTenants`, composite `@Index`, `@Column(name, length, precision, scale)`, `@SchemaIds` (9); master on Reflection 1.1; extra indexes as no drift on request; widening of sizes; SQLite names a violated key; G2 line for keys; header |
 | 0.49 | 2026-12-08 | WP14: lifecycle callbacks `BeforeSave`, `BeforeDelete`, `AfterLoad` (4.3); G2 line for callbacks; header |
 | 0.48 | 2026-12-08 | WP15 (locks, ahead of WP13's rest at the coordinator's reorder): locking queries `forUpdate`, `skipLocked`, `noWait`, `lockTimeout`; `LockWait` for `get` and `find`; `LockNotAvailable`; the root row only; SQLite's semantics; G2 line for locks; header |
 | 0.47 | 2026-12-08 | WP12b: `Deferred[T]` (3.4), columns no load selects, read on access; E-O44 (an update keeps sending every column); G2 lines for deferred values; header |

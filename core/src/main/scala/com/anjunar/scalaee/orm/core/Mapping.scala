@@ -662,7 +662,7 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
                           via: Vector[LogicalProperty.Plain[Any]]): ColumnMapping =
     val codec = Codec.of(element, mapping).filter(c => !c.nullable && Codec.deferredOf(c).isEmpty).getOrElse(
       throw new MappingException(s"${descriptor.name}.${p.name}: no array element type for ${element.show}"))
-    new ColumnMapping(p, annotationOf[Column](p).map(_.name).getOrElse(prefix + Mapping.snake(p.name)), new Codec.ArrayOf(codec, sorted), false, via)
+    new ColumnMapping(p, annotationOf[Column](p).map(_.name).filter(_.nonEmpty).getOrElse(prefix + Mapping.snake(p.name)), new Codec.ArrayOf(codec, sorted), false, via)
 
   /** The owned entity type behind `t`, if it is one; a root there is an error (use a `Ref`). */
   private def ownedType(member: String, t: Type): Option[SymbolId] = t match
@@ -768,7 +768,7 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
                       collections: collection.mutable.Builder[CollectionMapping, Vector[CollectionMapping]]): Unit =
     val embedded = via.nonEmpty
     def where(p: LogicalProperty[Any]) = s"${descriptor.name}.${(via.map(_.name) :+ p.name).mkString(".")}"
-    def columnName(p: LogicalProperty[Any], base: String) = annotationOf[Column](p).map(_.name).getOrElse(prefix + base)
+    def columnName(p: LogicalProperty[Any], base: String) = annotationOf[Column](p).map(_.name).filter(_.nonEmpty).getOrElse(prefix + base)
     def noOwned(p: LogicalProperty[Any]): Unit =
       if embedded then throw new MappingException(s"${where(p)}: an @Embedded class holds values, not owned entities")
     for p <- model.properties do

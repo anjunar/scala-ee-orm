@@ -18,10 +18,10 @@ import com.anjunar.scalaee.property.Property
 @Table("Security#FlowToken") @SchemaId("7437d227")
 @Index("", "purpose", "secretHash") @Index("", "credential", "purpose")
 final class FlowToken extends AbstractEntity:
-  @SchemaId("747a4760") @Length(40) val purpose                        = Property(FlowPurpose.EmailConfirmation)
+  @SchemaId("747a4760") @Column(length = 40) val purpose                        = Property(FlowPurpose.EmailConfirmation)
   val user                                                            = Property(Ref.empty[User])
   @SchemaId("74eabe60") @Column("credential_id") val credential        = Property(new UUID(0L, 0L))
-  @SchemaId("75777e7c") @Length(64) val secretHash                      = Property("")
+  @SchemaId("75777e7c") @Column(length = 64) val secretHash                      = Property("")
   @SchemaId("75e6dc88") val expiresAt                                 = Property(LocalDateTime.of(1970, 1, 1, 0, 0))
   @SchemaId("77045f5a") val usedAt                                    = Property(Option.empty[LocalDateTime])
 

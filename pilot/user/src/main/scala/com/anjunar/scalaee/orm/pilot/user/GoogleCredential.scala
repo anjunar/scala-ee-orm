@@ -10,4 +10,4 @@ import com.anjunar.scalaee.property.Property
 final class GoogleCredential extends Credential:
   override def signInMethod: String = "Google"
 
-  @SchemaId("19e514a4") @Length(255) @Unique val googleSubject = Property("")
+  @SchemaId("19e514a4") @Column(length = 255) @Unique val googleSubject = Property("")

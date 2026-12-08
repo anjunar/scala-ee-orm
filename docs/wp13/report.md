@@ -12,15 +12,15 @@ manager reports the database's keys as drift, or plans to drop them.
 | `@Unique(name = "", members*)` | a member, or a class (composite, several allowed) | a unique key; on a tenant's table (8.1) led by `tenant`: unique within a tenant |
 | `@UniqueAcrossTenants(name = "", members*)` | as `@Unique` | the columns alone, without the tenant; on a table without a tenant the same as `@Unique` |
 | `@Index(name, members*)` | a member (`@Index()`, as in 1.0), or a class (composite, several allowed) | an index on the columns in the given order |
-| `@Length(n)` | a text member | `character varying(n)` |
-| `@Precision(p, s = 0)` | a decimal member | `numeric(p,s)` |
+| `@Column(length = n)` | a text member | `character varying(n)` |
+| `@Column(precision = p, scale = s)` | a decimal member | `numeric(p,s)` |
 | `@SchemaIds(id, version)` | the class or a class it extends | the stable ids (9) of `id` and `version`, which the ORM's base classes declare |
 
 A class-level `members` entry is a member's name or a column of the table (`tenant`, an owner's key column,
 `position`). Default names follow PostgreSQL's: `<table>_<columns>_key` and `<table>_<columns>_idx`. These checks
 refuse a mapping, with the class and member in the message:
 * an unknown member;
-* `@Length` on anything but text, or `@Precision` on anything but a decimal;
+* a length on anything but text, a precision or scale on anything but a decimal, or both on one member;
 * a scale beyond the precision;
 * a member-level annotation with `members`;
 * two keys or indexes of one name.
@@ -48,9 +48,13 @@ when the stack's screens use it.
 1. **A separate `@UniqueAcrossTenants`** in place of a flag on `@Unique`. The stack's tenant tables have many keys
    without the tenant: a purchase's `purchase_id`, a token's hash, a credential's id. A key across tenants is a
    statement about data isolation, so it should be visible in the code. A boolean among the named arguments would hide it.
-2. **`@Length` and `@Precision` are new annotations; `@Column(name)` stays 1.0's.** JPA's form, `@Column(length = …)`,
-   would need a second constructor on `@Column`. Reflection gives no instance of an annotation built by a secondary
-   constructor with arguments, and changing the primary constructor would break 1.0's binary API (apiCheck).
+2. **`@Column` widened the JPA way, on Reflection 1.1** (the coordinator's decision of 22:16Z, by recommendation). The
+   primary constructor is `Column(name = "", length = 0, precision = 0, scale = 0)`; 0 is no size and an empty name the
+   derived one. 1.0's `@Column("x")` is kept as the secondary constructor `this(name)`, so its binary API stays:
+   `apiCheck` against 1.0 is PASS (MiMa 0, TASTy-MiMa 0). Reflection 1.0 gave no instance of an annotation built by a
+   secondary constructor with arguments; Reflection 1.1 (ec641bb) does, so master moved its pin from 1.0.1 to
+   1.1.0-SNAPSHOT, as the siblings did. The branch's first form, separate `@Length` and `@Precision`, never reached
+   master. The `1.0.x` branch stays on Reflection 1.0.1.
 3. **PostgreSQL's default names, and a duplicate name is refused.** These are the names PostgreSQL gives a constraint
    it names itself, so a key created by hand compares equal. The schema module renames a key or index whose definition
    is identical, so the stack's `uq_…` names need no `name =`. The pilot keeps the derived names.
@@ -91,6 +95,6 @@ The pilot also checks that a violated role name is named, and that an operator's
 | the same without `tenant` on a tenant's table | `@UniqueAcrossTenants` |
 | `@Column(unique = true)` | `@Unique` (within the tenant) or `@UniqueAcrossTenants` |
 | `@Table(indexes = @Index(columnList = "purpose, secret_hash"))` | `@Index("", "purpose", "secretHash")` on the class |
-| `@Column(length = 80)` | `@Length(80)` |
-| `@Column(precision = 12, scale = 2)` | `@Precision(12, 2)` |
+| `@Column(length = 80)` | the same (`@Column(name, length = 80)` with a name) |
+| `@Column(precision = 12, scale = 2)` | the same |
 | the platform's `id`/`version` ids in the DDL manager's model | `@SchemaIds(id = …, version = …)` on the platform's base class |

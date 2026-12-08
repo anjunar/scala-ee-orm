@@ -15,12 +15,12 @@ abstract class W13Base extends Root
 @Index("wp13_account_purpose_hash_idx", "purpose", "secretHash")
 final class W13Account extends W13Base:
   @Unique val email                          = Property("")
-  @Unique("wp13_account_nick_key") @Length(40) val nickName = Property("")
+  @Unique("wp13_account_nick_key") @Column(length = 40) val nickName = Property("")
   val provider                               = Property("")
   val subject                                = Property(Option.empty[String])
   @UniqueAcrossTenants val purpose          = Property("")
   val secretHash                             = Property("")
-  @Precision(10, 2) val balance = Property(BigDecimal(0))
+  @Column(precision = 10, scale = 2) val balance = Property(BigDecimal(0))
   @Index val createdBy                       = Property("")
   @Index("wp13_account_by_name") @Column("display") val displayName = Property("")
 
@@ -38,11 +38,11 @@ final class BadW13Member extends Root:
 
 /** Refused: a length on a number. */
 final class BadW13Length extends Root:
-  @Length(5) val n = Property(0)
+  @Column(length = 5) val n = Property(0)
 
 /** Refused: a scale beyond the precision. */
 final class BadW13Scale extends Root:
-  @Precision(2, 3) val d = Property(BigDecimal(0))
+  @Column(precision = 2, scale = 3) val d = Property(BigDecimal(0))
 
 /** Refused: a composite key on a member. */
 final class BadW13Composite extends Root:

@@ -7,19 +7,19 @@ import com.anjunar.scalaee.reflection.annotation.reflect
 /** The table of a class, where the snake-case class name is not it (3.6). */
 @reflect final class Table(val name: String) extends StaticAnnotation
 
-/** The column of a member, where the snake-case member name (or `<member>_id` for a reference) is not it (3.6). */
-@reflect final class Column(val name: String) extends StaticAnnotation
-
-/** A text member's column holds at most `length` characters: `character varying(length)` (1.1, WP13, A-O4; JPA's
-  * `@Column(length)`). PostgreSQL enforces it; SQLite stores text of any length.
+/** A member's column, as JPA's `@Column` (3.6). `name`: where the snake-case member name (or `<member>_id` for a
+  * reference) is not it; empty for that name. Since 1.1 (WP13, A-O4) its size, 0 for none:
+  *   - `length`: a text member's column holds at most `length` characters, `character varying(length)`; without it
+  *     `text`. PostgreSQL enforces it; SQLite stores text of any length.
+  *   - `precision` and `scale`: a decimal member's column holds `precision` digits, `scale` of them after the point,
+  *     `numeric(precision,scale)`; without them `numeric`. PostgreSQL rounds to the scale and refuses more digits;
+  *     SQLite keeps the number's text.
+  *
+  * `@Column("x")` is 1.0's form, kept as a constructor of its own (binary API of 1.0).
   */
-@reflect final class Length(val length: Int) extends StaticAnnotation
-
-/** A decimal member's column holds `precision` digits, `scale` of them after the point: `numeric(precision,scale)` (1.1,
-  * WP13, A-O4; JPA's `@Column(precision, scale)`). PostgreSQL rounds to the scale and refuses more digits; SQLite keeps
-  * the number's text.
-  */
-@reflect final class Precision(val precision: Int, val scale: Int = 0) extends StaticAnnotation
+@reflect final class Column(val name: String = "", val length: Int = 0, val precision: Int = 0, val scale: Int = 0)
+    extends StaticAnnotation:
+  def this(name: String) = this(name, 0, 0, 0)
 
 /** How many owners one load step serves (4.2, Q-O14): on a collection member, the same collection of up to `size`
   * owners of the session that still have it unloaded; on a root class, up to `size` references to it (`Ref.get`).

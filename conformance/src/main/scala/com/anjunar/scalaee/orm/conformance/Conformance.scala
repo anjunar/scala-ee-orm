@@ -85,12 +85,12 @@ final class CBlob extends Root:
   val name = Property("")
   val data = Property(Deferred.of(Array.emptyByteArray))
 
-// 1.1, WP13: a unique key, sizes
+// 1.1, WP13: a unique key, sizes by @Column
 @Table("c_key")
 final class CKey extends Root:
   @Unique val code            = Property("")
-  @Length(8) val short        = Property("")
-  @Precision(6, 2) val amount = Property(BigDecimal(0))
+  @Column(length = 8) val short        = Property("")
+  @Column(precision = 6, scale = 2) val amount = Property(BigDecimal(0))
 
 // 1.1, WP14: lifecycle callbacks
 @Table("c_stamp")

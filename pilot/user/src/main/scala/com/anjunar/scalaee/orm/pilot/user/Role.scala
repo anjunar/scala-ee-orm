@@ -10,8 +10,8 @@ import com.anjunar.scalaee.property.Property
   */
 @Table("Core#Role") @SchemaId("65b5515c")
 final class Role extends AbstractEntity:
-  @SchemaId("6619bfcf") @Length(80) @Unique val name = Property("")
-  @SchemaId("678d4caa") @Length(80) val description = Property("")
+  @SchemaId("6619bfcf") @Column(length = 80) @Unique val name = Property("")
+  @SchemaId("678d4caa") @Column(length = 80) val description = Property("")
 
 object Role:
   /** The application's `Role.query("name" -> …)`. */

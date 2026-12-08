@@ -11,7 +11,7 @@ import com.anjunar.scalaee.property.{Property, SetProperty}
   */
 @Table("Core#Email") @SchemaId("5bafa1db")
 final class EMail extends Entity:
-  @SchemaId("5c89c831") @Length(255) @Unique val value = Property("")
+  @SchemaId("5c89c831") @Column(length = 255) @Unique val value = Property("")
   @SchemaId("5d3d2090") val credentials = SetProperty[Credential]()
 
 object EMail:
