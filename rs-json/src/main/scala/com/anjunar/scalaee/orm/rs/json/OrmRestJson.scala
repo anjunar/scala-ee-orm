@@ -9,6 +9,7 @@ import com.anjunar.scalaee.orm.json.OrmJson
 import com.anjunar.scalaee.orm.json.OrmJson.VersionCheck
 import com.anjunar.scalaee.reflection.{ClassDescriptor, Reflection, Type}
 import com.anjunar.scalaee.annotation.Priority
+import com.anjunar.scalaee.cdi.inject.Inject
 import com.anjunar.scalaee.json.mapper.JsonMappingException
 import com.anjunar.scalaee.reflection.annotation.reflect
 import com.anjunar.scalaee.rs.core.Response
@@ -96,9 +97,12 @@ private[json] object OrmRestJson:
   *
   * Optional once JAX-RS answers the problem `stale` with 409 itself (its 1.1, after jax-rs f1df976); kept for an
   * application on a JAX-RS that does not.
+  *
+  * JAX-RS's CDI module makes every `@Provider` a bean: CDI builds it with the constructor without parameters, which
+  * `@Inject` names (F-C4-12; the primary one takes two strings no bean has).
   */
 @reflect @Provider @Priority(4900) final class StaleProblemsMapper(validationFailed: String, conflict: String) extends ExceptionMapper[JsonMappingException]:
-  def this() = this(ProblemTypes.ValidationFailed, ProblemTypes.Conflict)
+  @Inject def this() = this(ProblemTypes.ValidationFailed, ProblemTypes.Conflict)
 
   def toResponse(e: JsonMappingException): Response =
     e.problems.all.find(_.code == "stale") match

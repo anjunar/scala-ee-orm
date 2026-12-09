@@ -45,7 +45,7 @@ The check reads identifiers, not the statement's structure: a column or alias sp
 `orders.note` column beside a table `note`) counts as naming it. Declaring the type (`.from[Note]`) answers it; the
 check errs on the side of refusing.
 
-## F-C4-12: the tenant's CTEs inlined (2026-12-09, draft 0.68)
+## F-C4-12a: the tenant's CTEs inlined (2026-12-09, draft 0.68)
 
 Found by the stack's monitoring move. In a tenant's session `rows(sql"…".from[T])` shadows each declared table with
 `with "T" as (select * from "T" where tenant = …)`. PostgreSQL inlines a CTE only when it is referenced once. A

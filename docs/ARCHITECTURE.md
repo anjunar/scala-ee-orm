@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.69 · 9 December 2026 · the 1.1 release candidate (14.8)**
+**Draft 0.70 · 9 December 2026 · the 1.1 release candidate (14.8)**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1735,8 +1735,9 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.70 | 2026-12-09 | F-C4-12: `StaleProblemsMapper`'s `@Inject` constructor without parameters; the ORM's beans checked by the CDI validator (`docs/ao14/report.md`) |
 | 0.69 | 2026-12-09 | F-C4-13: `includesAnyId`, `includesAllIds`; the `@Owner` pointer checked right after `add` in every case, a new root no session met needs `track` (`docs/wp11/report.md`, `docs/wp6/report.md`) |
-| 0.68 | 2026-12-09 | F-C4-12: the tenant's filtering CTEs of `rows(sql"…".from[T])` as `not materialized` (`docs/wp1/report.md`) |
+| 0.68 | 2026-12-09 | F-C4-12a: the tenant's filtering CTEs of `rows(sql"…".from[T])` as `not materialized` (`docs/wp1/report.md`) |
 | 0.67 | 2026-12-09 | F-C4-11: `Session.insert`, `detach`, `clear` (`docs/fc411/report.md`) |
 | 0.66 | 2026-12-09 | F-C4-10: no derived foreign-key index a key or composite index of the table leads with; the earlier one dropped by the next revision (`docs/wp13/report.md`) |
 | 0.65 | 2026-12-09 | F-C4-9: the translation editor shows what any save of the aggregate wrote (`docs/wp2/report.md`) |

@@ -423,6 +423,7 @@ lazy val pocTests = projectMatrix
       "io.agroal"     % "agroal-pool" % "3.2.1" % Test, // WP17: the stack's pool, from the Coursier cache
       "com.anjunar"   %% "scala-ee-jax-rs"          % jaxRsV   % Test,
       "com.anjunar"   %% "scala-ee-jax-rs-servlet"  % jaxRsV   % Test, // F-ORS-1: OrmFilter in front of the REST servlet
+      "com.anjunar"   %% "scala-ee-jax-rs-cdi"      % jaxRsV   % Test, // F-C4-12: the ORM's providers as CDI beans
       "com.anjunar"   %% "scala-ee-property-policy-testkit" % propertyV
     ),
     Test / fork         := true,

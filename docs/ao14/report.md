@@ -102,3 +102,29 @@ and new (`priorStatus`) can use (2).
   `OrmJson.configureClient(builder)` (the identities, the reference adapter and the owner pointers, no version hook;
   the same as `configure(builder, versions = false)`) is the client's entry, and `configure`'s documentation says so.
   `Wp21Suite` shows the client taking the server's version and the server's mapper not taking it.
+
+## F-C4-12: the providers as CDI beans (2026-12-09, draft 0.70)
+
+Found by the stack: JAX-RS's CDI module (`RestCdiExtension`) adds every concrete `@Provider` without a scope of its
+own to discovery as a `@Singleton` bean, and CDI builds a bean with its primary constructor unless another carries
+`@Inject` (ADR-C16). `StaleProblemsMapper(validationFailed: String, conflict: String)` thus gave every CDI
+application C201 "no bean has the type String" twice. The stack vetoed the class (`StaleProblemsMapperVeto`).
+
+Now its constructor without parameters, with the problem types' defaults, carries `@Inject`. An application that set
+other problem types still registers an instance with the primary constructor, as before.
+
+The other classes the ORM ships were checked against the same problem:
+
+* **Beans:** only `StaleAggregateMapper` and `VersionRequiredMapper` (`@Provider`, no parameters) and
+  `TransactionalInterceptor` (`@Interceptor`, taking `CurrentSession`, a bean `OrmExtension` adds) become beans.
+* **Not beans:** `OrmUnitOfWork`, `OrmSessionBinder`, `OrmEntityLoader`, `OrmVersionCheck`, `RequestSession`,
+  `OrmTransactionServices`, `CdiSaveEvents` and `OrmSharingFacts` carry no bean-defining annotation. The application
+  or the extension makes them.
+
+`ProvidersCdiSuite` checks all of this:
+
+* The CDI validator (`Validation.runSelected` at deployment level, as `cdiValidate` runs it) over the three mappers with
+  `RestCdiExtension` reports no problem of the ORM's. Without `@Inject` it reports exactly the two C201.
+* An inventory of the ORM's classes with a bean-defining annotation is exactly those four.
+* Built by a CDI container, the mappers answer 409 (`StaleAggregate`, the mapper's problem `stale`), 428
+  (`VersionRequired`) and 400 (any other problem). `Ao14Suite` keeps checking them through HTTP.
