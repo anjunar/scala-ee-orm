@@ -19,6 +19,7 @@ object WasmMain:
       try
         Conformance.run(source, println)
         interleaved(source)
+        println(WebStack.run(source))
       finally source.close()
     }
     val failed: js.Function1[Any, Unit | js.Thenable[Unit]] = e =>

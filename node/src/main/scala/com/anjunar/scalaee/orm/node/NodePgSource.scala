@@ -6,7 +6,7 @@ import scala.scalajs.js
 import scala.scalajs.js.annotation.JSImport
 import scala.scalajs.js.wasm.JSPI.allowOrphanJSAwait
 
-import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, SqlFailure}
+import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, SqlFailure, Waits}
 
 @js.native
 @JSImport("pg", JSImport.Default)
@@ -16,7 +16,9 @@ private object Pg extends js.Object:
 /** The connection source over node-postgres (docs/ARCHITECTURE.md 10.1, `scala-ee-orm-node`): the same direct-style
   * `Session` as on the JVM, on Node.js linked to WebAssembly with JSPI (Q-O5). Every call waits for the driver's promise
   * with an orphan `js.await`, which suspends the running turn (a `js.async` block below the request, Servlet 7.1) while
-  * the event loop goes on. A program linked to JavaScript cannot wait: there every call fails (10.1, fourth row).
+  * the event loop goes on. A program linked to JavaScript cannot wait: there every call fails (10.1, fourth row). Each
+  * wait runs inside `spi.Waits`' interceptors (1.1): `scala-ee-orm-servlet` registers Servlet's `Suspension`, so that
+  * CDI's contexts are unbound while a request waits for the database (P4-F1).
   *
   * As `JdbcSource`: a pool of connections that use the generic plan of every statement from its first execution
   * (5.5 point 3, E-O19), statements prepared once per connection (a name per text), parameters sent as text and cast in
@@ -78,7 +80,7 @@ object NodePgSource:
 
   private[node] def await[T](p: js.Promise[T]): T =
     LinkingInfo.linkTimeIf[T](LinkingInfo.isWebAssembly) {
-      js.await(p)
+      Waits.run(() => js.await(p)) // inside the web stack's interceptors (1.1, WP5, P4-F1)
     } {
       throw new IllegalStateException("the ORM on Node.js needs the WebAssembly backend with JSPI (docs/ARCHITECTURE.md 10.1)")
     }

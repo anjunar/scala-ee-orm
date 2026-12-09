@@ -1,6 +1,8 @@
 package com.anjunar.scalaee.orm.servlet
 
+import com.anjunar.scalaee.http.spi.Suspension
 import com.anjunar.scalaee.orm.{Database, Session, SessionScope, UnitOfWork, WorkMode}
+import com.anjunar.scalaee.orm.spi.{WaitInterceptor, Waits}
 import com.anjunar.scalaee.servlet.{AsyncEvent, AsyncListener, Filter, FilterChain, ServletRequest, ServletResponse}
 import com.anjunar.scalaee.servlet.http.{HttpServletRequest, HttpServletResponse}
 
@@ -16,10 +18,12 @@ import com.anjunar.scalaee.servlet.http.{HttpServletRequest, HttpServletResponse
   * 1.1 (docs/uow/design.md 3, 4): `OrmFilter(database, scopeOf, modeOf)` opens a [[UnitOfWork]] in the request's
   * scope and mode, by default by the HTTP method: a GET reads in a read-only session, a write commits when the chain
   * returned with a status below 400 and rolls back otherwise. The filter cannot see the status before the body is
-  * written, so it commits after the chain; `scala-ee-orm-rs` commits before the body.
+  * written, so it commits after the chain; `scala-ee-orm-rs` commits before the body. Since 1.1 a filter registers
+  * [[OrmFilter.suspension]] with `spi.Waits` (P4-F1).
   */
 final class OrmFilter private (database: Database, transactional: Boolean,
                                units: Option[(ServletRequest => SessionScope, ServletRequest => WorkMode)]) extends Filter:
+  Waits.add(OrmFilter.suspension)
 
   /** The filter of 1.0: a read-write session without a scope, `transactional` as above. */
   def this(database: Database, transactional: Boolean = false) = this(database, transactional, None)
@@ -66,6 +70,13 @@ final class OrmFilter private (database: Database, transactional: Boolean,
     finally if !async then unit.end()
 
 object OrmFilter:
+  /** A wait for the database is one of Servlet's suspensions (1.1, WP5, P4-F1): on Node.js under direct style the
+    * interceptors of `Suspension` run around it, CDI's integration unbinding the request's contexts while it waits.
+    * Every filter registers it; an integration without the filter registers it with `Waits.add`.
+    */
+  val suspension: WaitInterceptor = new WaitInterceptor:
+    def around[T](waiting: () => T): T = Suspension.run(waiting)
+
   /** A filter of units of work (design 4): each request's scope from `scopeOf`, its mode from `modeOf`. */
   def apply(database: Database, scopeOf: ServletRequest => SessionScope,
             modeOf: ServletRequest => WorkMode = byMethod): OrmFilter =

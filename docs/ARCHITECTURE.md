@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.60 · 9 December 2026**
+**Draft 0.61 · 9 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1017,7 +1017,9 @@ resolver with concurrent requests (G2). If it fails, Node.js has no database acc
 
 **[V]** (E-O28) `scala-ee-orm-node` over node-postgres: the conformance program gives the same 19 lines as on HotSpot and in
 a native image, and two interleaved programs both suspend in the driver. Suspension through Servlet's `DirectStyle`, CDI
-proxies and the resolver is still to be tested (P4-F1).
+proxies and the resolver is still to be tested (P4-F1). **[V]** Since 1.1 (WP5, `docs/wp5/report.md`) it is: two requests through
+Servlet's direct style, `OrmFilter` and CDI's `CurrentSession`; each wait for the database runs inside `spi.Waits`, where
+the filter registers Servlet's `Suspension`, so CDI's contexts are unbound while a request waits.
 
 ### 10.2 Modules
 
@@ -1568,7 +1570,7 @@ in a native image and on Node.js. These are proposed acceptance tests for the OR
 | Gate | Evidence |
 |---|---|
 | G1 PostgreSQL 19 | E-O2 to E-O6 repeated with the same results; a save with a forged child id is undone by the assertion and reported as `AggregateDamaged`. **Met** 2026-12-08 (E-O16, E-O18) |
-| G2 Three runtimes | Run load, edit, save, no-op save, stale conflict, locking read and rollback through pgJDBC on JVM and native image and through the direct `Session` on Node.js linked to WebAssembly with JSPI, suspending through the servlet, CDI and the resolver with two interleaved requests. Compare 10.3, including collection order and holder identity. Assert one leased client per transaction and release on success and failure. **Met for the runtimes** 2026-12-08 (E-O28, `docs/phase4/report.md`): the conformance program equal to its golden file on all three, two interleaved programs suspending in the driver on WebAssembly; suspension through the servlet, CDI and the resolver is open (P4-F1), and the lease count per transaction is not asserted on its own |
+| G2 Three runtimes | Run load, edit, save, no-op save, stale conflict, locking read and rollback through pgJDBC on JVM and native image and through the direct `Session` on Node.js linked to WebAssembly with JSPI, suspending through the servlet, CDI and the resolver with two interleaved requests. Compare 10.3, including collection order and holder identity. Assert one leased client per transaction and release on success and failure. **Met for the runtimes** 2026-12-08 (E-O28, `docs/phase4/report.md`): the conformance program equal to its golden file on all three, two interleaved programs suspending in the driver on WebAssembly; suspension through the servlet, CDI and the resolver is open (P4-F1), and the lease count per transaction is not asserted on its own. **Met in full** 2026-12-09 (WP5, `docs/wp5/report.md`): the web line of the `wasm` row and the `leases` line on every runtime |
 | G3 Cost | Compare a page of 50 aggregates and a save with Hibernate 7.4 and hand-written JDBC on a quiet machine with a network hop. Record p50, p99, round trips, bytes and allocations. Measure `scala-ee-json` against binary decoding on JVM and check wire fidelity on every target. **Met on the JVM over loopback** 2026-12-08 (E-O23, E-O27, `docs/g3/report.md`): page median within 1.06 to 1.18 of Hibernate's, lower tails, 3 statements per save against 8.5, three times the allocation, 1.9 times since G3-F3 (E-O32, `docs/perf-alloc/report.md`); the network hop, a quiet repeat and the other targets are open |
 | G4 Queries and loading on access | Port E-O7 and the twenty most frequent application query shapes. Run the path-based DSL against PostgreSQL. Check the cases below and measure construction and rendering separately from execution |
 | G5 Web integration | Exercise the lifecycle and resolver cases below with the actual adapters. Record unsupported mapper features separately. A stub cannot establish end-to-end support |
@@ -1711,6 +1713,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.61 | 2026-12-09 | WP5: G2 through the web stack on WebAssembly (P4-F1: `spi.Waits`, `OrmFilter.suspension`), one lease per transaction asserted (P4-F6; `docs/wp5/report.md`) |
 | 0.60 | 2026-12-09 | F-C4-8: `OrmValidation.valueAccess` reads an empty `Ref` as absent, so `@NotNull` refuses it (8.3; `docs/fc48/report.md`) |
 | 0.59 | 2026-12-09 | WP4: source positions in `ormValidate` findings, `ormMigrationSettings` for `ormMigrationPreview`, the plugin's scripted test (10.4, 14.6; `docs/wp4/report.md`) |
 | 0.58 | 2026-12-09 | WP3: `@Generated` on owned entities, answered by the write itself (P1-F4); a variant's own `@Generated` members and owned lists and sets (3.5; `docs/wp3/report.md`). WP16: a read-only session's lazy load after another writer's save takes the current rows (D-S4, 4.2; `docs/wp16/report.md`). WP20: the E-O8 addendum (A-O13, `docs/wp20/e-o8-addendum.md`) |

@@ -339,12 +339,19 @@ lazy val conformanceJvm = project
 /** Scala.js on WebAssembly with JSPI: an ES module, `.mjs`, as in Scala EE Servlet. */
 lazy val conformanceWasm = project
   .in(file("conformance-wasm"))
-  .dependsOn(conformance.js(scalaV), node.js(scalaV))
+  .dependsOn(conformance.js(scalaV), node.js(scalaV), servlet.js(scalaV), cdi.js(scalaV))
   .enablePlugins(ScalaJSPlugin, ScalaEeReflectionPlugin)
   .settings(
     name           := "scala-ee-orm-conformance-wasm",
     scalaVersion   := scalaV,
     publish / skip := true,
+    reflectionScope := ReflectionScope.Annotated,
+    // 1.1, WP5 (P4-F1): the web stack the interleaved requests go through, Servlet's container under direct style and
+    // CDI's container (its test kit starts it from named classes; no CDI plug-in)
+    libraryDependencies ++= Seq(
+      "com.anjunar" %% "scala-ee-servlet"     % servletV,
+      "com.anjunar" %% "scala-ee-cdi-testkit" % cdiV
+    ),
     scalaJSUseMainModuleInitializer := true,
     Compile / mainClass := Some("com.anjunar.scalaee.orm.conformance.WasmMain"),
     scalaJSLinkerConfig ~= (_.withExperimentalUseWebAssembly(true)
@@ -668,6 +675,10 @@ lazy val conformanceCheckImpl = Def.task {
     lines.filter(_.startsWith("wasm:")).foreach(l => summary += s"$label: $l")
     if (label == "wasm" && !lines.exists(_.startsWith("wasm: two interleaved turns, results equal true, the second started before the first ended true"))) {
       failures += 1; summary += "wasm: the interleaved turns did not both suspend"
+    }
+    // 1.1, WP5 (P4-F1): the same through the web stack, Servlet's direct style, the ORM's filter and CDI's CurrentSession
+    if (label == "wasm" && !lines.exists(_ == "wasm: two interleaved requests through Servlet's direct style, the ORM's filter and CDI's CurrentSession: results equal true, read-only true unit true same true, the second started before the first ended true, every request suspended true")) {
+      failures += 1; summary += "wasm: the interleaved requests through the web stack failed"
     }
   }
   summary += (if (failures == 0) "result: PASS" else s"result: FAIL ($failures)")

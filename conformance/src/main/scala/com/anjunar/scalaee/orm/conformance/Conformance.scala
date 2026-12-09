@@ -3,7 +3,7 @@ package com.anjunar.scalaee.orm.conformance
 import java.time.Instant
 
 import com.anjunar.scalaee.orm.*
-import com.anjunar.scalaee.orm.spi.{ConnectionSource, Dialect}
+import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, Dialect}
 import com.anjunar.scalaee.property.{ListProperty, Property, SetProperty}
 import com.anjunar.scalaee.reflection.Reflection
 import com.anjunar.scalaee.reflection.annotation.reflect
@@ -117,6 +117,27 @@ final class CSample extends Root:
   @Convert(CSecret) val secret = Property("")
   @Transient var cache: String = ""
   def label: String = secret.get
+
+/** Counts the connections a source leases and releases (1.1, WP5, P4-F6). */
+final class CountingSource(inner: ConnectionSource) extends ConnectionSource:
+  var leased   = 0
+  var released = 0
+  var broken   = 0
+  override def singleConnection: Boolean = inner.singleConnection
+  def lease(): DbConnection =
+    val c = inner.lease()
+    leased += 1
+    new DbConnection:
+      def query(sql: String, parameters: Seq[String]): Vector[String | Null] = c.query(sql, parameters)
+      def begin(): Unit                    = c.begin()
+      override def beginReadOnly(): Unit   = c.beginReadOnly()
+      def commit(): Unit                   = c.commit()
+      def rollback(): Unit                 = c.rollback()
+      def release(b: Boolean): Unit =
+        released += 1
+        if b then broken += 1
+        c.release(b)
+  def open: Int = leased - released
 
 object Conformance:
 
@@ -374,6 +395,29 @@ object Conformance:
           val found = s.find[COrder](orderId, LockWait.NoWait)
           out(s"locks: outside a transaction refused $refused; took ${taken.size} in ${n1 - n0}; again in ${n2 - n1}, " +
             s"the same instance ${again.head eq taken.head}; noWait finds ${found.exists(_ eq taken.head)}")
+
+    // 1.1, WP5 (P4-F6): one leased connection per transaction, released on success and on failure
+    step("leases"):
+      val counting = new CountingSource(source)
+      val ldb      = new Database(counting, dialect = dialect)
+      val ok = ldb.session:
+        val s = Session.current
+        s.transaction:
+          val o = s.get[COrder](orderId)
+          val n = s.query[COrder].count
+          o.lines.size
+          (counting.leased, counting.open, n > 0)
+      val afterOk = (counting.leased, counting.open)
+      val failed = try
+        ldb.session:
+          val s = Session.current
+          s.transaction:
+            s.get[COrder](orderId).lines.size
+            throw new IllegalStateException("abort")
+        "no"
+      catch case _: IllegalStateException => "yes"
+      out(s"leases: a transaction of three statements on ${ok._1} lease(s), open inside ${ok._2}, after ${afterOk._2}; " +
+        s"a failed one thrown $failed, on ${counting.leased - afterOk._1} lease(s), open after ${counting.open}")
 
     // 1.1, WP12: round trips of the new codecs, the converter's stored form, a query on each kind
     step("codecs"):
