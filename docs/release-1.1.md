@@ -7,7 +7,7 @@ there is no tag and nothing was pushed. Signing and uploading are the owner's.
 
 | Gate | Result |
 |---|---|
-| Tests | `pocTests/testFull; pilotGallery/testFull; pilotUser/testFull`: 274 tests pass (with F-C4-9) |
+| Tests | `pocTests/testFull; pilotGallery/testFull; pilotUser/testFull`: 278 tests pass (with F-C4-9 and F-C4-10) |
 | Binary compatibility | `apiCheck` (MiMa and TASTy-MiMa) PASS against 1.0's rows, the `1.0.x` branch's `publishLocal` (`1.0.0-SNAPSHOT`) |
 | Runtimes | `conformanceCheck` PASS: the JVM, a native image and Node.js linked to WebAssembly on PostgreSQL; the JVM, a native image, Node.js and the browser's worker on SQLite; G2 through the web stack on WebAssembly |
 | The sbt plug-in | `sbtScalaEeOrm/scripted` PASS (it publishes every module locally first) |

@@ -232,13 +232,6 @@ object Schema:
             source = s"$cls.${c.name}"))
         case _ => None
     }
-    // indexes: every foreign key column a unique key does not already lead with, and every @Index member
-    val leading = ownership.filter(_.kind == ConstraintKind.Unique).map(_.columns.head).toSet
-    val fkIdx = (ownership ++ references).filter(_.kind == ConstraintKind.ForeignKey).map(_.columns)
-      .filterNot(cols => leading(cols.last)).map(cols => IndexDef(name(t, cols.last, "idx"), cols))
-    val asked = e.data.flatMap(c => annotation[Index](c.property).map(i => (c.column, i.name)))
-      .filterNot((col, _) => fkIdx.exists(_.columns.last == col))
-      .map((col, n) => IndexDef(if n.nonEmpty then n else name(t, col, "idx"), Vector(col)))
     // a class's composite indexes and unique keys (WP13, A-O4): members by name, or columns of the table
     def resolve(what: String, members: Seq[String]): Vector[String] =
       if members.isEmpty then throw new MappingException(s"$cls: a class's $what names its members")
@@ -260,6 +253,18 @@ object Schema:
         e.data.flatMap(c => annotation[UniqueAcrossTenants](c.property).map(u => onMember(c, "@UniqueAcrossTenants", u.name, u.members, identity))) ++
         classAnns.collect { case u: Unique => u }.map(u => uniqueKey(u.name, withTenant(resolve("@Unique", u.members)), cls)) ++
         classAnns.collect { case u: UniqueAcrossTenants => u }.map(u => uniqueKey(u.name, resolve("@UniqueAcrossTenants", u.members), cls))
+    // indexes: every foreign key's columns that no key or composite index of the table already leads with, in the same
+    // order, the tenant included (F-C4-10: (tenant, video_id) next to a unique (tenant, video_id, …) is only a cost on
+    // every write); and every @Index member
+    val leading = ownership.filter(_.kind == ConstraintKind.Unique).map(_.columns.head).toSet
+    val covering = ((pk +: tenantKey) ++ ownership ++ uniques).filter(k => k.kind == ConstraintKind.Unique || k.kind == ConstraintKind.PrimaryKey)
+      .map(_.columns) ++ composite.map(_.columns)
+    val fkIdx = (ownership ++ references).filter(_.kind == ConstraintKind.ForeignKey).map(_.columns)
+      .filterNot(cols => leading(cols.last) || covering.exists(_.startsWith(cols)))
+      .map(cols => IndexDef(name(t, cols.last, "idx"), cols))
+    val asked = e.data.flatMap(c => annotation[Index](c.property).map(i => (c.column, i.name)))
+      .filterNot((col, _) => fkIdx.exists(_.columns.last == col))
+      .map((col, n) => IndexDef(if n.nonEmpty then n else name(t, col, "idx"), Vector(col)))
     val byLocale = for c <- e.data if c.localized && c.localeIndexed; l <- locales yield
       IndexDef(name(t, c.column, l.map(ch => if ch.isLetterOrDigit then ch.toLower else '_'), "idx"), Vector(localeKeyOf(c.column, l)))
     val constraints = (pk +: tenantKey) ++ ownership ++ uniques ++ references ++ discCheck ++ checks

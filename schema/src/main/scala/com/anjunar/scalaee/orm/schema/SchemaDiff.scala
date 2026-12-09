@@ -127,6 +127,11 @@ object SchemaDiff:
                 Vector(s"alter index ${quote(x.name)} rename to ${quote(i.name)}"), safe = true, 5)
             case None =>
               out += Change("create index", s"${t.name}.${i.name}", Vector(Schema.createIndex(t.name, i)), safe = true, 5)
+    // an index another key or index of the table leads with in the same order is redundant (F-C4-10, a foreign key's
+    // index an earlier version derived): dropping it loses nothing a query could use, so it is safe
+    val leads = t.constraints.filter(k => k.kind == ConstraintKind.Unique || k.kind == ConstraintKind.PrimaryKey).map(_.columns) ++
+      t.indexes.map(_.columns)
     for x <- a.indexes if !takenI(x.name) && !keepExtraIndexes do
-      out += Change("drop index", s"${t.name}.${x.name}", Vector(s"drop index ${quote(x.name)}"), safe = false, 7)
+      val redundant = leads.exists(_.startsWith(x.columns.map(n => renamed.getOrElse(n, n))))
+      out += Change("drop index", s"${t.name}.${x.name}", Vector(s"drop index ${quote(x.name)}"), safe = redundant, 7)
     out.result()

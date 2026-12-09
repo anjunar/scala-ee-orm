@@ -115,3 +115,28 @@ which read the instances, fell back to the derived column name without a word.
 * `NoInstanceSuite` simulates the missing instance with an `Annotation` of its own (this build runs Reflection 1.1, which
   gives `@Column("x")` one): the error, its code, no error with an instance or for another package, and the real
   descriptors mapping `@Column("display")`.
+
+## F-C4-10 (2026-12-09, draft 0.66)
+
+Found by the stack's video module: every foreign key had a derived index, also where a key of its table already led
+with the same columns (`(tenant, video_id)` next to a unique `(tenant, video_id)`, or `(tenant, file_id)` next to a unique
+`(tenant, file_id, position)`). Such an index serves no query the key does not, and costs every write. Now a foreign
+key's index is derived only where no unique key, primary key or composite `@Index` of the table leads with its columns
+in the same order, the tenant included; a key in another order (`(tenant, position, file_id)`) does not cover it.
+
+What an application sees after the upgrade:
+
+* **DDL manager.** The next `migrate` (and `ormMigrationPreview`) plans `drop index <table>_<column>_idx` for each index
+  an earlier version derived and the model no longer has: a `Locking` change without an approval, in one revision with
+  whatever else the model changed. No data is touched; the live check finds no drift before or after (the history
+  holds the earlier model with the index).
+* **Schema module.** `SchemaDiff` names the index as `safe drop index`: `apply-safe` drops it; `validate` reports it
+  as a difference until then, as any change of the derived schema; `plan` prints it. An index the table's keys do not
+  lead with (an operator's own) stays an unsafe drop, or none with `keepExtraIndexes`.
+* An application that wants the index anyway declares it with a class `@Index`.
+
+`FC410Suite` (PostgreSQL and SQLite): the three shapes of the stack (the exact key, a key that leads with it, a longer
+key and a composite `@Index` naming the tenant), keys in another order keeping their own indexes, the schema module's
+safe drop next to an operator's unsafe one, and the upgrade: a history whose revision 1 holds an earlier model with
+the four derived indexes, migrated to revision 2 by four index drops alone, no approval, no drift, the keys still
+refusing a duplicate.

@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.65 · 9 December 2026 · the 1.1 release candidate (14.8)**
+**Draft 0.66 · 9 December 2026 · the 1.1 release candidate (14.8)**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1735,6 +1735,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.66 | 2026-12-09 | F-C4-10: no derived foreign-key index a key or composite index of the table leads with; the earlier one dropped by the next revision (`docs/wp13/report.md`) |
 | 0.65 | 2026-12-09 | F-C4-9: the translation editor shows what any save of the aggregate wrote (`docs/wp2/report.md`) |
 | 0.64 | 2026-12-09 | WP9: 1.1 ready for the owner's release: 14.8, `CHANGELOG.md`, `docs/release-1.1.md`, `scripts/publish-central.ps1`, the alias `publishAllSigned` |
 | 0.63 | 2026-12-09 | WP18: the move from the Hibernate schema as DDL-manager recipes (`adoptLive`, hooks that fill, convert and need approvals, `HibernateMove`), rehearsed on the laboratory's copy of `stack_hibernate` (`docs/wp18/report.md`) |
