@@ -134,3 +134,13 @@ an inactive locale alone saves and moves the version, read back by the editor, a
 | the index | derived names and keys; created by the DDL manager in a migration; the live check reads them back (no drift, then a dropped index reported); PostgreSQL's plan for `in("de")` uses the index |
 | the request's locale | `acceptLanguage`'s cases; `SessionScopes.of`; JAX-RS's `Accept-Language` reaches the session; a CDI `LocaleResolver` bean |
 | the move | translation rows of two tenants folded into a required and an optional member; a required member without any value refuses and rolls back; the fallback chain, the editor and `missing` over the moved values; no drift; not run twice |
+
+## F-C4-9 (2026-12-09, draft 0.65)
+
+Found by the stack's blog laboratory: an entity created in a session and saved in the session's language had an editor
+with no stored language afterwards (`locales` empty, `get(active)` none). The editor refreshed its stored languages
+only after its own edits, and one made while the entity was new kept the empty map. Now every save that writes the
+entity sets the editor's stored languages to what it wrote (or, where they were never read, reads them again from the
+row on the next question). `Wp2Suite`, F-C4-9 on PostgreSQL and SQLite: a new entity saved in the session's language
+with an editor taken before the save, an editor edit, a second save of the member, a loaded entity changed through
+its member; without the fix both fail.

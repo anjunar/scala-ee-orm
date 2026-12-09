@@ -24,7 +24,8 @@ Binary compatible with 1.0 for every module 1.0 published (`sbt apiCheck`). The 
 * `@Generated` on owned entities and variants; a variant's own collections.
 * Keys and columns: `@Unique` led by the tenant, `@UniqueAcrossTenants`, `@Index`, `@Column(name, length, precision,
   scale)`, `@Required`, `@OrderBy`, `@References`, `@SchemaIds`.
-* `@Localized` text with the locale chain, the translation editor, per-locale indexes and `LocaleResolver`.
+* `@Localized` text with the locale chain, the translation editor, per-locale indexes and `LocaleResolver`. The
+  editor shows what any save of the aggregate wrote, also a new entity's first save in the session's language (F-C4-9).
 * Lifecycle callbacks `BeforeSave`, `BeforeDelete`, `AfterLoad`.
 
 ### Sessions, transactions, queries

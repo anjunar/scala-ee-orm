@@ -84,11 +84,14 @@ final class Translations private[orm] (session: Session, val entity: Entity, map
     val all    = current(c) - activeLocale
     new Json.Obj((if active == Json.Null then all else all + (activeLocale -> active)).toVector.sortBy(_._1))
 
-  /** The save committed: what it wrote is what is stored. */
+  /** The save wrote the entity: what it wrote is what is stored, after any save of the aggregate, also one that changed
+    * only the members (F-C4-9: an entity new in the session, saved in its language, had no stored language here).
+    * Called before the snapshots move, so `written` still sees which members changed. Where the stored languages were
+    * never read, they are read again on the next question, from the row the save wrote.
+    */
   private[orm] def saved(): Unit =
-    if edits.nonEmpty then
-      stored = values0().map((name, m) => name -> m)
-      edits.clear()
+    stored = if stored == null then null else values0()
+    edits.clear()
 
   // ---- inside ---------------------------------------------------------------------------------------------------------
 

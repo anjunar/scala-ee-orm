@@ -156,6 +156,59 @@ class Wp2Suite extends LabSuite:
     on.sessionIn(locale("en"))(assertEquals(Session.current.get[Leaflet](leaflet).pages.iterator.next().caption.get, "Page"))
     on.sessionIn(locale("de"))(assertEquals(Session.current.get[Leaflet](leaflet).pages.iterator.next().caption.get, "Seite"))
 
+  /** F-C4-9: the editor after a save that wrote the members, not the editor: a new entity saved in the session's
+    * language, an editor taken before that save, a second save, a loaded entity changed through its member.
+    */
+  private def afterSave(on: Database): Unit =
+    val id = on.sessionIn(locale("de")):
+      val s  = Session.current
+      val n  = Notice()
+      val t0 = s.translations(n) // before the save: the entity is new, nothing stored
+      n.text.set("Neu")
+      s.save(n)
+      assert(s.translations(n) eq t0, "one editor per entity")
+      assertEquals((t0.locales, t0.get("text", "de"), t0.texts("text")), (Vector("de"), Some("Neu"), Map("de" -> "Neu")))
+      val n2 = Notice(); n2.text.set("Ohne Editor"); s.save(n2)
+      assertEquals((s.translations(n2).locales, s.translations(n2).get("text", "de")), (Vector("de"), Some("Ohne Editor")))
+      // an editor edit, then a second save of the member alone
+      t0.set("text", "en", "New")
+      s.save(n)
+      assertEquals((t0.locales, t0.get("text", "en")), (Vector("de", "en"), Some("New")))
+      n.text.set("Neuer")
+      s.save(n)
+      assertEquals((t0.locales, t0.get("text", "de"), t0.get("text", "en")), (Vector("de", "en"), Some("Neuer"), Some("New")))
+      n.id.get
+    // a loaded entity whose editor read the stored languages, then a change through the member and a save
+    on.sessionIn(locale("en")):
+      val s = Session.current
+      val n = s.get[Notice](id)
+      val t = s.translations(n)
+      assertEquals(t.texts("text"), Map("de" -> "Neuer", "en" -> "New"))
+      n.text.set("Newer")
+      s.save(n)
+      assertEquals(t.texts("text"), Map("de" -> "Neuer", "en" -> "Newer"))
+      n.motto.set(Some("Motto"))
+      s.save(n)
+      assertEquals((t.locales, t.get("motto", "en")), (Vector("de", "en"), Some("Motto")))
+    on.sessionIn(locale("de"))(assertEquals(Session.current.translations(Session.current.get[Notice](id)).texts("text"),
+      Map("de" -> "Neuer", "en" -> "Newer"), "as stored"))
+
+  test("PostgreSQL: F-C4-9, the editor after saves that wrote the members"):
+    val ldb = new Database(source, locales = Seq("de", "en"))
+    ldb.recreateSchema(model*)
+    afterSave(ldb)
+
+  test("SQLite: F-C4-9, the same"):
+    val file = java.nio.file.Paths.get("target", "sqlite", "orm_wp2_fc49.db")
+    java.nio.file.Files.createDirectories(file.getParent)
+    for suffix <- Seq("", "-wal", "-shm") do java.nio.file.Files.deleteIfExists(java.nio.file.Paths.get(file.toString + suffix))
+    val lite = SqliteJdbcSource.file(file)
+    try
+      val sdb = new Database(lite, dialect = Sqlite.dialect, locales = Seq("de", "en"))
+      sdb.recreateSchema(model*)
+      afterSave(sdb)
+    finally lite.close()
+
   test("PostgreSQL: the editor: exact locales, the session's through the member, one save, copyInactive, owned entities"):
     val ldb = new Database(source, locales = Seq("de", "en"))
     ldb.recreateSchema((model :+ Reflection.of[Leaflet])*)
