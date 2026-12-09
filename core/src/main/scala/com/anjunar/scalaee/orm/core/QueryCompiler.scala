@@ -119,8 +119,11 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
 
   /** A statement being compiled; `extra` are the sources after the root (an explicit join, 7.1), at aliases s1, s2, …. */
   private final class Ctx(val extra: Vector[EntityMapping], val params: mutable.ArrayBuffer[String | Null] = mutable.ArrayBuffer.empty,
-                          rootAlias: String = "r"):
-    def source(slot: Int): (EntityMapping, String) = if slot == 0 then (root, rootAlias) else (extra(slot - 1), s"s$slot")
+                          rootAlias: String = "r", extraAlias: String | Null = null):
+    def source(slot: Int): (EntityMapping, String) =
+      if slot == 0 then (root, rootAlias) else (extra(slot - 1), if extraAlias == null then s"s$slot" else extraAlias.nn)
+    /** The sources the statement's paths started at (1.1, WP15: what a bulk update's expression may read). */
+    val slots = mutable.Set.empty[Int]
     var aliases = 0
     var scope: PathScope | Null = null
     /** The lambdas of `as[V]` (1.1, WP15): their paths start at the variant's mapping and the entity's alias. */
@@ -158,6 +161,7 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
     val based            = ctx.bases.find(_._1 eq c.scope)
     var (m, alias)       = based.fold(ctx.source(c.slot))(b => (b._2, b._3))
     var route            = based.fold(s"${c.slot}")(b => s"@${b._3}")
+    if based.isEmpty then ctx.slots += c.slot
     var via              = Vector.empty[String]
     var i                = 0
     var result: Column | Null = null
@@ -608,7 +612,7 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
           val row   = new Ctx(ctx.extra, ctx.params, rootAlias = "t")
           val local = new Scope(None)
           val s     = expr(e, row, local, Some(col.column.codec))._1
-          if local.joins.nonEmpty then throw new MappingException(s"${a.target.captured.path.render}: a bulk update's expression reads the root's own columns")
+          if local.joins.nonEmpty || row.slots.exists(_ != 0) then throw new MappingException(s"${a.target.captured.path.render}: a bulk update's expression reads the root's own columns")
           s
         case v => ctx.param(text(col.column.codec.encode(v)), col.column.codec.sqlType)
       val q     = col.column.quoted
@@ -621,6 +625,80 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
     val v = root.version.get.quoted
     counted(s"update ${root.quotedTable} as t set ${sets.mkString(", ")}, $v = t.$v + 1 where t.${root.id.quoted} in " +
       s"(select r.${root.id.quoted} from $from$where)", ctx.params.toVector)
+
+  // ---- the elements of an owned collection (1.1, WP15, D-S5; F-UP12) -----------------------------------------------
+
+  /** The root at `r` and the element at `s1`, linked: the `from` and `where` of an element statement. */
+  private def elementSource(coll: CollectionMapping, preds: Seq[Pred], ctx: Ctx, main: Scope): (String, String) =
+    val (from, where) = fromWhere(preds, ctx, main)
+    val link = s"s1.${quote(coll.ownerColumn)} = r.${root.id.quoted}"
+    (from, if where.isEmpty then s" where $link" else s"$where and $link")
+
+  private def elementCtx(coll: CollectionMapping): Ctx =
+    if !(coll.owner eq root) then
+      throw new MappingException(s"${coll.path}: an element statement is over an owned collection of the root ${root.descriptor.name} itself (7.3)")
+    new Ctx(Vector(coll.element))
+
+  override def elementPairs(coll: CollectionMapping, preds: Seq[Pred], sorts: Seq[Sort], limit: Option[Int], offset: Option[Int]): Compiled =
+    val ctx   = elementCtx(coll)
+    val main  = new Scope(None)
+    val order = orderBy(sorts, ctx, main)
+    val (from, where) = elementSource(coll, preds, ctx, main)
+    val keys  = order.map((e, a, _) => s"$e ${if a then "asc" else "desc"}") ++
+      Seq(s"r.${root.id.quoted}", s"s1.${coll.element.id.quoted}")
+    Compiled(s"select ${asText(jsonArray(Seq(s"r.${root.id.quoted}", s"s1.${coll.element.id.quoted}")))} from $from$where" +
+      keys.mkString(" order by ", ", ", "") + suffix(limit, offset), ctx.params.toVector)
+
+  override def elementUpdate(coll: CollectionMapping, assigns: Seq[Assign], preds: Seq[Pred]): Vector[Compiled] =
+    val ctx  = elementCtx(coll)
+    val main = new Scope(None)
+    val e    = coll.element
+    if assigns.isEmpty then throw new IllegalArgumentException("an update needs at least one set(…)")
+    val sets = assigns.map { a =>
+      ctx.scope = null
+      val where = a.target.captured.path.render
+      val col   = column(a.target.captured, ctx, main)
+      if col.alias != "s1" then throw new MappingException(s"$where: an element update sets columns of the element's own table")
+      if col.column eq e.id then throw new MappingException("a bulk update cannot set the id")
+      val value = a.value match
+        case x: Expr[?] =>
+          val row   = new Ctx(ctx.extra, ctx.params, extraAlias = "t")
+          val local = new Scope(None)
+          val s     = expr(x, row, local, Some(col.column.codec))._1
+          if local.joins.nonEmpty || row.slots.exists(_ != 1) then
+            throw new MappingException(s"$where: an element update's expression reads the element's own columns")
+          s
+        case v => ctx.param(text(col.column.codec.encode(v)), col.column.codec.sqlType)
+      if col.column.localized then localizedSet(col.column.quoted, value) else s"${col.column.quoted} = $value"
+    }
+    if main.joins.nonEmpty then throw new MappingException("an element update sets columns of the element's own table")
+    val (from, where) = elementSource(coll, preds, ctx, main)
+    elementWrite(s"select s1.${e.id.quoted} as e, r.${root.id.quoted} as o from $from$where",
+      m => s"update ${e.quotedTable} as t set ${sets.mkString(", ")} where t.${e.id.quoted} in (select e from $m)", ctx.params.toVector)
+
+  override def elementDelete(coll: CollectionMapping, preds: Seq[Pred]): Vector[Compiled] =
+    if coll.holding != Holding.Set then
+      throw new MappingException(s"${coll.path}: a bulk delete of elements is for an owned set; a list would keep gaps in its positions, a to-one entity is removed by saving its root (7.3)")
+    val ctx  = elementCtx(coll)
+    val main = new Scope(None)
+    val e    = coll.element
+    val (from, where) = elementSource(coll, preds, ctx, main)
+    elementWrite(s"select s1.${e.id.quoted} as e, r.${root.id.quoted} as o from $from$where",
+      m => s"delete from ${e.quotedTable} as t where t.${e.id.quoted} in (select e from $m)", ctx.params.toVector)
+
+  /** An element write: `matched` answers `e` (element id) and `o` (root id); `dml(m)` changes the elements whose ids
+    * the relation `m` holds. PostgreSQL does all in one statement, the root versions raised in the same snapshot; a
+    * dialect without DML in a common table expression overrides it.
+    */
+  protected def elementWrite(matched: String, dml: String => String, params: Vector[String | Null]): Vector[Compiled] =
+    val v = root.version.get.quoted
+    Vector(Compiled(s"with m as ($matched), v as (update ${root.quotedTable} as t set $v = t.$v + 1 where t.${root.id.quoted} in " +
+      s"(select o from m)), w as (${dml("m")} returning 1) select count(*)::text from w", params))
+
+  /** The version raise of an element write, for a dialect that runs it as a statement of its own. */
+  protected def elementVersions(matched: String, params: Vector[String | Null]): Compiled =
+    val v = root.version.get.quoted
+    Compiled(s"update ${root.quotedTable} as t set $v = t.$v + 1 where t.${root.id.quoted} in (select o from ($matched) m)", params)
 
   /** A bulk delete of roots (7.3); their owned rows go by cascade. Answers the count. */
   def delete(preds: Seq[Pred], extra: Vector[EntityMapping]): Compiled =

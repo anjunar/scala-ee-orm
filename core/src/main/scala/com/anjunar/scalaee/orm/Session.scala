@@ -734,6 +734,48 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   def update[T <: Root](using t: TypeToken[T]): Update[T] =
     new Update[T](this, db.mappingOf(Reflection.of[T]), Vector.empty, Vector.empty)
 
+  /** The elements of `T`'s owned collection `collection`, a member of the root itself (1.1, WP15, D-S5; F-UP12):
+    * `s.elements[User, EMail](_.emails).where((u, e) => …).list`. See [[Elements]].
+    */
+  inline def elements[T <: Root, E <: Entity](inline collection: T => Any)(using t: TypeToken[T], e: TypeToken[E]): Elements[T, E] =
+    elementsNamed[T, E](PropertyPath[T](collection).steps)
+
+  private[orm] def elementsNamed[T <: Root, E <: Entity](steps: Seq[PathStep])(using t: TypeToken[T], e: TypeToken[E]): Elements[T, E] =
+    val m = db.mappingOf(Reflection.of[T])
+    val name = steps match
+      case Seq(PathStep.Member(n)) => n
+      case _ => throw new MappingException(s"${m.descriptor.name}: elements(…) names one owned collection of the root, as _.lines")
+    val coll = m.collections.find(_.name == name).getOrElse(
+      throw new MappingException(s"${m.descriptor.name}.$name is no owned collection or entity (7.3)"))
+    if !(coll.element.descriptor eq Reflection.of[E]) && !coll.element.descriptor.runtimeClass.isAssignableFrom(Reflection.of[E].runtimeClass) then
+      throw new MappingException(s"${coll.path} holds ${coll.element.descriptor.name}, not ${Reflection.of[E].name}")
+    new Elements[T, E](this, m, coll, Vector.empty, Vector.empty, Vector.empty, None, None)
+
+  private[orm] def elementList(q: Elements[?, ?]): Vector[(Root, Any)] =
+    val m = q.mapping
+    val c = compilerOf(m).elementPairs(q.collection, q.preds, q.sorts, q.lim, q.off)
+    checkOpen(s"elements of ${q.collection.path}")
+    val pairs = queryRows(c).map(r => (m.id.codec.decode(r(0), binder).asInstanceOf[UUID],
+      q.collection.element.id.codec.decode(r(1), binder).asInstanceOf[UUID]))
+    if pairs.isEmpty then Vector.empty
+    else
+      val roots = new Query[Root](QueryBase(this, m, Vector.empty, Vector(Pred.In(Expr.Key[UUID](0), pairs.map(_._1).distinct)),
+        Vector.empty, None, None)).list
+      val byId = roots.map(r => r.id.get -> r).toMap
+      pairs.flatMap { (rid, eid) =>
+        byId.get(rid).flatMap(r => q.collection.elements(r).find(x => q.collection.element.idOf(x) == eid).map(x => (r, x)))
+      }
+
+  /** Runs an element write's statements in one transaction (or the caller's); answers the last one's count. */
+  private[orm] def elementWrite(what: String, cs: Vector[Compiled]): Int =
+    checkOpen(s"bulk write of $what")
+    if readOnly then throw new IllegalStateException(s"bulk write of $what in a read-only session (4.2)")
+    checkWritable(s"bulk write of $what")
+    def body: Int =
+      for c <- cs.init do run(c.sql, c.params.asInstanceOf[Seq[String]])
+      queryCount(cs.last).toInt
+    if pinned == null then transaction(body) else body
+
   /** A bulk delete of the roots that match (7.3); their owned rows go by cascade. Answers how many. Instances loaded
     * before are not touched; saving one is stale.
     */

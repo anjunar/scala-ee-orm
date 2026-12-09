@@ -122,10 +122,28 @@ Tests: `Wp15QuerySuite` (four more cases: expressions in a bulk update with the 
 projection, subqueries by ids and by references, named paths, native DML and its read-only refusal; PostgreSQL and
 SQLite).
 
+## Step 4: the elements of an owned collection (2026-12-09)
+
+`s.elements[T, E](_.collection)` (class `Elements`) is a statement over a root's own owned collection (a set, a list
+or an owned to-one entity), its lambdas taking the root and the element (slots 0 and 1, the element at `s1`, linked by
+the owner column; tenant and variant conditions as everywhere):
+
+| Use | Built |
+|---|---|
+| F-UP12 | `where((u, e) => lower(trim(e.value.col)) === key).list` answers `(root, element)` pairs: one statement for the ids (ordered as asked, then by root and element id; `limit`, `offset`), then the roots loaded as a query loads them, the element being the instance in its root's collection |
+| bulk update of elements | `set((_, e) => e.qty := e.qty.col * 10).where(…).execute()`: values or expressions over the element's own row; the versions of the roots whose elements match rise in the same statement on PostgreSQL (`with m as (…), v as (update root …), w as (update element … returning 1)`), in two statements of one transaction on SQLite (versions first) |
+| bulk delete of elements | `delete()`, for an owned set only (with what the elements own, by cascade); a list would keep gaps in its positions and a to-one entity is removed by saving its root, so both are refused |
+
+Refused as model errors: a collection that is not a member of the root itself, an assignment to the root's or another
+table's column, an expression reading the root, `delete` of a list. Not in a read-only session or transaction.
+
+Tests: `Wp15ElementSuite` (PostgreSQL and SQLite). The user pilot's `EMail.withSignInCredentials` (F-UP12) is one
+element query now, and `PasswordCredential.uniqueForReset` follows from it (`pilot/user/user.patch` regenerated for
+`EMail.scala`).
+
 ## Not in this step
 
 * Locks on projections (`select`) and joined queries (`Query2`): the stack's lock whole roots.
-* Bulk statements on owned tables (an update or delete of elements with their roots' versions raised) and F-UP12's
-  projection of an owned element with its root: they need a compiler rooted at an element's table. The user pilot's
-  F-UP12 pattern (`exists(…)`, then in memory) stays until then; a later step of WP15, before WP18.
+* Elements of elements (an owned collection below an owned entity) in `elements(…)`: reach them through `exists` on
+  the root; none of the stack's queries needs them.
 * `union`: stays with `sql"…"` (D-S5).

@@ -93,6 +93,19 @@ trait QueryCompiler:
                        limit: Option[Int], offset: Option[Int], extra: Vector[EntityMapping] = Vector.empty): (Compiled, Vector[Option[Codec]]) =
     if having.isEmpty then projection(select, preds, groups, sorts, limit, offset, extra)
     else throw new UnsupportedOperationException(s"${getClass.getName} has no having (1.1)")
+  /** The pairs `[root id, element id]` of the root's owned collection `collection` that match (1.1, WP15, D-S5;
+    * F-UP12): the root at slot 0, the element at slot 1. New in 1.1, so concrete here.
+    */
+  def elementPairs(collection: CollectionMapping, preds: Seq[Pred], sorts: Seq[Sort], limit: Option[Int], offset: Option[Int]): Compiled =
+    throw new UnsupportedOperationException(s"${getClass.getName} has no element statements (1.1)")
+  /** A bulk update of the matching elements of `collection`, the versions of their roots raised: statements to run in
+    * one transaction, the last answering the count (1.1, WP15, D-S5).
+    */
+  def elementUpdate(collection: CollectionMapping, assigns: Seq[Assign], preds: Seq[Pred]): Vector[Compiled] =
+    throw new UnsupportedOperationException(s"${getClass.getName} has no element statements (1.1)")
+  /** A bulk delete of the matching elements of an owned set, the versions of their roots raised (1.1, WP15, D-S5). */
+  def elementDelete(collection: CollectionMapping, preds: Seq[Pred]): Vector[Compiled] =
+    throw new UnsupportedOperationException(s"${getClass.getName} has no element statements (1.1)")
   /** The row of a joined query (`Query2`): the two sources' rows as one JSON array, in the dialect's function (1.1). */
   def pairRow(a: String, b: String): String = s"json_build_array($a, $b)"
   /** The roots a locking query locks (1.1, WP15): `<id>:<version>` per row in the query's order, the root rows locked by

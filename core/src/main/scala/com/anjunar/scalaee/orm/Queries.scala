@@ -216,3 +216,39 @@ final class Update[T <: Root] private[orm] (
   def execute(): Int =
     session.checkWritable("update")
     session.queryCount(compiled).toInt
+
+/** The elements of a root's owned collection (1.1, WP15, D-S5; F-UP12): `s.elements[User, EMail](_.emails)`. Its
+  * lambdas take the root and the element: `where((u, e) => lower(e.value.col) === key)`. `list` answers each matching
+  * element with its root, both loaded as the session loads them (the element is the instance in its root's
+  * collection); `set(…).execute()` and `delete()` change the element rows in bulk and raise their roots' versions, so an
+  * instance loaded before writes nothing over them.
+  */
+final class Elements[T <: Root, E <: Entity] private[orm] (
+    private[orm] val session: Session,
+    private[orm] val mapping: core.EntityMapping,
+    private[orm] val collection: core.CollectionMapping,
+    private[orm] val preds: Vector[Pred],
+    private[orm] val sorts: Vector[Sort],
+    private[orm] val assigns: Vector[Assign],
+    private[orm] val lim: Option[Int],
+    private[orm] val off: Option[Int]
+):
+  inline def where(inline body: (T, E) => Pred): Elements[T, E]   = withPred(PathCapture.rooted2[T, E, Pred](body))
+  inline def orderBy(inline body: (T, E) => Sort): Elements[T, E] = withSort(PathCapture.rooted2[T, E, Sort](body))
+  inline def set(inline body: (T, E) => Assign): Elements[T, E]   = withAssign(PathCapture.rooted2[T, E, Assign](body))
+
+  private def copy(preds: Vector[Pred] = preds, sorts: Vector[Sort] = sorts, assigns: Vector[Assign] = assigns,
+                   lim: Option[Int] = lim, off: Option[Int] = off): Elements[T, E] =
+    new Elements(session, mapping, collection, preds, sorts, assigns, lim, off)
+  def withPred(p: Pred): Elements[T, E]     = copy(preds = preds :+ p)
+  def withSort(s: Sort): Elements[T, E]     = copy(sorts = sorts :+ s)
+  def withAssign(a: Assign): Elements[T, E] = copy(assigns = assigns :+ a)
+  def limit(n: Int): Elements[T, E]         = copy(lim = Some(n))
+  def offset(n: Int): Elements[T, E]        = copy(off = Some(n))
+
+  /** Each matching element with its root, in the order asked, then by root and element id. */
+  def list: Vector[(T, E)] = session.elementList(this).asInstanceOf[Vector[(T, E)]]
+  /** Runs the assignments on the matching elements; answers how many elements it changed. */
+  def execute(): Int = session.elementWrite(collection.path, session.compilerOf(mapping).elementUpdate(collection, assigns, preds))
+  /** Deletes the matching elements of an owned set with what they own; answers how many. */
+  def delete(): Int = session.elementWrite(collection.path, session.compilerOf(mapping).elementDelete(collection, preds))

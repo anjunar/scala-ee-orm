@@ -71,6 +71,10 @@ private[orm] final class SqliteQueryCompiler(root: EntityMapping, locales: Seq[S
   // SQLite has no `distinct on`: distinctRoots keeps the first row of each group by row_number() (1.1, D3)
   override protected def nativeDistinctOn: Boolean = false
 
+  // SQLite has no DML in a `with`: the versions first, then the elements, in the session's transaction (1.1, WP15)
+  override protected def elementWrite(matched: String, dml: String => String, params: Vector[String | Null]): Vector[Compiled] =
+    Vector(elementVersions(matched, params), CountingCompiled(dml(s"($matched) m") + " returning 1", params))
+
   override protected def sibling(m: EntityMapping): com.anjunar.scalaee.orm.core.SqlQueryCompiler = new SqliteQueryCompiler(m, locales)
 
   override protected def counted(dml: String, params: Vector[String | Null]): Compiled =

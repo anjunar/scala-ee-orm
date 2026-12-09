@@ -17,12 +17,11 @@ final class EMail extends Entity:
 object EMail:
   def canonical(value: String): String = Option(value).map(_.trim.toLowerCase(Locale.ROOT)).getOrElse("")
 
-  /** The application queries the address itself; an owned entity is reached through its root (F-UP12): the accounts that
-    * hold the address, then the address in each.
+  /** The application queries the address itself; an owned entity is queried with its root (F-UP12, WP15 step 4):
+    * each matching address with the account that holds it.
     */
   def withSignInCredentials(address: String)(using s: Session): Vector[(User, EMail)] =
     val key = canonical(address)
-    s.query[User].where(u => exists(lower(u.emails.each.value.col) === key)).list
-      .flatMap(u => u.emails.iterator.filter(e => canonical(e.value.get) == key).map(u -> _))
+    s.elements[User, EMail](_.emails).where((_, e) => lower(trim(e.value.col)) === key).list
 
   def findCanonical(value: String)(using s: Session): Option[(User, EMail)] = withSignInCredentials(value).headOption
