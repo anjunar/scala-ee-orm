@@ -81,3 +81,8 @@ read ("no identity"). The stack bound both itself (`bind[Entity](_.name(_.id, "i
   `version` of the application's wins, before and after.
 
 **The stack's move:** drop the two `bind` calls (they are harmless if kept).
+
+The mapper fixed it on its side too (json-mapper 5aece55, 2026-12-09): under `Annotated`, `identity`, `version` and
+an owner pointer bind their members themselves. Checked together (`OrmJsonBindingSuite`, the last case): the mapper alone
+writes `id` and `version`; with the ORM's binds on top the document is the same on server and client, with no
+duplicate-binding problem; an application's own names still win. The ORM keeps its binds against an older mapper snapshot.

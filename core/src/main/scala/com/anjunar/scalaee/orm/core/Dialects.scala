@@ -44,6 +44,10 @@ trait AggregateStatements:
   def delete: String
   /** The lock of a locking load (4.5). */
   def lock: String
+  /** The root's version raised by one without a change (1.1, WP15, D-S5): `(id, version)` guarded, the new version
+    * answered, no row where it is stale or gone.
+    */
+  def forceIncrement: String = throw new UnsupportedOperationException(s"${getClass.getName}: no forceIncrement (1.1)")
 
 /** One statement of a save that is several (14.4): its text, and what its rows must be. The session runs the steps in
   * order in one transaction and checks each, so that a save keeps the guarantees of 5.4 without an assertion inside
@@ -95,7 +99,7 @@ trait QueryCompiler:
     * the statement as `wait` says. The roots are loaded by a second statement, after the locks (4.5, E-O3).
     */
   def lockedIds(preds: Seq[Pred], sorts: Seq[Sort], limit: Option[Int], offset: Option[Int],
-                wait: com.anjunar.scalaee.orm.LockWait): Compiled =
+                wait: com.anjunar.scalaee.orm.LockWait, shared: Boolean = false): Compiled =
     throw new UnsupportedOperationException(s"${getClass.getName} has no locking queries (1.1)")
 
 /** PostgreSQL 19, the ORM's dialect since draft 0.2 (11): one statement per save with its assertion inside (5.4),

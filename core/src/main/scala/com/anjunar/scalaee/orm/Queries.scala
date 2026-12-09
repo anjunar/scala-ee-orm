@@ -17,7 +17,8 @@ private[orm] final case class QueryBase(
     off: Option[Int],
     distinct: Vector[Expr[?]] = Vector.empty,
     lock: Option[LockWait] = None,
-    having: Vector[Pred] = Vector.empty
+    having: Vector[Pred] = Vector.empty,
+    shared: Boolean = false
 ):
   def compiler = session.compilerOf(mapping)
 
@@ -78,7 +79,12 @@ final class Query[T <: Root] private[orm] (private[orm] val base: QueryBase):
     */
   def lock(wait: LockWait): Query[T] = new Query(base.copy(lock = Some(wait)))
   /** `lock(LockWait.Wait)`: `for no key update`, waiting for other holders. */
-  def forUpdate: Query[T]  = lock(LockWait.Wait)
+  def forUpdate: Query[T]  = new Query(base.copy(lock = Some(base.lock.getOrElse(LockWait.Wait)), shared = false))
+  /** A shared lock (1.1, WP15, D-S5; JPA's `PESSIMISTIC_READ`): `for share`, so that no other transaction changes or
+    * deletes the roots until this one ends, while others may share it; with `noWait`, `skipLocked` or `lockTimeout`
+    * as any lock. SQLite's write transaction is the lock, as for `forUpdate`.
+    */
+  def forShare: Query[T]   = new Query(base.copy(lock = Some(base.lock.getOrElse(LockWait.Wait)), shared = true))
   /** `lock(LockWait.SkipLocked)`: rows other transactions hold are left out, as a queue's workers take work. */
   def skipLocked: Query[T] = lock(LockWait.SkipLocked)
   /** `lock(LockWait.NoWait)`: `LockNotAvailable` at once where another transaction holds a row. */
@@ -90,7 +96,7 @@ final class Query[T <: Root] private[orm] (private[orm] val base: QueryBase):
   def compiled: Compiled =
     if base.lock.isDefined then
       if base.distinct.nonEmpty then throw new UnsupportedOperationException("a locking distinctOn query: PostgreSQL locks no rows of a distinct selection")
-      base.compiler.lockedIds(base.preds, base.sorts, base.lim, base.off, base.lock.get)
+      base.compiler.lockedIds(base.preds, base.sorts, base.lim, base.off, base.lock.get, base.shared)
     else if base.distinct.nonEmpty then
       base.compiler.distinctRoots(base.session.rootRow(base.mapping, "r"), base.distinct, base.preds, base.sorts, base.lim, base.off)
     else base.compiler.roots(base.session.rootRow(base.mapping, "r"), base.preds, base.sorts, base.lim, base.off)

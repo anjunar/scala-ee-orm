@@ -290,6 +290,10 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
   val delete: String =
     s"delete from ${root.quotedTable} r where r.${root.id.quoted} = $$1::uuid and r.${root.version.get.quoted} = $$2::int8${scoped("r")} returning r.${root.id.quoted}::text"
 
+  override val forceIncrement: String =
+    val v = root.version.get.quoted
+    s"update ${root.quotedTable} r set $v = r.$v + 1 where r.${root.id.quoted} = $$1::uuid and r.$v = $$2::int8${scoped("r")} returning r.$v::text"
+
   /** The lock of a locking load (4.5): on the root row, before the load; answers the row's version (1.1, WP15), which a
     * root the session holds must have. A wait clause may follow (`Dialect.lockWait`).
     */

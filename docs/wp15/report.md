@@ -82,9 +82,34 @@ The stack's stand-in locks ids one by one with `get(id, lock = true)` and runs t
 The stand-in's note "a root this session already holds keeps its local state" becomes `StaleAggregate` when the held
 copy is older than the row. The stand-in can go once the stack's ORM dependency is 1.1.0-SNAPSHOT with this commit.
 
+## Step 2: the query language's gaps and the last lock modes (2026-12-09)
+
+Built on the branch `wp15-query`; its first part (531354d) reached master early, for the stack.
+
+| Gap (D-S5, F-UP9, F-UP14) | Built |
+|---|---|
+| `trim`, `length`, `lower`, `concat`, `coalesce`, `cast[V](e, sqlType)`, `when(…).when(…).otherwise(…)` | functions and `case` in conditions, projections and orders; SQLite's `cast as integer/real/text` |
+| a value array's membership and size | `holds(v)` (PostgreSQL `= any`, SQLite `json_each`), `cardinality` (`cardinality`, `json_array_length`) |
+| a condition on the discriminator | `isA[V]` on a root or on an owned entity reached through `each`: the hierarchy's discriminator `in` the values of `V` and its subclasses; outside a hierarchy a `MappingException` |
+| a path into a variant's member | `as[V](v => …)`: the discriminator and the condition on `V`'s own members |
+| typed `having` | `having` on `Projection` and `Projection2` |
+| fragments that compose | `Fragment ++`, `Fragment.empty`, `Fragment.join` |
+| `forceIncrement` | `Session.forceIncrement(root)` and `forceIncrementAll`: one guarded `update … set version = version + 1 … returning`, `StaleAggregate` where stale or gone, the snapshot's version raised so local edits save at it, put back on rollback; inside a transaction the row's lock is held to its end (JPA's `OPTIMISTIC_` and `PESSIMISTIC_FORCE_INCREMENT` alike) |
+| a shared lock | `Query.forShare` (`for share of r`, JPA's `PESSIMISTIC_READ`), with `noWait`, `skipLocked`, `lockTimeout`; `forUpdate` and `forShare` keep a wait chosen before them |
+
+The user pilot uses `isA`, `as` and `++` instead of its raw SQL (`User.expiredRegistrationIds`,
+`TwitchCredential.byTwitchId`, `WebAuthnCredential.registered`, `FlowToken`'s concatenation).
+
+Decisions (mine): `isA` and `as` refuse a class outside the hierarchy at compile time (`V <: E`) and a path outside a
+hierarchy at run time; a forced version is no change, so no save observer hears of it; `forceIncrement` takes only a
+root the session read (a new one has no version to raise).
+
+Tests: `Wp15QuerySuite` (functions, arrays, having; PostgreSQL and SQLite), `Wp15HierarchySuite` (`isA` and `as` on
+`Shape` and `Form.fields`, the refusal; both databases), `Wp15ForceSuite` (`forceIncrement` with a stale copy and a
+rollback on both databases; `forShare` beside a second sharer and against `noWait.forUpdate`).
+
 ## Not in this step
 
-* Locks on projections (`select`) and joined queries (`Query2`): the stack's uses lock whole roots. A projection that
-  must lock can lock its roots first.
-* `forceIncrement` (D-S5): a save bumps the version anyway; an explicit bump without a change is a later item of WP15.
-* The rest of WP15 (D-S5's query-language gaps) and of WP13 (on `wp13-keys`).
+* Locks on projections (`select`) and joined queries (`Query2`): the stack's lock whole roots.
+* D-S5's remaining items: bulk statements on owned tables and with expressions, native DML, subqueries on other roots,
+  a path from a member's name, and F-UP12's projection of an owned element with its root; they follow on `wp15-query`.

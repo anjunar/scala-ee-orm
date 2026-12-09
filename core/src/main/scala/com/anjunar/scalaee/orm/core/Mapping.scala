@@ -824,7 +824,8 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
         case x if annotationOf[ListIndex](x).isDefined =>
           x match
             case s: LogicalProperty.Scalar[Any] if !s.isWritable && !embedded && !isRoot && s.valueType.show.stripPrefix("scala.") == "Int" => indexMember = s
-            case _ => throw new MappingException(s"${where(x)}: @ListIndex is a ReadOnlyProperty[Int] (ListIndex.property()) of an owned list's element (F-C4-6)")        case d: LogicalProperty.Plain[Any] if !d.isWritable && !d.isStable && annotationOf[Embedded](d).isEmpty => ()
+            case _ => throw new MappingException(s"${where(x)}: @ListIndex is a ReadOnlyProperty[Int] (ListIndex.property()) of an owned list's element (F-C4-6)")
+        case d: LogicalProperty.Plain[Any] if !d.isWritable && !d.isStable && annotationOf[Embedded](d).isEmpty => ()
         case s: LogicalProperty.Scalar[Any] if annotationOf[Owner](s).isDefined =>
           if embedded then throw new MappingException(s"${where(s)}: @Owner in an @Embedded class; it belongs to the owned entity (14.3)")
           if isRoot then

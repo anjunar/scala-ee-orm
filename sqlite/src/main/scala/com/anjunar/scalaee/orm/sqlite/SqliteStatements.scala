@@ -263,6 +263,10 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
   val delete: String =
     s"delete from ${root.quotedTable} where ${root.id.quoted} = ?1 and ${root.version.get.quoted} = ?2${if tenant then s" and $tenantCol = $Tenant" else ""} returning ${root.id.quoted}"
 
+  override val forceIncrement: String =
+    val v = root.version.get.quoted
+    s"update ${root.quotedTable} set $v = $v + 1 where ${root.id.quoted} = ?1 and $v = ?2${if tenant then s" and $tenantCol = $Tenant" else ""} returning $v"
+
   /** A locking load (4.5): SQLite has no row locks; the transaction holds the database's write lock from its start
     * (`BEGIN IMMEDIATE`, the sources'), so this only finds the root and answers its version (1.1, WP15).
     */

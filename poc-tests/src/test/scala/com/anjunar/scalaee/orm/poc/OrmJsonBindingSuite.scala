@@ -64,3 +64,15 @@ class OrmJsonBindingSuite extends munit.FunSuite:
     for m <- Seq(before, after) do
       val k = keys(m.write(order))
       assert(k("uuid") && k("rev") && !k("id") && !k("version"), k.toString)
+
+  test("the mapper binds them itself too (json-mapper 5aece55): without the ORM's binds, and both together, one JSON"):
+    val mapperOnly = base(BindingMode.Annotated).identity[Entity](_.id).version[Root](_.version).build()
+    val k = keys(mapperOnly.write(order))
+    assert(k("id") && k("version"), k.toString)
+    // the ORM's binds on top of the mapper's: the same document, no duplicate-binding problem, server and client
+    val server = OrmJson.configure(base(BindingMode.Annotated)).build().write(order).render
+    val client = OrmJson.configureClient(base(BindingMode.Annotated)).build().write(order).render
+    val plain  = base(BindingMode.Annotated).identity[Entity](_.id).version[Root](_.version).build().write(order).render
+    assertEquals(server, plain)
+    assertEquals(client, plain)
+    assertEquals(plain, s"""{"id":"${order.id.get}","version":7}""")

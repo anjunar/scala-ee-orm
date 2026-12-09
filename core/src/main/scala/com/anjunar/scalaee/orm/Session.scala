@@ -161,6 +161,11 @@ private[orm] final class Columns(cols: Vector[ColumnMapping], values: Array[Any]
       while i < cols.size && cols(i).column != c.column do i += 1
       if i < cols.size then i else -1
   def contains(c: ColumnMapping): Boolean = index(c) >= 0
+  /** The same columns with `c`'s kept value replaced (1.1, WP15: a forced version). */
+  def withValue(c: ColumnMapping, value: Any): Columns =
+    val copy = values.clone()
+    copy(index(c)) = value
+    new Columns(cols, copy)
   /** The kept value of `c`; `c` must be one of the columns. */
   def raw(c: ColumnMapping): Any = values(index(c))
   /** The kept value of `c` as JSON, `null` where the snapshot has no such column. */
@@ -1446,6 +1451,36 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     }
     announce(Vector(EntityChange(ChangeKind.Deleted, m.descriptor.name, root.id.get, m.descriptor.name, root, Some(root), Vector.empty)))
 
+  /** Raises a loaded root's version by one now, without a change of its own (1.1, WP15, D-S5; JPA's
+    * `OPTIMISTIC_FORCE_INCREMENT` and `PESSIMISTIC_FORCE_INCREMENT`): one guarded `update`, so that a writer that read
+    * the old version is refused as stale, as when a part the version does not cover changed. Inside a transaction the
+    * update holds the row's lock to its end and rolls back with it. `StaleAggregate` if the row is at another version or
+    * gone; a root this session has not read is an `IllegalArgumentException`. No save observer hears of it: nothing of
+    * the aggregate changed. Local edits stay pending for the next save.
+    */
+  def forceIncrement[T <: Root](root: T): Unit =
+    checkOpen(s"forceIncrement ${root.id.get}")
+    checkWritable("forceIncrement")
+    val m    = mappingOf(root).base
+    val snap = snapshotOf(root)
+    if snap == null || snap.nn.readOnly then
+      throw new IllegalArgumentException(s"${m.descriptor.name} ${root.id.get}: forceIncrement takes a root this session read (it has no version yet)")
+    val was  = version(root)
+    val rows = run(db.statements(m).forceIncrement, Seq(root.id.get.toString, was.toString))
+    if rows.isEmpty then throw new StaleAggregate(m.descriptor.name, root.id.get, was, "another writer saved or deleted it")
+    val now     = rows.head.nn.toLong
+    val vcol    = mappingOf(root).version.get
+    val before  = snap.nn
+    val local   = root.version.get
+    root.ormSnapshot = new EntitySnapshot(before.columns.withValue(vcol, now), before.collections, before.readOnly)
+    root.version.set(now)
+    if pinned != null then provisional += { () =>
+      root.ormSnapshot = before
+      root.version.set(local)
+    }
+
+  /** [[forceIncrement]] for each root, in order. */
+  def forceIncrementAll(roots: Seq[Root]): Unit = roots.foreach(r => forceIncrement(r))
   // ---- transactions (4.5; 1.1, WP10: docs/uow/design.md 2) ---------------------------------------------------------
 
   /** Pins one connection from `BEGIN` to `COMMIT` or `ROLLBACK`; a failed statement makes the transaction
