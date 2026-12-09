@@ -103,6 +103,8 @@ private[orm] object SqliteDialect extends Dialect:
     com.anjunar.scalaee.orm.core.CountingCompiled(dml + " returning 1", params)
 
   override def tableBehindCte(table: String): String = "main." + com.anjunar.scalaee.orm.core.Mapping.quote(table)
+  // SQLite 3.54 inlines a filter named twice by itself; the hint (3.35 and later, every SQLite the ORM runs on) keeps it so
+  override def filterCte: String = "as not materialized"
 
   // 1.1, WP10 (docs/uow/design.md 2.3, 7): one writer, every transaction serialisable; read-only by `query_only`
   override def begin(options: com.anjunar.scalaee.orm.TransactionOptions): Vector[String] =

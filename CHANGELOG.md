@@ -38,6 +38,9 @@ Binary compatible with 1.0 for every module 1.0 published (`sbt apiCheck`). The 
   `session.clear(discard)` let go of what a session holds and refuse unsaved changes unless `discard`. A detached
   instance is refused by `save` and `delete`; load it again. For bulk writes in one transaction (F-C4-11,
   `docs/fc411/report.md`).
+* `rows(sql"…".from[T])` in a tenant's session writes the tenant's filtering CTEs `as not materialized` (PostgreSQL
+  and SQLite), so a fragment that names a table twice (a self-join, a correlated `not exists`) reads the table's
+  indexes instead of a materialized copy of the tenant's rows (F-C4-12, `docs/wp1/report.md`).
 
 * Transaction options (read-only, time-out, isolation, `RequiresNew`), hooks, `SessionScopes`, `UnitOfWork`.
 * Integrations: the servlet unit filter, CDI's `CurrentSession` and `@Transactional`, the JAX-RS unit of work

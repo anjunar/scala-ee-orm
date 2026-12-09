@@ -39,6 +39,11 @@ trait Dialect:
     * `recursive` already reads the table, SQLite needs the schema (`main."t"`), or it finds a circular reference.
     */
   def tableBehindCte(table: String): String = com.anjunar.scalaee.orm.core.Mapping.quote(table)
+  /** What stands between the name and the body of a tenant's filtering common table expression (D4, 1.1): `as` where
+    * the database inlines such a CTE anyway, `as not materialized` where it would otherwise materialize one the
+    * fragment names twice and lose the table's indexes. Only these filters take it, never a writing CTE of a save.
+    */
+  def filterCte: String = "as"
   /** The statements after `BEGIN` that set a transaction's options (1.1, WP10; docs/uow/design.md 2.3); none by default. */
   def begin(options: com.anjunar.scalaee.orm.TransactionOptions): Vector[String] = Vector.empty
   /** The statements after `COMMIT` or `ROLLBACK` that undo what `begin` set on the connection; none by default. */

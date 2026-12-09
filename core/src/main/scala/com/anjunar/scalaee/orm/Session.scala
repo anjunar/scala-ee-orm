@@ -852,6 +852,14 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     * read the tenant's rows. A tenant-scoped table the fragment names but does not declare is refused.
     */
   def rows(d: DeclaredSql): Vector[Json.Obj] =
+    val (text, params) = declaredText(d)
+    runQuery(Compiled(db.dialect.rowsAsJson(text), params), "sql").map(r => Json.parse(r.nn).asInstanceOf[Json.Obj])
+
+  /** The text `rows(d)` sends before `rowsAsJson` and the tenant token's binding, and its parameters. The tenant's
+    * common table expressions are pure filters: the dialect may have them inlined (`Dialect.filterCte`), so that a
+    * fragment that names a table twice (a self-join, a correlated `not exists`) still uses the table's indexes.
+    */
+  private[orm] def declaredText(d: DeclaredSql): (String, Vector[String | Null]) =
     val (sql, params) = fragmentText(d.fragment)
     val tenantTables  = d.sources.map(t => db.mappingOf(Reflection.of(using t.asInstanceOf[TypeToken[Any]])))
       .filter(_.tenantScoped).flatMap(db.aggregateTables).distinct
@@ -860,9 +868,10 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       if tenantTables.isEmpty || scope.tenant.isEmpty then sql
       else
         val tc   = Mapping.quote(Statements.TenantColumn)
-        val ctes = tenantTables.map { t => s"${Mapping.quote(t)} as (select * from ${db.dialect.tableBehindCte(t)} where $tc = ${Statements.Tenant})" }
+        val as   = db.dialect.filterCte
+        val ctes = tenantTables.map { t => s"${Mapping.quote(t)} $as (select * from ${db.dialect.tableBehindCte(t)} where $tc = ${Statements.Tenant})" }
         s"with ${ctes.mkString(", ")} select * from ($sql) q"
-    runQuery(Compiled(db.dialect.rowsAsJson(text), params), "sql").map(r => Json.parse(r.nn).asInstanceOf[Json.Obj])
+    (text, params)
 
   /** A statement of the application's own that changes rows (1.1, WP15, D-S5; native DML): one `insert`, `update` or
     * `delete` of a `sql"…"` fragment in the dialect's SQL, without a `returning` of its own; answers how many rows it

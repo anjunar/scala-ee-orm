@@ -44,3 +44,30 @@ The new texts reach the database through `Dialect.compiler` (windows, `distinct 
 The check reads identifiers, not the statement's structure: a column or alias spelt like a tenant-scoped table (an
 `orders.note` column beside a table `note`) counts as naming it. Declaring the type (`.from[Note]`) answers it; the
 check errs on the side of refusing.
+
+## F-C4-12: the tenant's CTEs inlined (2026-12-09, draft 0.68)
+
+Found by the stack's monitoring move. In a tenant's session `rows(sql"…".from[T])` shadows each declared table with
+`with "T" as (select * from "T" where tenant = …)`. PostgreSQL inlines a CTE only when it is referenced once. A
+fragment that names the table twice (a self-join, a correlated `not exists`) therefore got a materialized CTE: every
+row of the tenant was read once, then scanned with the fragment's filter, and the period index went unused. The results
+were right; only the cost was wrong.
+
+Now `Dialect.filterCte` gives the word between the name and the body:
+
+* **PostgreSQL:** `as not materialized`. The CTEs are pure filters, so inlining is always safe.
+* **SQLite:** SQLite 3.54 (sqlite-jdbc) already inlines such a CTE by itself, and `as materialized` would materialize
+  it. It takes the same hint, which every SQLite the ORM runs on understands (3.35 and later), so the plan does not
+  depend on the planner's choice.
+
+No other CTE the ORM writes takes it; the writing CTEs of a save are untouched. `Session.declaredText` is the text
+before `rowsAsJson`.
+
+`FC412Suite` covers a self-join and a correlated `not exists` over a tenant table, 2 × 10,000 rows with an `@Index` on
+the period column:
+
+* **PostgreSQL** (`explain`): the plan names `fc412_visit_started_at_idx` and has no CTE. Without the hint it has a
+  `CTE Scan`.
+* **SQLite** (`explain query plan`): `SEARCH … USING INDEX fc412_visit_started_at_idx` and no `MATERIALIZE`.
+* **Results:** on both, they equal the same queries written with the tenant in their text.
+* **Writing CTEs:** the insert, update and delete statements of two aggregates contain no `materialized`.

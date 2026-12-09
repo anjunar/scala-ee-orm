@@ -126,6 +126,9 @@ trait QueryCompiler:
 private[orm] object PostgresDialect extends Dialect:
   def name: String = "postgresql"
 
+  // a tenant filter named twice by a fragment is still inlined, so the table's indexes serve it
+  override def filterCte: String = "as not materialized"
+
   override def lockWait(wait: com.anjunar.scalaee.orm.LockWait): String = wait match
     case com.anjunar.scalaee.orm.LockWait.NoWait     => " nowait"
     case com.anjunar.scalaee.orm.LockWait.SkipLocked => " skip locked"
