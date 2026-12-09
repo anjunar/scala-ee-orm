@@ -73,3 +73,46 @@ class Wp15QuerySuite extends LabSuite:
     db.session:
       assertEquals(Session.current.rows(query(Some("carrot")).from[W15QItem]).size, 1)
       assertEquals(Session.current.rows(query(None).from[W15QItem]).size, 4)
+
+  /** D-S5's rest: bulk updates from expressions, arithmetic, subqueries on another root, paths by name, native DML. */
+  private def more(d: Database): Unit =
+    fill(d)
+    d.session:
+      val s = Session.current
+      def names(q: Query[W15QItem]) = q.orderBy(_.qty.asc).list.map(_.name.get.trim)
+      // arithmetic in a projection and a bulk update from an expression; the version of each changed row rises
+      assertEquals(s.query[W15QItem].select(i => i.qty.col * 2 + 1).orderBy(_.qty.asc).list, Vector(5, 7, 15, 19))
+      assertEquals(s.update[W15QItem].set(i => i.qty := i.qty.col + 10).where(i => trim(i.name.col) === "banana").execute(), 2)
+      assertEquals(s.query[W15QItem].select(i => tuple(trim(i.name.col), i.qty.col)).orderBy(_.qty.asc).list,
+        Vector(("apple", 3), ("carrot", 9), ("banana", 12), ("banana", 17)))
+      assertEquals(s.query[W15QItem].where(_.qty > 10).list.map(_.version.get).distinct, Vector(1L))
+      // a subquery on a root's query: ids, and named paths beside a lambda's
+      assertEquals(names(s.query[W15QItem].where(_.id isIn s.query[W15QItem].where(_.tags.holds("fruit")).ids)), Vector("apple", "banana", "banana"))
+      assertEquals(names(s.query[W15QItem].where(i => i.qty > 5 && Paths.named[W15QItem, Int]("qty") < 13)), Vector("carrot", "banana"))
+      assertEquals(names(s.query[W15QItem].withPred(Paths.named[W15QItem, String]("name") like "car%")), Vector("carrot"))
+      assertEquals(s.query[W15QItem].withSort(Paths.named[W15QItem, Int]("qty").desc).list.head.qty.get, 17)
+      intercept[Exception](s.query[W15QItem].withPred(Paths.named[W15QItem, Int]("nope") > 1).list)
+      // native DML
+      assertEquals(s.execute(sql"update wp15q_item set qty = qty - ${10} where qty > ${10}"), 2)
+      assertEquals(s.query[W15QItem].select(_.qty.col).orderBy(_.qty.asc).list, Vector(2, 3, 7, 9))
+      assertEquals(s.execute(sql"delete from wp15q_item where qty = ${2}"), 1)
+    d.readOnlySession:
+      intercept[IllegalStateException](Session.current.execute(sql"delete from wp15q_item"))
+
+  test("bulk updates from expressions, subqueries, named paths, native DML on PostgreSQL"):
+    more(db)
+
+  test("bulk updates from expressions, subqueries, named paths, native DML on SQLite"):
+    val file = java.nio.file.Paths.get("target", "sqlite", "orm_wp15m.db")
+    java.nio.file.Files.createDirectories(file.getParent)
+    for suffix <- Seq("", "-wal", "-shm") do java.nio.file.Files.deleteIfExists(java.nio.file.Paths.get(file.toString + suffix))
+    val lite = SqliteJdbcSource.file(file)
+    try more(new Database(lite, dialect = Sqlite.dialect))
+    finally lite.close()
+
+  test("a subquery on another root: references among a query's roots"):
+    val (ids, _) = fixture(2, 1)
+    db.session:
+      val s = Session.current
+      assertEquals(s.query[Order].where(_.customer isIn s.query[Customer].asRefs).list.map(_.id.get).toSet, ids.toSet)
+      assertEquals(s.query[Order].where(_.customer isIn s.query[Customer].where(_.id isIn Seq(java.util.UUID.randomUUID())).asRefs).list, Vector.empty)

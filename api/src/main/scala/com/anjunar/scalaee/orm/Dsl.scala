@@ -3,7 +3,7 @@ package com.anjunar.scalaee.orm
 import scala.annotation.targetName
 
 import com.anjunar.scalaee.property.{ListProperty, Property, SetProperty}
-import com.anjunar.scalaee.property.path.{Captured, PathCapture}
+import com.anjunar.scalaee.property.path.{Captured, PathCapture, PathScope, PathStep, PropertyPath}
 
 // The query language's expressions (docs/ARCHITECTURE.md 7). A query's lambdas are entry points of Property's capture
 // protocol (7.1): their entity parameter is never an object, only the root of paths, and the operators below take
@@ -26,8 +26,19 @@ sealed trait Expr[V]:
   def isNull: Pred          = Pred.IsNull(this, negated = false)
   def isNotNull: Pred       = Pred.IsNull(this, negated = true)
   def isIn(vs: Iterable[V]): Pred = Pred.In(this, vs.toVector)
+  /** Among the values another root's query answers (1.1, WP15, D-S5): `o.customer.col isIn s.query[Customer].where(…).asRefs`. */
+  def isIn(sub: SubQuery[V]): Pred = Pred.InSub(this, sub)
   def asc: Sort             = Sort(this, ascending = true)
   def desc: Sort            = Sort(this, ascending = false)
+  /** Arithmetic on a number (1.1, WP15, D-S5), for bulk updates and projections: `o.stock.col - 1`. */
+  def +(v: V): Expr[V]       = Expr.Op("+", this, Expr.Value(v))
+  def -(v: V): Expr[V]       = Expr.Op("-", this, Expr.Value(v))
+  def *(v: V): Expr[V]       = Expr.Op("*", this, Expr.Value(v))
+  def /(v: V): Expr[V]       = Expr.Op("/", this, Expr.Value(v))
+  def +(e: Expr[V]): Expr[V] = Expr.Op("+", this, e)
+  def -(e: Expr[V]): Expr[V] = Expr.Op("-", this, e)
+  def *(e: Expr[V]): Expr[V] = Expr.Op("*", this, e)
+  def /(e: Expr[V]): Expr[V] = Expr.Op("/", this, e)
 
 object Expr:
   /** A path captured at the query's entity: a column, after references and owned entities on the way (7.2). */
@@ -56,6 +67,8 @@ object Expr:
       extends Expr[V]:
     def partitionBy(es: Expr[?]*): Window[V] = copy(partition = partition ++ es)
     def orderBy(ss: Sort*): Window[V]        = copy(order = order ++ ss)
+  /** `l op r` for `+`, `-`, `*`, `/` (1.1, WP15): typed by the side with a column. */
+  final case class Op[V](op: String, l: Expr[?], r: Expr[?]) extends Expr[V]
   /** The first of `items` that is not NULL (1.1, WP15): built by `coalesce`. Typed by the first item's column. */
   final case class Coalesce[V](items: Vector[Expr[?]]) extends Expr[V]
   /** `e` as a value of the SQL type `sqlType` (1.1, WP15), the mapping's PostgreSQL name: built by `cast`. */
@@ -101,13 +114,40 @@ object Pred:
   final case class TypeIs(entity: Expr[?], types: Vector[com.anjunar.scalaee.reflection.ClassDescriptor[?]]) extends Pred
   /** The entity at `entity`'s path is a `variant` and `condition`, captured at the variant, holds (1.1, WP15): `as`. */
   final case class AsVariant(entity: Expr[?], variant: com.anjunar.scalaee.reflection.ClassDescriptor[?], condition: Pred) extends Pred
+  /** `e` is among the ids another root's query answers (1.1, WP15, D-S5): built by `isIn(query.ids)`. */
+  final case class InSub(e: Expr[?], sub: SubQuery[?]) extends Pred
 
 /** An order key. */
 final case class Sort(e: Expr[?], ascending: Boolean)
 
-/** One assignment of a bulk update (7.3). */
+/** One assignment of a bulk update (7.3): a value, or since 1.1 (WP15, D-S5) an expression over the row's columns,
+  * `set(o => o.stock := o.stock.col - 1)`.
+  */
 final case class Assign(target: Expr.Path[?], value: Any)
 
+/** The ids of another root's query, as a subquery of a condition (1.1, WP15, D-S5): `Query.ids` (as `UUID`s) or
+  * `Query.asRefs` (as references to the roots), compared with `isIn`. Uncorrelated: the subquery names none of the outer
+  * query's sources.
+  */
+final class SubQuery[V] private[orm] (private[orm] val root: com.anjunar.scalaee.reflection.ClassDescriptor[?],
+                                      private[orm] val preds: Vector[Pred])
+
+/** Paths from members' names (1.1, WP15, D-S5), for code that builds conditions at run time, as the stack's search
+  * providers do: `query.withPred(Paths.named[User, String]("nickName").like("%a%"))`. The names are members of the
+  * root, then of embedded classes or owned to-one entities on the way; an unknown name fails when the query compiles.
+  * A named path may sit beside the lambda's paths of one clause.
+  */
+object Paths:
+  /** The scope of every named path: no lambda's, so the compiler takes it at the query's root. */
+  val scope: PathScope = new PathScope
+  def named[T, V](members: String*)(using t: com.anjunar.scalaee.reflection.TypeToken[T]): Expr[V] =
+    if members.isEmpty then throw new IllegalArgumentException("a named path needs at least one member")
+    Expr.Path(Captured(scope, 0, PropertyPath.fromSteps[T](t, members.map(PathStep.Member(_))*).asInstanceOf[PropertyPath[?, V]]))
+
+/** `like` and `ilike` on a text expression (1.1, WP15): a named path, `lower(…)`, `concat(…)`. */
+extension (e: Expr[String])
+  infix def like(pattern: String): Pred  = Pred.Like(e, pattern, caseInsensitive = false)
+  infix def ilike(pattern: String): Pred = Pred.Like(e, pattern, caseInsensitive = true)
 // The path markers, so that one import of this package serves a query: `o.lines.each.quantity` (7.2).
 export com.anjunar.scalaee.property.path.{each, eachKey, eachValue}
 
@@ -127,6 +167,10 @@ extension [T](inline p: Property[T])
   inline def desc: Sort           = Sort(Expr.Path(PathCapture.path[T](p)), ascending = false)
   /** An assignment of a bulk update. */
   inline def :=(v: T): Assign     = Assign(Expr.Path(PathCapture.path[T](p)), v)
+  /** An assignment from an expression over the row (1.1, WP15): `o.stock := o.stock.col - 1`. */
+  inline def :=(e: Expr[T]): Assign = Assign(Expr.Path(PathCapture.path[T](p)), e)
+  /** Among the values another root's query answers (1.1, WP15, D-S5). */
+  inline def isIn(sub: SubQuery[T]): Pred = Pred.InSub(Expr.Path(PathCapture.path[T](p)), sub)
   /** A localized member in exactly `locale`, no fallback (WP2): `where(a => a.title.in("en") === "Hello")`. */
   infix inline def in(locale: String): Expr[T] = Expr.InLocale(Expr.Path(PathCapture.path[T](p)), Some(locale))
   /** A localized member in exactly the session's locale, no fallback (WP2). */

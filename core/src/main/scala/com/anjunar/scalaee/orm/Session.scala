@@ -780,6 +780,20 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         s"with ${ctes.mkString(", ")} select * from ($sql) q"
     runQuery(Compiled(db.dialect.rowsAsJson(text), params), "sql").map(r => Json.parse(r.nn).asInstanceOf[Json.Obj])
 
+  /** A statement of the application's own that changes rows (1.1, WP15, D-S5; native DML): one `insert`, `update` or
+    * `delete` of a `sql"…"` fragment in the dialect's SQL, without a `returning` of its own; answers how many rows it
+    * changed. Its arguments are bound parameters. It bypasses the aggregates: no version is raised unless it raises
+    * one, no snapshot or instance this session holds is touched, no observer hears of it. In a session of a tenant a
+    * tenant-scoped table is refused, as for `rows` without declared sources. Not in a read-only session or transaction.
+    */
+  def execute(f: Fragment): Int =
+    checkOpen("execute")
+    if readOnly then throw new IllegalStateException("execute in a read-only session (4.2)")
+    checkWritable("execute")
+    val (sql, params) = fragmentText(f)
+    checkTenantTables(sql, Set.empty)
+    val c = db.dialect.countedDml(sql, params)
+    queryCount(c).toInt
   private def fragmentText(f: Fragment): (String, Vector[String | Null]) =
     val b      = new StringBuilder
     val params = Vector.newBuilder[String | Null]

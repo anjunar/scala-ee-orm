@@ -108,8 +108,24 @@ Tests: `Wp15QuerySuite` (functions, arrays, having; PostgreSQL and SQLite), `Wp1
 `Shape` and `Form.fields`, the refusal; both databases), `Wp15ForceSuite` (`forceIncrement` with a stale copy and a
 rollback on both databases; `forShare` beside a second sharer and against `noWait.forUpdate`).
 
+## Step 3: D-S5's rest (2026-12-09)
+
+| Item (D-S5, A-O8) | Built |
+|---|---|
+| bulk updates beyond constants | `Assign` takes an expression over the row: `set(i => i.qty := i.qty.col + 10)`; the expression reads the updated row (`t`) only, a path through a reference is refused |
+| arithmetic | `+`, `-`, `*`, `/` on any expression, with a value or another expression (`Expr.Op`), typed by the side with a column |
+| subqueries on other roots | `Query.ids` (`SubQuery[UUID]`) and `Query.asRefs` (`SubQuery[Ref[T]]`), compared with `isIn` on a path or an expression: `o.customer isIn s.query[Customer].where(…).asRefs`; uncorrelated, compiled by the other root's compiler with its parameters numbered after the outer ones; a limit or offset is refused |
+| a path from a member's name | `Paths.named[T, V]("member", …)`: an `Expr[V]` at the root, through embedded classes and owned to-one entities, usable beside a lambda's paths in one clause; `like`/`ilike` on any text expression; an unknown name fails when the query compiles |
+| native DML | `Session.execute(sql"…")`: one `insert`, `update` or `delete` of the application's, answers the count (PostgreSQL wraps it in a `with … returning 1`, SQLite counts the rows of `returning 1`); no version, snapshot or observer is touched; a tenant-scoped table refused in a tenant's session; refused in read-only sessions and transactions |
+
+Tests: `Wp15QuerySuite` (four more cases: expressions in a bulk update with the version raised, arithmetic in a
+projection, subqueries by ids and by references, named paths, native DML and its read-only refusal; PostgreSQL and
+SQLite).
+
 ## Not in this step
 
 * Locks on projections (`select`) and joined queries (`Query2`): the stack's lock whole roots.
-* D-S5's remaining items: bulk statements on owned tables and with expressions, native DML, subqueries on other roots,
-  a path from a member's name, and F-UP12's projection of an owned element with its root; they follow on `wp15-query`.
+* Bulk statements on owned tables (an update or delete of elements with their roots' versions raised) and F-UP12's
+  projection of an owned element with its root: they need a compiler rooted at an element's table. The user pilot's
+  F-UP12 pattern (`exists(…)`, then in memory) stays until then; a later step of WP15, before WP18.
+* `union`: stays with `sql"…"` (D-S5).

@@ -91,6 +91,18 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
   protected def counted(dml: String, params: Vector[String | Null]): Compiled =
     Compiled("with w as (" + dml + " returning 1) select count(*)::text from w", params)
 
+  /** The compiler of another root of the same dialect, for a subquery (1.1, WP15). */
+  protected def sibling(m: EntityMapping): SqlQueryCompiler = new PostgresQueryCompiler(m, locales)
+
+  /** `select r.id from … where …` over this root, its parameters numbered after those in `params`, which it extends:
+    * a subquery of another compiler's statement (1.1, WP15, D-S5).
+    */
+  private[orm] def idsSelect(preds: Seq[Pred], params: mutable.ArrayBuffer[String | Null]): String =
+    val ctx  = new Ctx(Vector.empty, params)
+    val main = new Scope(None)
+    val (from, where) = fromWhere(preds, ctx, main)
+    s"select r.${root.id.quoted} from $from$where"
+
   /** The conditions every row of `m` at `alias` meets: its tenant's (8.1), its variant's (3.5). */
   private def conds(m: EntityMapping, alias: String): Seq[String] =
     (if m.tenantScoped then Seq(s"$alias.${quote(Statements.TenantColumn)} = ${Statements.Tenant}") else Nil) ++
@@ -106,9 +118,9 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
     def owns(route: String): Option[String] = joins.get(route).map(_._1).orElse(parent.flatMap(_.owns(route)))
 
   /** A statement being compiled; `extra` are the sources after the root (an explicit join, 7.1), at aliases s1, s2, …. */
-  private final class Ctx(val extra: Vector[EntityMapping]):
-    def source(slot: Int): (EntityMapping, String) = if slot == 0 then (root, "r") else (extra(slot - 1), s"s$slot")
-    val params  = mutable.ArrayBuffer.empty[String | Null]
+  private final class Ctx(val extra: Vector[EntityMapping], val params: mutable.ArrayBuffer[String | Null] = mutable.ArrayBuffer.empty,
+                          rootAlias: String = "r"):
+    def source(slot: Int): (EntityMapping, String) = if slot == 0 then (root, rootAlias) else (extra(slot - 1), s"s$slot")
     var aliases = 0
     var scope: PathScope | Null = null
     /** The lambdas of `as[V]` (1.1, WP15): their paths start at the variant's mapping and the entity's alias. */
@@ -125,6 +137,7 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
 
   private def checkScope(c: Captured[?], ctx: Ctx): Unit =
     if ctx.bases.exists(_._1 eq c.scope) then return
+    if c.scope eq com.anjunar.scalaee.orm.Paths.scope then return // a named path: at the root, beside a lambda's (1.1, WP15)
     if c.slot > ctx.extra.size then throw new MappingException(s"${c.path.render}: a path at parameter ${c.slot}; this query has ${ctx.extra.size + 1} sources (7.1)")
     if ctx.scope == null then ctx.scope = c.scope
     else if !(ctx.scope eq c.scope) then
@@ -300,6 +313,10 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       val (m, a) = ctx.source(slot)
       (s"$a.${m.id.quoted}", Some(m.id.codec))
     case Expr.Raw(f, sqlType) => (fragment(f, ctx), Some(Codec.ofSqlType(sqlType)))
+    case Expr.Op(op, l, r) =>
+      val (ls, lc) = expr(l, ctx, scope, typeOf)
+      val (rs, rc) = expr(r, ctx, scope, lc.orElse(typeOf))
+      (s"($ls $op $rs)", lc.orElse(rc))
     case Expr.Tuple(items) =>
       (jsonArray(items.map(a => expr(a, ctx, scope, None)._1)), None)
     case Expr.Window(fn, args, partition, order) =>
@@ -314,6 +331,11 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       (s"$fn(${as.map(_._1).mkString(", ")}) over (${over.mkString(" ")})", codec)
 
   private def pred(p: Pred, ctx: Ctx, scope: Scope): String = p match
+    case Pred.InSub(e, sub) =>
+      val (s, _) = expr(e, ctx, scope, None)
+      val m = root.mapping.of(sub.root)
+      if !m.isRoot then throw new MappingException(s"${sub.root.name}: a subquery is over a root class (7.3)")
+      s"$s in (${sibling(m).idsSelect(sub.preds, ctx.params)})"
     case Pred.Cmp(l, op, r) =>
       l match
         case _: Expr.Value[?] =>
@@ -580,7 +602,15 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       val col = column(a.target.captured, ctx, main)
       if col.alias != "r" then throw new MappingException(s"${a.target.captured.path.render}: a bulk update sets columns of the root's own table")
       if col.column eq root.id then throw new MappingException("a bulk update cannot set the id")
-      val value = ctx.param(text(col.column.codec.encode(a.value)), col.column.codec.sqlType)
+      val value = a.value match
+        case e: Expr[?] =>
+          // an expression over the row being updated, `t` (1.1, WP15, D-S5): its own columns only
+          val row   = new Ctx(ctx.extra, ctx.params, rootAlias = "t")
+          val local = new Scope(None)
+          val s     = expr(e, row, local, Some(col.column.codec))._1
+          if local.joins.nonEmpty then throw new MappingException(s"${a.target.captured.path.render}: a bulk update's expression reads the root's own columns")
+          s
+        case v => ctx.param(text(col.column.codec.encode(v)), col.column.codec.sqlType)
       val q     = col.column.quoted
       // a localized column changes in the session's locale only (8.2)
       if col.column.localized then localizedSet(q, value)

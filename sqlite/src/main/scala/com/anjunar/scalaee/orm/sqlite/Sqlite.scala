@@ -99,6 +99,9 @@ private[orm] object SqliteDialect extends Dialect:
 
   def rowsAsJson(select: String): String = Sqlite.RowsAsJson + select
 
+  override def countedDml(dml: String, params: Vector[String | Null]): com.anjunar.scalaee.orm.core.Compiled =
+    com.anjunar.scalaee.orm.core.CountingCompiled(dml + " returning 1", params)
+
   override def tableBehindCte(table: String): String = "main." + com.anjunar.scalaee.orm.core.Mapping.quote(table)
 
   // 1.1, WP10 (docs/uow/design.md 2.3, 7): one writer, every transaction serialisable; read-only by `query_only`

@@ -71,6 +71,8 @@ private[orm] final class SqliteQueryCompiler(root: EntityMapping, locales: Seq[S
   // SQLite has no `distinct on`: distinctRoots keeps the first row of each group by row_number() (1.1, D3)
   override protected def nativeDistinctOn: Boolean = false
 
+  override protected def sibling(m: EntityMapping): com.anjunar.scalaee.orm.core.SqlQueryCompiler = new SqliteQueryCompiler(m, locales)
+
   override protected def counted(dml: String, params: Vector[String | Null]): Compiled =
     CountingCompiled(dml + " returning 1", params)
 

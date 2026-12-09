@@ -52,7 +52,12 @@ trait Dialect:
     * where the database has no row locks.
     */
   def lockWait(wait: com.anjunar.scalaee.orm.LockWait): String = ""
-
+  /** A statement of the application's own that changes rows (1.1, WP15, D-S5: `Session.execute`), made to answer how
+    * many: PostgreSQL wraps it, `with w as (<dml> returning 1) select count(*)`; a dialect whose DML cannot sit in a
+    * common table expression answers a row per changed row instead.
+    */
+  def countedDml(dml: String, params: Vector[String | Null]): com.anjunar.scalaee.orm.core.Compiled =
+    com.anjunar.scalaee.orm.core.Compiled("with w as (" + dml + " returning 1) select count(*)::text from w", params)
   /** Two statements for a lock time-out (1.1, WP15), where locks wait: the first answers the current time-out, the
     * second sets it for the transaction from its one parameter (milliseconds as `<n>ms`, or the value read). `None`
     * where locks never wait on a row.

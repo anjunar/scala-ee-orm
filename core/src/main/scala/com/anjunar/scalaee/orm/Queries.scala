@@ -92,6 +92,15 @@ final class Query[T <: Root] private[orm] (private[orm] val base: QueryBase):
   /** `lock(LockWait.Timeout(limit))`: waits at most `limit`, then `LockNotAvailable`. */
   def lockTimeout(limit: scala.concurrent.duration.FiniteDuration): Query[T] = lock(LockWait.Timeout(limit))
 
+  /** The ids of the roots this query matches, as a subquery of another query's condition (1.1, WP15, D-S5):
+    * `s.query[Order].where(_.id isIn s.query[Order].where(…).ids)`. Its order, limit and lock do not apply.
+    */
+  def ids: SubQuery[java.util.UUID] = subquery
+  /** The same as references to the roots: `o.customer isIn s.query[Customer].where(…).asRefs`. */
+  def asRefs: SubQuery[Ref[T]] = subquery
+  private def subquery[V]: SubQuery[V] =
+    if base.lim.isDefined || base.off.isDefined then throw new UnsupportedOperationException("a subquery without limit or offset (7.3)")
+    new SubQuery[V](base.mapping.descriptor, base.preds)
   /** The statement `list` sends, for logs and tests; for a locking query the locking one. */
   def compiled: Compiled =
     if base.lock.isDefined then

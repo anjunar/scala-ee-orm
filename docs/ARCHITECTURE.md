@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.54 · 9 December 2026**
+**Draft 0.55 · 9 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1702,6 +1702,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.55 | 2026-12-09 | WP15 step 3: bulk updates from expressions, arithmetic, subqueries on other roots (`Query.ids`, `asRefs`), `Paths.named`, native DML `Session.execute` (`docs/wp15/report.md`); header |
 | 0.54 | 2026-12-09 | WP15 step 2: functions, `case`, value arrays' `holds`/`cardinality`, `isA`/`as`, typed `having`, `Fragment ++`, `Session.forceIncrement`, `Query.forShare` (`docs/wp15/report.md`); the mapper's own F-C4-5 binding checked with the ORM's; header |
 | 0.53 | 2026-12-09 | The stack's port: `OrmJson.configure`/`configureClient` bind `id` and `version` under every binding mode (F-C4-5, `docs/wp7/report.md`); `@ListIndex` and `AfterLoad` of an element after its list is filled (F-C4-6, `docs/wp6/report.md`); header |
 | 0.52 | 2026-12-08 | The stack's two findings: ORM009 for an ORM annotation without an instance (F-C4-2, `docs/wp13/report.md`); `JdbcSource.byDriver` and a `ServiceLoader` fallback for a driver from another class loader (`docs/wp17/report.md`); header |
