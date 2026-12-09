@@ -1,0 +1,6 @@
+# The model passes ormValidate; the preview plans with the application's MigrationSettings (nothing changes).
+> ormValidate
+> checkPreview
+# A module with a finding fails ormValidate; the finding names the member's position.
+-> bad/ormValidate
+> checkPositions

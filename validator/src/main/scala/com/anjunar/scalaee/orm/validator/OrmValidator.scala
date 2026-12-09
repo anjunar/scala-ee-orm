@@ -10,11 +10,11 @@ import com.anjunar.scalaee.orm.core.{Codec, EntityMapping, Mapping, Schema}
 import com.anjunar.scalaee.orm.spi.Dialect
 import com.anjunar.scalaee.orm.schema.SchemaManager
 import com.anjunar.scalaee.orm.jdbc.JdbcSource
-import com.anjunar.scalaee.orm.ddl.{DdlBackend, DdlManager}
+import com.anjunar.scalaee.orm.ddl.{DdlBackend, DdlManager, MigrationOptions, MigrationSettings}
 import com.anjunar.scalaee.orm.sqlite.Sqlite
 import com.anjunar.scalaee.orm.sqlite.jdbc.SqliteJdbcSource
 import com.anjunar.scalaee.property.resolution.{LogicalProperty, PropertyResolver}
-import com.anjunar.scalaee.reflection.{ClassDescriptor, ClassKind, PropertyKind, Reflection}
+import com.anjunar.scalaee.reflection.{ClassDescriptor, ClassKind, ObjectDescriptor, PropertyKind, Reflection, SourcePosition, SourcePositions, SymbolId}
 
 /** A finding of the build-time checks (docs/ARCHITECTURE.md 10.4), with a stable code. */
 final case class Diagnostic(code: String, subject: String, message: String):
@@ -117,13 +117,53 @@ object OrmValidator:
         out.toVector
       finally source.close()
 
+/** Where a finding is declared (1.1, WP4, 10.4): the source positions Reflection's generator writes per module
+  * (`SourcePositions`, Reflection's phase 6a), read from the class path of the forked JVM. A module generated without
+  * them, or a subject that names no described class, has none.
+  */
+object Positions:
+
+  /** Every position of every module the registry lists whose resource is on `loader`'s class path. */
+  def load(loader: ClassLoader): Map[SymbolId, SourcePosition] =
+    Reflection.registry.modules.iterator.flatMap { m =>
+      Option(loader.getResourceAsStream(SourcePositions.resource(m.id))).map { in =>
+        try SourcePositions.parse(new String(in.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8), m.id)
+        finally in.close()
+      }
+    }.foldLeft(Map.empty[SymbolId, SourcePosition])(_ ++ _)
+
+  /** The position of what `d` names: the `Class.member` before the message's first colon if it has that form (a
+    * mapping error names the member it refuses), else the subject's first word; a member by its class's properties, the
+    * class otherwise. For a deeper path (`Order.lines.discounts`) the class of the first segment.
+    */
+  def of(d: Diagnostic, positions: Map[SymbolId, SourcePosition]): Option[SourcePosition] =
+    val named = Option(d.message).map(_.takeWhile(_ != ':')).filter(_.matches("[\\w$]+(\\.[\\w$]+)*"))
+    val path  = named.getOrElse(d.subject.takeWhile(_ != ' ')).split('.').toVector
+    val classes = Reflection.registry.classes.iterator.filter(c => c.name == path.head || c.fullName == path.head).toVector
+    classes.sortBy(c => if c.kind == ClassKind.Class then 0 else 1).headOption.flatMap { c =>
+      val member =
+        if path.size == 2 then c.properties.find(_.name == path(1)).flatMap(p => positions.get(p.id)) else None
+      member.orElse(positions.get(c.id))
+    }
+
+  /** `d` as the task prints it, with its position where one is known. */
+  def render(d: Diagnostic, positions: Map[SymbolId, SourcePosition]): String =
+    of(d, positions).fold(d.toString)(p => s"$d ($p)")
+
 object MigrationPreview:
   /** `ormMigrationPreview` (14.6): what the ORM DDL manager would do on the database at `url` (PostgreSQL by pgJDBC,
     * SQLite by `jdbc:sqlite:`), read without a lock and without a change. The task knows no approvals, backfills or
     * hooks of the application's code, so what it reports as blocked may be what the application's migration
     * declares.
     */
-  def apply(url: String, roots: Seq[ClassDescriptor[?]]): Vector[String] =
+  def apply(url: String, roots: Seq[ClassDescriptor[?]]): Vector[String] = apply(url, roots, None)
+
+  /** The same with the application's options (1.1, WP4): `settings` names an object, described by Reflection, that
+    * extends `MigrationSettings`; its approvals, backfills and hooks take part in the plan as in the application's
+    * migration (nothing runs).
+    */
+  def apply(url: String, roots: Seq[ClassDescriptor[?]], settings: Option[String]): Vector[String] =
+    val options = settings.fold(MigrationOptions())(settingsOf(_).options)
     val sqlite = url.startsWith("jdbc:sqlite:")
     val source: com.anjunar.scalaee.orm.spi.ConnectionSource =
       if sqlite then new SqliteJdbcSource(url) else new JdbcSource(url)
@@ -131,7 +171,7 @@ object MigrationPreview:
       val db      = if sqlite then new Database(source, dialect = Sqlite.dialect) else new Database(source)
       val chosen  = if roots.isEmpty then OrmValidator.roots(db.mapping) else roots.toVector
       val manager = new DdlManager(db, if sqlite then Sqlite.ddl else DdlBackend.postgresql)
-      val plan    = manager.preview(chosen*)
+      val plan    = manager.preview(options, chosen*)
       val lines   = Vector.newBuilder[String]
       lines += s"[orm] migration preview of ${chosen.size} root class(es) on ${if sqlite then "SQLite" else "PostgreSQL"}: " +
         s"${plan.status}, revision ${plan.revision}, fingerprint ${plan.fingerprint.take(12)}"
@@ -139,9 +179,20 @@ object MigrationPreview:
       for s <- plan.statements do lines += s"  SQL $s"
       for b <- plan.blockers do lines += s"  BLOCKED $b"
       if plan.blocked then
-        lines += "[orm] blocked as far as this task can see: the application's approvals, backfills and hooks are not known to it"
+        lines += (settings match
+          case Some(s) => s"[orm] blocked with the options of $s"
+          case None    => "[orm] blocked as far as this task can see: the application's approvals, backfills and hooks are not known to it (ormMigrationSettings)")
       lines.result()
     finally source.close()
+
+  /** The object `name` as `MigrationSettings`, through Reflection's registry (no run-time reflection). */
+  def settingsOf(name: String): MigrationSettings =
+    Reflection.registry.classes.find(_.fullName == name) match
+      case Some(o: ObjectDescriptor[?]) => o.instance match
+        case s: MigrationSettings => s
+        case _ => throw new IllegalArgumentException(s"$name does not extend com.anjunar.scalaee.orm.ddl.MigrationSettings")
+      case Some(_) => throw new IllegalArgumentException(s"$name is not an object")
+      case None    => throw new IllegalArgumentException(s"$name: no object of that name is described by Reflection")
 
 /** The forked entry point of the sbt tasks: `validate [root class …]`, or `verify <jdbc url> [root class …]`; without
   * root classes every concrete root the registry describes. Prints the diagnostics; exits with 1 if there are any, with
@@ -150,18 +201,22 @@ object MigrationPreview:
 object Main:
   def main(args: Array[String]): Unit =
     def usage(msg: String): Nothing =
-      System.err.println(s"$msg\nusage: validate [root class …] | verify <jdbc url> [root class …] | preview <jdbc url> [root class …]")
+      System.err.println(s"$msg\nusage: validate [root class …] | verify <jdbc url> [root class …] | preview <jdbc url> [--settings <object>] [root class …]")
       sys.exit(2)
     def rootsOf(names: List[String]): Vector[ClassDescriptor[?]] =
       names.toVector.map(n => Reflection.registry.classes.find(_.fullName == n).getOrElse(usage(s"$n: not described by Reflection")))
     val (found, chosen) = args.toList match
       case "validate" :: names      => val r = rootsOf(names); (OrmValidator.validate(r), r)
       case "verify" :: url :: names => val r = rootsOf(names); (OrmValidator.verify(url, r), r)
+      case "preview" :: url :: "--settings" :: settings :: names =>
+        MigrationPreview(url, rootsOf(names), Some(settings)).foreach(println)
+        sys.exit(0)
       case "preview" :: url :: names =>
         MigrationPreview(url, rootsOf(names)).foreach(println)
         sys.exit(0)
       case _                        => usage("no command")
-    found.foreach(d => println(d))
+    val positions = if found.isEmpty then Map.empty[SymbolId, SourcePosition] else Positions.load(getClass.getClassLoader)
+    found.foreach(d => println(Positions.render(d, positions)))
     val n = if chosen.nonEmpty then chosen.size else OrmValidator.roots(new Mapping(new PropertyResolver)).size
     if found.isEmpty then println(s"[orm] $n root class(es), no findings")
     else sys.exit(1)

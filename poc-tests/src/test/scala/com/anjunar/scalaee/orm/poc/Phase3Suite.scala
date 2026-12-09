@@ -73,6 +73,31 @@ class Phase3Suite extends LabSuite:
     val all = OrmValidator.validate()
     assert(all.forall(d => d.subject.startsWith("Bad") || d.code == "ORM005"), all.mkString("\n"))
 
+  test("WP4: ormValidate names the source position of what a finding names"):
+    import com.anjunar.scalaee.orm.validator.{OrmValidator, Positions}
+    val positions = Positions.load(getClass.getClassLoader)
+    val found = OrmValidator.validate(Seq(Reflection.of[BadBatch], Reflection.of[BadVar], Reflection.of[BadType]))
+    val at = found.map(d => d.code -> Positions.of(d, positions).map(p => (p.file.split('/').last, p.line))).toMap
+    // the member where the finding names one (BadModel.scala: `val parts` on line 11, `var name` on line 18), else the class
+    assertEquals(at("ORM003"), Some(("BadModel.scala", 11)), found.mkString("\n"))
+    assertEquals(at("ORM004"), Some(("BadModel.scala", 18)))
+    assertEquals(at("ORM001").map(_._1), Some("BadModel.scala"))
+    assert(found.map(Positions.render(_, positions)).forall(_.matches("""\[ORM\d+\] .* \(.*BadModel\.scala:\d+:\d+\)""")),
+      found.map(Positions.render(_, positions)).mkString("\n"))
+
+  test("WP4: ormMigrationPreview with the application's MigrationSettings"):
+    import com.anjunar.scalaee.orm.validator.MigrationPreview
+    val file = java.nio.file.Paths.get("target", "sqlite", "orm_wp4_preview.db")
+    java.nio.file.Files.createDirectories(file.getParent)
+    java.nio.file.Files.deleteIfExists(file)
+    val url = "jdbc:sqlite:" + file.toString.replace('\\', '/')
+    val plain = MigrationPreview(url, roots)
+    assert(plain.head.contains("migration preview"), plain.mkString("\n"))
+    val withSettings = MigrationPreview(url, roots, Some("com.anjunar.scalaee.orm.poc.Wp4Settings"))
+    assertEquals(withSettings.head, plain.head)
+    val wrong = intercept[IllegalArgumentException](MigrationPreview(url, roots, Some("no.Such")))
+    assert(wrong.getMessage.contains("no object of that name"), wrong.getMessage)
+
   test("ormVerify: every statement of every root prepared against the database; the schema compared"):
     import com.anjunar.scalaee.orm.validator.OrmValidator
     assertEquals(OrmValidator.verify(url, roots), Vector.empty)

@@ -24,3 +24,7 @@ final class BadType extends Root:
 /** `@Localized` on a member not stored as text (WP2, D-I4): ORM008. */
 final class BadLocalized extends Root:
   @Localized val count = Property(0)
+
+/** The migration options a build's `ormMigrationPreview` plans with (1.1, WP4): `ormMigrationSettings` names it. */
+object Wp4Settings extends com.anjunar.scalaee.orm.ddl.MigrationSettings:
+  def options: com.anjunar.scalaee.orm.ddl.MigrationOptions = com.anjunar.scalaee.orm.ddl.MigrationOptions(approvals = Set("drop column"))

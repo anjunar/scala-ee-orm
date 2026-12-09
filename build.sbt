@@ -496,7 +496,23 @@ lazy val sbtScalaEeOrm = project
            |""".stripMargin
       )
       Seq(file)
-    }.taskValue
+    }.taskValue,
+    // 1.1 (WP4): the scripted tests (sbt-scala-ee-orm/src/sbt-test) run the published plugin against the published ORM:
+    // `scripted` publishes every module locally first. Each test build gets a private, empty action cache, so that no
+    // earlier run's state is restored instead of built; an Ivy home given to this build is passed on.
+    scriptedLaunchOpts ++= Seq(
+      "-Xmx2g",
+      "-Xss4M",
+      "-Dplugin.version=" + version.value,
+      "-Dscala.version=" + scalaV,
+      "-Dreflection.version=" + reflectionV,
+      "-Dsbt.global.localcache=" + (target.value / "scripted-action-cache" / System.currentTimeMillis.toString).getAbsolutePath
+    ) ++ sys.props.get("sbt.ivy.home").map(home => "-Dsbt.ivy.home=" + home),
+    scriptedBufferLog := false,
+    scriptedDependencies := Def.uncached {
+      val _ = publishLocal.all(ScopeFilter(inAggregates(LocalProject("root"), includeRoot = false))).value
+      scriptedDependencies.value
+    }
   )
 
 // 1.1 (WP0): the program that runs MiMa and TASTy-MiMa for `apiCheck` (project/ApiCheck.scala), in its own JVM, copied

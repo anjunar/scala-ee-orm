@@ -7,6 +7,14 @@ import com.anjunar.scalaee.orm.core.Mapping.quote
 import com.anjunar.scalaee.orm.spi.{DbConnection, SqlFailure}
 import com.anjunar.scalaee.reflection.ClassDescriptor
 
+/** The migration options of an application, for the build's `ormMigrationPreview` (1.1, WP4): an object that extends it
+  * and is described by Reflection, named by the setting `ormMigrationSettings`, lets the preview plan with the same
+  * approvals, backfills and hooks as the application's own migration. The application passes `options` to
+  * `DdlManager.migrate` itself. `@reflect` is inherited: a module with Reflection's plugin describes the object.
+  */
+@com.anjunar.scalaee.reflection.annotation.reflect
+trait MigrationSettings:
+  def options: MigrationOptions
 /** What a migration may do beyond the safe and locking changes (14.6).
   *
   * @param approvals            the destructive changes allowed, by what they name: `drop:orders`, `drop:orders.note`

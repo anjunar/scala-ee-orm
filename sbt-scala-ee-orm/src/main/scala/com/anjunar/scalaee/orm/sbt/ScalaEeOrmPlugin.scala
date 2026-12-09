@@ -18,9 +18,11 @@ import xsbti.HashedVirtualFileRef
   *     (`PREPARE`, nothing runs) and the schema compared with the database's.
   *   - `ormMigrationPreview`: what the ORM DDL manager (14.6) would do on the database at `ormVerifyUrl`, PostgreSQL or
   *     SQLite (`jdbc:sqlite:…`): its status, changes, statements and blockers, read without a lock and without a change.
-  *     It knows no approvals, backfills or hooks of the application's code, and fails only if the history is broken.
+  *     With `ormMigrationSettings` (1.1) it plans with the application's `MigrationSettings` object (approvals,
+  *     backfills, hooks); without, it knows none of them. It fails only if the history is broken.
   *
-  * Each logs the findings with their stable codes (ORM001 …) and fails if there is any. `ormValidateOn` names the tasks
+  * Each logs the findings with their stable codes (ORM001 …) and, since 1.1, the source position of what they name where
+  * Reflection's generator recorded one (`file:line:column`), and fails if there is any. `ormValidateOn` names the tasks
   * that run `ormValidate` first (none by default; `test` or `package` for an application module).
   *
   * ORM009 (1.1, F-C4-2) is an annotation of the ORM's own that Reflection describes without an instance: descriptors
@@ -39,6 +41,9 @@ object ScalaEeOrmPlugin extends AutoPlugin:
     val ormVerifyUrl = settingKey[Option[String]]("The JDBC URL of ormVerify and ormMigrationPreview; SCALA_EE_ORM_URL by default.")
     val ormMigrationPreview = taskKey[Vector[String]](
       "What the ORM DDL manager would do on ormVerifyUrl (14.6): status, changes, statements, blockers; changes nothing."
+    )
+    val ormMigrationSettings = settingKey[Option[String]](
+      "An object of the application extending MigrationSettings whose options ormMigrationPreview plans with (1.1)."
     )
     val ormRoots = settingKey[Seq[String]](
       "The root classes to check, by full name; empty: every concrete Root class Reflection's registry describes."
@@ -62,6 +67,7 @@ object ScalaEeOrmPlugin extends AutoPlugin:
     ormVersion             := PluginInfo.version,
     ormManagedDependencies := true,
     ormRoots               := Nil,
+    ormMigrationSettings   := None,
     ormValidateOn          := Set.empty,
     ormVerifyUrl           := sys.env.get("SCALA_EE_ORM_URL").filter(_.nonEmpty),
     libraryDependencies ++= {
@@ -90,7 +96,8 @@ object ScalaEeOrmPlugin extends AutoPlugin:
         throw new MessageOnlyException("ormMigrationPreview needs a database: set ormVerifyUrl or SCALA_EE_ORM_URL to a JDBC URL"))
       val c  = fileConverter.value
       val cp = ((Runtime / fullClasspath).value.map(_.data) ++ ormValidatorClasspath.value).map(c.toPath).distinct
-      OrmValidatorRunner.check("ormMigrationPreview", name.value, cp, Seq("preview", url) ++ ormRoots.value, streams.value.log)
+      val settings = ormMigrationSettings.value.toSeq.flatMap(s => Seq("--settings", s))
+      OrmValidatorRunner.check("ormMigrationPreview", name.value, cp, Seq("preview", url) ++ settings ++ ormRoots.value, streams.value.log)
     },
     Test / test := (Test / test).dependsOn(validateBefore("test")).evaluated,
     Compile / Keys.`package` := Def.uncached((Compile / Keys.`package`).dependsOn(validateBefore("package")).value)

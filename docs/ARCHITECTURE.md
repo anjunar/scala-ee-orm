@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.58 · 9 December 2026**
+**Draft 0.59 · 9 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1055,8 +1055,10 @@ the real schema, so a mapping that does not fit the schema fails the build and n
 
 **[V]** (E-O25, E-O26) Built: `scala-ee-orm-validator` (`OrmValidator`, codes ORM001 to ORM006, ORM101, ORM102) and the
 sbt plugin `sbt-scala-ee-orm` (`ormValidate`, `ormVerify`, a forked JVM as in CDI). A `Ref` to a class that is no
-`Root` is a compile error (`Ref[T <: Root]`), not a finding; findings name class and member, not yet a source position
-(after 1.0). `ormVerify` also prepares every load step.
+`Root` is a compile error (`Ref[T <: Root]`), not a finding; findings name class and member, and since 1.1 (WP4,
+`docs/wp4/report.md`) the source position Reflection's generator recorded for it (`file:line:column`, its
+`SourcePositions`). `ormVerify` also prepares every load step. The plugin's scripted test (`sbt-scala-ee-orm/src/sbt-test`)
+runs the published plugin against the published ORM.
 
 **[P]** Also resolve the applied `Ref[T].get` member and verify its result type for each mapped reference.
 Validate `@BatchSize` values and named queries at build time where available. Resolve dynamically
@@ -1484,7 +1486,9 @@ hook per revision (decided, draft 0.25).
   Compared: tables, columns (type, nullability), primary, unique and foreign keys by columns and target, indexes by
   columns. PostgreSQL reads its `Catalog` (the schema module, now also for Scala.js), SQLite its pragmas.
 * **The sbt preview** `ormMigrationPreview` beside `ormVerify`, on `ormVerifyUrl`, PostgreSQL or SQLite: status,
-  changes, statements, blockers, without a change. It knows no approvals, backfills or hooks of the application.
+  changes, statements, blockers, without a change. Since 1.1 (WP4) `ormMigrationSettings` names an object of the
+  application extending `MigrationSettings` (`@reflect`, inherited), whose options the preview plans with; without it,
+  it knows no approvals, backfills or hooks of the application.
 
 ### 14.7 The 1.1 plan: the owner's decisions (E-O43)
 
@@ -1706,6 +1710,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.59 | 2026-12-09 | WP4: source positions in `ormValidate` findings, `ormMigrationSettings` for `ormMigrationPreview`, the plugin's scripted test (10.4, 14.6; `docs/wp4/report.md`) |
 | 0.58 | 2026-12-09 | WP3: `@Generated` on owned entities, answered by the write itself (P1-F4); a variant's own `@Generated` members and owned lists and sets (3.5; `docs/wp3/report.md`). WP16: a read-only session's lazy load after another writer's save takes the current rows (D-S4, 4.2; `docs/wp16/report.md`). WP20: the E-O8 addendum (A-O13, `docs/wp20/e-o8-addendum.md`) |
 | 0.57 | 2026-12-09 | WP19: `@Required` with `ValidationFailed`, `@OrderBy`, the owner key by `@Column` (F-UP8), `@References` (D-S1, F-UP3), `db.developmentMode`, a README; `Fetch` stays withdrawn (`docs/wp19/report.md`) |
 | 0.56 | 2026-12-09 | WP15 step 4: `Session.elements` over a root's owned collection: element and root pairs (F-UP12), bulk update of elements and bulk delete of set elements with the roots' versions raised (`docs/wp15/report.md`); WP15 done |
