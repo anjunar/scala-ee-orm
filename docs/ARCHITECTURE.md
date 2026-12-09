@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.59 · 9 December 2026**
+**Draft 0.60 · 9 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -905,7 +905,8 @@ another aggregate is validated when it is saved. Constraint annotations also fee
 where they have a column meaning. **[V]** The hook is the SPI `Validator`, called for every root given to `save` or
 `saveAll` before the diff; a violation leaves no statement sent (E-O20). **[V]** (E-O29) Scala EE Validation plugs in through
 `scala-ee-orm-validation` (`OrmValidation.validator`), with the traversal policy above, which also skips what is not
-loaded: validating loads nothing.
+loaded: validating loads nothing. **[V]** Since 1.1 (F-C4-8, `docs/fc48/report.md`) its value access `OrmValidation.valueAccess` reads an empty `Ref` as absent (`null`; `Some(Ref.empty)` as `None`): `@NotNull`,
+with its groups, refuses an empty reference as Hibernate refused a null association, and other constraints pass it.
 
 ### 8.4 Events, CDI, transactions
 
@@ -1710,6 +1711,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.60 | 2026-12-09 | F-C4-8: `OrmValidation.valueAccess` reads an empty `Ref` as absent, so `@NotNull` refuses it (8.3; `docs/fc48/report.md`) |
 | 0.59 | 2026-12-09 | WP4: source positions in `ormValidate` findings, `ormMigrationSettings` for `ormMigrationPreview`, the plugin's scripted test (10.4, 14.6; `docs/wp4/report.md`) |
 | 0.58 | 2026-12-09 | WP3: `@Generated` on owned entities, answered by the write itself (P1-F4); a variant's own `@Generated` members and owned lists and sets (3.5; `docs/wp3/report.md`). WP16: a read-only session's lazy load after another writer's save takes the current rows (D-S4, 4.2; `docs/wp16/report.md`). WP20: the E-O8 addendum (A-O13, `docs/wp20/e-o8-addendum.md`) |
 | 0.57 | 2026-12-09 | WP19: `@Required` with `ValidationFailed`, `@OrderBy`, the owner key by `@Column` (F-UP8), `@References` (D-S1, F-UP3), `db.developmentMode`, a README; `Fetch` stays withdrawn (`docs/wp19/report.md`) |
