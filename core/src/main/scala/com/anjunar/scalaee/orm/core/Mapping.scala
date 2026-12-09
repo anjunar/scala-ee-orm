@@ -58,6 +58,26 @@ object Mapping:
   val noInstanceHint: String =
     "Reflection older than 1.1 cannot instantiate secondary annotation constructors; move the reflection version (build or sbt plugin) to 1.1"
 
+  /** `@OrderBy`'s text (1.1, WP19): `member [asc|desc], …` over `target`'s columns (an embedded member's by its dotted
+    * name). A localized or array column has no order of its own.
+    */
+  def orderOf(spec: String, target: EntityMapping, where: String): Vector[(ColumnMapping, Boolean)] =
+    val parts = spec.split(",").toVector.map(_.trim).filter(_.nonEmpty)
+    if parts.isEmpty then throw new MappingException(s"$where: @OrderBy names at least one member")
+    parts.map { part =>
+      val words = part.split("\\s+").toVector
+      val asc = words.drop(1) match
+        case Vector()                                   => true
+        case Vector(w) if w.equalsIgnoreCase("asc")     => true
+        case Vector(w) if w.equalsIgnoreCase("desc")    => false
+        case _ => throw new MappingException(s"$where: @OrderBy(\"$spec\"): \"$part\" is not `member`, `member asc` or `member desc`")
+      val col = target.columns.find(_.name == words.head).orElse(Option.when(words.head == "id")(target.id)).getOrElse(
+        throw new MappingException(s"$where: @OrderBy(\"$spec\"): ${target.descriptor.name} has no column member ${words.head}"))
+      if col.localized || col.codec.isInstanceOf[Codec.ArrayOf] then
+        throw new MappingException(s"$where: @OrderBy(\"$spec\"): ${words.head} is localized or an array; order by a plain column")
+      (col, asc)
+    }
+
   /** Refuses an annotation of the ORM's own (a class directly in `com.anjunar.scalaee.orm`) that Reflection describes
     * without an instance (1.1, F-C4-2, ORM009). Reflection 1.0 gives none for an annotation written through a secondary
     * constructor, `@Column("x")` since WP13, and only warns (R102); read past, the column would silently fall back to
@@ -359,6 +379,16 @@ final class ColumnMapping(val property: LogicalProperty[Any], val column: String
   private[orm] var localeChain: Vector[String] = Vector("en")
   /** Whether a localized column has an index per locale (WP2). */
   private[orm] var localeIndexed: Boolean = false
+  /** `@Required` (1.1, WP19): `NOT NULL`, and a save refuses it empty. */
+  private[orm] var required: Boolean = false
+  /** `@References` (1.1, WP19, D-S1): the entity class a plain id names, and whether a delete of it cascades. */
+  private[orm] var references: Option[(com.anjunar.scalaee.reflection.SymbolId, Boolean)] = None
+  /** Whether the value is empty: an empty `Ref`, `None`, null (1.1, WP19: `@Required`). */
+  def isEmpty(owner: Any): Boolean = value(owner) match
+    case null       => true
+    case None       => true
+    case r: com.anjunar.scalaee.orm.Ref[?] => r.isEmpty
+    case _          => false
   def name: String        = (via.map(_.name) :+ property.name).mkString(".")
   /** A `Deferred[T]` column (WP12b), optional or not. */
   val deferred: Boolean   = Codec.deferredOf(codec).isDefined
@@ -397,7 +427,11 @@ final class CollectionMapping(val owner: EntityMapping, val property: LogicalPro
   def name: String = property.name
   def path: String = s"${owner.descriptor.name}.$name"
   def element: EntityMapping = owner.mapping.of(elementSymbol)
-  def ownerColumn: String    = Mapping.snake(owner.descriptor.name) + "_id"
+  def ownerColumn: String    = if ownerColumnName != null then ownerColumnName.nn else Mapping.snake(owner.descriptor.name) + "_id"
+  /** The owner key's name from `@Column` on the collection (1.1, WP19, F-UP8); null for the derived one. */
+  private[orm] var ownerColumnName: String | Null = null
+  /** An owned set's load order from `@OrderBy` (1.1, WP19): element columns, ascending or not; then the id. */
+  private[orm] var order: Vector[(ColumnMapping, Boolean)] = Vector.empty
   def ordered: Boolean       = holding == Holding.List
   /** Read with its owner, never unloaded (4.2): the owned to-one entity. */
   def eager: Boolean         = holding == Holding.One
@@ -472,6 +506,11 @@ final class LinkMapping(val owner: EntityMapping, val property: LogicalProperty[
   def name: String = property.name
   def path: String = s"${owner.descriptor.name}.$name"
   def target: EntityMapping = owner.mapping.of(targetSymbol)
+  /** `@OrderBy` on a set of references (1.1, WP19), resolved against the target when the statements are built. */
+  private[orm] var orderSpec: String | Null = null
+  /** The target's columns of `@OrderBy`, ascending or not; empty without it. */
+  def order: Vector[(ColumnMapping, Boolean)] =
+    if orderSpec == null then Vector.empty else Mapping.orderOf(orderSpec.nn, target, path)
   def quotedTable: String = Mapping.quote(table)
   /** The target column as a query sees it: a reference (`exists(c.roles.each === …)`, `includes`). */
   val targetColumnMapping: ColumnMapping =
@@ -669,6 +708,14 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
       indexesBelow = if any then 1 else 2
     indexesBelow == 1
   private var indexesBelow = 0
+
+  /** Whether a `@Required` member is on this class, its variants or any owned entity below (1.1, WP19). */
+  def hasRequired: Boolean =
+    if requiredBelow == 0 then
+      def has(e: EntityMapping) = e.columns.exists(_.required) || (e.isHierarchyBase && e.variants.exists(_.columns.exists(_.required)))
+      requiredBelow = if has(base) || base.tree.exists(c => has(c.element)) then 1 else 2
+    requiredBelow == 1
+  private var requiredBelow = 0
   /** The owner `@Owner` names in `x`, if any (does not load). */
   def ownerOf(x: Any): Option[Any] = ownerPointer.flatMap(p => p.get(x).asInstanceOf[Option[Any]])
 
@@ -723,7 +770,12 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
       return base.collections.find(_.name == p.name).getOrElse(
         throw new MappingException(s"${descriptor.name}.${p.name}: an owned collection in a hierarchy is declared on its base in 1.0 (3.5)"))
     val c = new CollectionMapping(this, p, holding, sym, annotationOf[BatchSize](p).map(_.size))
+    for n <- annotationOf[Column](p).map(_.name).filter(_.nonEmpty) do c.ownerColumnName = n // F-UP8
     val e = mapping.of(sym)
+    for o <- annotationOf[OrderBy](p) do
+      if holding != Holding.Set then
+        throw new MappingException(s"${c.path}: @OrderBy is for a set; ${if holding == Holding.List then "a list keeps its order in its positions" else "a to-one entity has one element"} (WP19)")
+      c.order = Mapping.orderOf(o.value, e, c.path)
     if e.isVariant then
       throw new MappingException(s"${descriptor.name}.${p.name}: owns ${e.descriptor.name}, a subclass in a hierarchy; own its base (3.5)")
     e.ownedBy(c)
@@ -751,7 +803,11 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
       val names    = Seq(own, tgt, Statements.TenantColumn) ++ position
       if names.distinct.size != names.size then
         throw new MappingException(s"${descriptor.name}.${s.name}: the link table $tbl needs distinct columns for the owner ($own), the target ($tgt)${position.fold("")(p => s", the position ($p)")} and the tenant; name them with @JoinTable${if ordered then " and @OrderColumn" else ""}")
-      linkBuf += new LinkMapping(this, s, target, tbl, own, tgt, annotationOf[BatchSize](s).map(_.size), position)
+      val l = new LinkMapping(this, s, target, tbl, own, tgt, annotationOf[BatchSize](s).map(_.size), position)
+      for o <- annotationOf[OrderBy](s) do
+        if ordered then throw new MappingException(s"${l.path}: @OrderBy is for a set; a list keeps its order in its positions (WP19)")
+        l.orderSpec = o.value
+      linkBuf += l
 
   /** A scalar's codec: its type's, through its `@Convert` converter, as a JSON document where `@JsonColumn` (WP12). */
   private def scalarCodec(s: LogicalProperty.Scalar[Any], where: String): Codec =
@@ -867,6 +923,19 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
               if deferred.isDefined && (localized || generated) then
                 throw new MappingException(s"${where(s)}: a deferred value is neither @Localized nor @Generated (WP12b)")
               val column = new ColumnMapping(s, columnName(s, base), codec, generated, via, localized)
+              if annotationOf[Required](s).isDefined then
+                if !codec.nullable then
+                  throw new MappingException(s"${where(s)}: @Required is for a Ref or an Option; a ${s.valueType.show} always holds a value (WP19)")
+                column.required = true
+              for r <- annotationOf[References](s) do
+                val uuid = codec match
+                  case Codec.Uuid                    => true
+                  case o: Codec.Optional => o.inner == Codec.Uuid
+                  case _                             => false
+                if !uuid then throw new MappingException(s"${where(s)}: @References is on a UUID or Option[UUID] member, a plain id (WP19, D-S1)")
+                val target = Reflection.registry.forClass(r.target).filter(mapping.isEntity).getOrElse(
+                  throw new MappingException(s"${where(s)}: @References names ${r.target.getName}, which is not a mapped entity (WP19, D-S1)"))
+                column.references = Some((target.id, r.onDelete == OnDelete.Cascade))
               for d <- deferred do
                 d.holder = this
                 d.column = column.column

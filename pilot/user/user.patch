@@ -171,7 +171,7 @@
 +    s.rows(sql"""select count(*) as n from "Core#Credential" c where ${id}::uuid = any(c.roles)""".from[User]).map(Rows.long(_, "n")).head
 --- a/features/user/domain/src/main/scala/com/anjunar/stack/user/EMail.scala
 +++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/EMail.scala
-@@ -1,89 +1,27 @@
+@@ -1,89 +1,28 @@
 -package com.anjunar.stack.user
 -
 -import com.anjunar.json.mapper.schema.{EntitySchema, SchemaProvider}
@@ -270,12 +270,13 @@
 +
 +/** An address of an account with the credentials that sign in through it: owned by the user, owning its credentials
 +  * (3.1 rule 4). `value` is unique per site (`uq_email_tenant_value`, `@Unique` since 1.1, WP13, F-UP6). The key to the user is the ORM's
-+  * `user_id`; the `user` back-pointer waits for `@Owner` (F-UP13).
++  * `user_id`; the `user` back-pointer waits for `@Owner` (F-UP13). The credentials' key to the address is the application's `email_id`,
++  * named by `@Column` on the collection (1.1, WP19, F-UP8).
 +  */
 +@Table("Core#Email") @SchemaId("5bafa1db")
 +final class EMail extends Entity:
 +  @SchemaId("5c89c831") @Column(length = 255) @Unique val value = Property("")
-+  @SchemaId("5d3d2090") val credentials = SetProperty[Credential]()
++  @SchemaId("5d3d2090") @Column("email_id") val credentials = SetProperty[Credential]()
 +
 +object EMail:
 +  def canonical(value: String): String = Option(value).map(_.trim.toLowerCase(Locale.ROOT)).getOrElse("")
@@ -350,7 +351,7 @@
 +    Option.when(matches.size == 1)(matches.head)
 --- a/features/user/domain/src/main/scala/com/anjunar/stack/user/RegistrationRetention.scala
 +++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/RegistrationRetention.scala
-@@ -1,160 +1,90 @@
+@@ -1,160 +1,91 @@
 -package com.anjunar.stack.user
 -
 -import com.anjunar.stack.user.security.FlowToken
@@ -513,7 +514,7 @@
 -}
 +package com.anjunar.scalaee.orm.pilot.user
 +
-+import java.time.Instant
++import java.time.LocalDateTime
 +import java.util.UUID
 +
 +import com.anjunar.scalaee.orm.*
@@ -528,7 +529,7 @@
 +
 +  final case class Batch(next: Option[UUID], eligible: Int, protectedAccounts: Int)
 +
-+  def process(cutoff: Instant, after: Option[UUID], dryRun: Boolean)(cancelMail: Credential => Unit)(using s: Session): Batch =
++  def process(cutoff: LocalDateTime, after: Option[UUID], dryRun: Boolean)(cancelMail: Credential => Unit)(using s: Session): Batch =
 +    val ids = User.expiredRegistrationIds(cutoff, after, BatchSize)
 +    if ids.isEmpty then Batch(None, 0, 0)
 +    else
@@ -553,13 +554,13 @@
 +      }
 +      Batch(Option.when(ids.size == BatchSize)(ids.last), eligible, protectedAccounts)
 +
-+  private def isExpiredRegistration(user: User, cutoff: Instant)(using Session): Boolean =
++  private def isExpiredRegistration(user: User, cutoff: LocalDateTime)(using Session): Boolean =
 +    val credentials = UserAdministration.credentials(user)
 +    !user.created.get.isAfter(cutoff) && !user.locked.get && user.image.get.id.isEmpty && user.info.get.isEmpty &&
 +    user.address.get.isEmpty && user.membershipRoles.isEmpty && user.emails.size == 1 && credentials.length == 1 &&
 +    credentials.forall { credential =>
 +      (credential.isInstanceOf[PasswordCredential] || credential.isInstanceOf[WebAuthnCredential]) &&
-+      Role.byIds(credential.roles.toSet).map(_.name.get).toSet == Set(UserAdministration.Guest)
++      UserAdministration.roleNames(user).toSet == Set(UserAdministration.Guest) && user.membershipRoles.isEmpty
 +    }
 +
 +  /** A foreign key into one of the account's tables. `columns` without the tenant column of a tenant's key (8.1). */
@@ -579,11 +580,12 @@
 +    * The flow tokens go before the account (`FlowToken.removeForUser`).
 +    */
 +  private def foreignKeys()(using s: Session): Map[String, Seq[Reference]] =
-+    val schema = s.db.schema(Reflection.of[User], Reflection.of[Media], Reflection.of[FlowToken])
++    val schema = s.db.schema(Reflection.of[User], Reflection.of[Role], Reflection.of[Media], Reflection.of[FlowToken])
 +    val owned = (for
 +      t <- schema.tables
 +      c <- t.constraints if c.kind == ConstraintKind.ForeignKey && c.cascade
-+    yield (t.name, c.columns.last, c.references.get)).toSet + (("Security#FlowToken", "user_id", accountTable))
++    yield (t.name, c.columns.last, c.references.get)).toSet + (("Security#FlowToken", "user_id", accountTable)) +
++      (("Security#FlowToken", "credential_id", credentialTable)) // a key since WP19 (D-S1), as in the application
 +    Seq(accountTable, emailTable, credentialTable).map { name =>
 +      val rows = s.rows(sql"""select c.conrelid::regclass::text as tbl, a.attname as col, c.confdeltype as rule
 +          from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[cardinality(c.conkey)]
@@ -1801,7 +1803,7 @@
 +}
 --- a/features/user/domain/src/main/scala/com/anjunar/stack/user/security/FlowToken.scala
 +++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/security/FlowToken.scala
-@@ -1,186 +1,90 @@
+@@ -1,186 +1,87 @@
 -package com.anjunar.stack.user.security
 -
 -import jakarta.persistence.Index
@@ -1990,7 +1992,7 @@
 -}
 +package com.anjunar.scalaee.orm.pilot.user.security
 +
-+import java.time.Instant
++import java.time.LocalDateTime
 +import java.util.UUID
 +
 +import com.anjunar.scalaee.orm.*
@@ -2002,34 +2004,36 @@
 +  *
 +  * The application references the credential (`@ManyToOne credential`, a foreign key into `Core#Credential`). A
 +  * credential is owned by an address owned by an account, and a `Ref` points at roots only (3.2): the token holds the
-+  * account as a reference and the credential's id as a plain value, without a foreign key (F-UP3). The two indexes are
-+  * single-column: `@Index` cannot span `purpose, secret_hash` (A-O4, F-UP6).
++  * account as a reference and the credential's id as a plain value whose foreign key `@References` keeps, as the
++  * application's does (1.1, WP19, D-S1, F-UP3). The two indexes are
++  * the application's, composite on the class since 1.1 (WP13, A-O4, F-UP6), under the derived names.
 +  */
 +@Table("Security#FlowToken") @SchemaId("7437d227")
++@Index("", "purpose", "secretHash") @Index("", "credential", "purpose")
 +final class FlowToken extends AbstractEntity:
-+  @SchemaId("747a4760") val purpose                                   = Property(FlowPurpose.EmailConfirmation)
++  @SchemaId("747a4760") @Column(length = 40) val purpose                        = Property(FlowPurpose.EmailConfirmation)
 +  val user                                                            = Property(Ref.empty[User])
-+  @SchemaId("74eabe60") @Column("credential_id") @Index val credential = Property(new UUID(0L, 0L))
-+  @SchemaId("75777e7c") @Index val secretHash                         = Property("")
-+  @SchemaId("75e6dc88") val expiresAt                                 = Property(Instant.EPOCH)
-+  @SchemaId("77045f5a") val usedAt                                    = Property(Option.empty[Instant])
++  @SchemaId("74eabe60") @Column("credential_id") @References(classOf[Credential]) val credential = Property(new UUID(0L, 0L))
++  @SchemaId("75777e7c") @Column(length = 64) val secretHash                      = Property("")
++  @SchemaId("75e6dc88") val expiresAt                                 = Property(LocalDateTime.of(1970, 1, 1, 0, 0))
++  @SchemaId("77045f5a") val usedAt                                    = Property(Option.empty[LocalDateTime])
 +
 +  /** The credential in its account (F-UP3: loads the account). */
 +  def credentialIn(using Session): Option[Credential] =
 +    UserAdministration.credentials(user.get.get).find(_.id.get == credential.get)
 +
 +object FlowToken:
-+  def issue(purpose: FlowPurpose, owner: User, credential: Credential, secret: String, now: Instant): FlowToken =
++  def issue(purpose: FlowPurpose, owner: User, credential: Credential, secret: String, now: LocalDateTime): FlowToken =
 +    val t = FlowToken()
 +    t.purpose.set(purpose); t.user.set(Ref.of(owner)); t.credential.set(credential.id.get)
 +    t.secretHash.set(FlowSecrets.hash(secret)); t.expiresAt.set(now.plus(purpose.lifetime))
 +    t
 +
-+  def expiredConfirmationIds(now: Instant, maximum: Int)(using s: Session): Vector[UUID] =
++  def expiredConfirmationIds(now: LocalDateTime, maximum: Int)(using s: Session): Vector[UUID] =
 +    s.query[FlowToken].where(t => t.purpose === FlowPurpose.EmailConfirmation && t.expiresAt <= now)
 +      .select(_.id.col).orderBy(_.expiresAt.asc).limit(maximum).list
 +
-+  def removeExpiredConfirmations(now: Instant, maximum: Int)(using s: Session): Int =
++  def removeExpiredConfirmations(now: LocalDateTime, maximum: Int)(using s: Session): Int =
 +    val ids = expiredConfirmationIds(now, maximum)
 +    if ids.isEmpty then 0 else s.deleteWhere[FlowToken](_.id.isIn(ids))
 +
@@ -2039,18 +2043,18 @@
 +  def removeForUser(user: User)(using s: Session): Unit = s.deleteWhere[FlowToken](_.user.is(user))
 +
 +  /** Redeems a bearer secret such as a reset link and answers whose it was. */
-+  def redeem(purpose: FlowPurpose, secret: String, now: Instant)(using s: Session): Option[(User, Credential)] =
++  def redeem(purpose: FlowPurpose, secret: String, now: LocalDateTime)(using s: Session): Option[(User, Credential)] =
 +    open(purpose, secret, now, None).flatMap(t => t.credentialIn.map(t.user.get.get -> _))
 +
 +  /** Redeems a secret that only counts for the given credential, such as a confirmation code. */
-+  def redeem(purpose: FlowPurpose, credential: Credential, secret: String, now: Instant)(using Session): Boolean =
++  def redeem(purpose: FlowPurpose, credential: Credential, secret: String, now: LocalDateTime)(using Session): Boolean =
 +    open(purpose, secret, now, Some(credential.id.get)).nonEmpty
 +
-+  def revoke(purpose: FlowPurpose, credential: Credential, now: Instant = Instant.now())(using s: Session): Unit =
++  def revoke(purpose: FlowPurpose, credential: Credential, now: LocalDateTime = LocalDateTime.now())(using s: Session): Unit =
 +    s.update[FlowToken].set(_.usedAt := Some(now))
 +      .where(t => t.purpose === purpose && t.credential === credential.id.get && t.usedAt.isEmpty).execute()
 +
-+  private def open(purpose: FlowPurpose, secret: String, now: Instant, credential: Option[UUID])(using s: Session): Option[FlowToken] =
++  private def open(purpose: FlowPurpose, secret: String, now: LocalDateTime, credential: Option[UUID])(using s: Session): Option[FlowToken] =
 +    if Option(secret).forall(_.trim.isEmpty) then None
 +    else
 +      var q = s.query[FlowToken].where(t =>
@@ -2061,23 +2065,18 @@
 +        s.update[FlowToken].set(_.usedAt := Some(now)).where(t => t.id === token.id.get && t.usedAt.isEmpty).execute() == 1
 +      }
 +
-+  def currentByHash(purpose: FlowPurpose, hash: String, now: Instant)(using s: Session): Boolean =
++  def currentByHash(purpose: FlowPurpose, hash: String, now: LocalDateTime)(using s: Session): Boolean =
 +    s.query[FlowToken].where(t => t.purpose === purpose && t.secretHash === hash && t.usedAt.isEmpty && t.expiresAt > now).exists
 +
 +  /** Short confirmation codes can collide, so an outbox message must also match its recipient. The application's path
 +    * `t.credential.email.value` crosses into another aggregate's owned rows (F-UP3): SQL over the account's tables.
 +    */
-+  def confirmationForRecipient(hash: String, recipient: String, now: Instant, credential: Option[UUID])(using s: Session): Boolean =
++  def confirmationForRecipient(hash: String, recipient: String, now: LocalDateTime, credential: Option[UUID])(using s: Session): Boolean =
 +    val scope = credential.fold(sql"")(c => sql" and t.credential_id = ${c}::uuid")
 +    val base = sql"""select t.id from "Security#FlowToken" t join "Core#Credential" c on c.id = t.credential_id
-+          join "Core#Email" e on e.id = c.e_mail_id where t.purpose = ${FlowPurpose.EmailConfirmation} and t.secret_hash = ${hash}
-+          and lower(e.value) = ${EMail.canonical(recipient)} and t.used_at is null and t.expires_at > ${now}::timestamptz"""
-+    s.rows(concat(base, scope, " limit 1").from[FlowToken].from[User]).nonEmpty
-+
-+  // Fragments do not compose (F-UP14): the pilot joins two by hand
-+  private def concat(a: Fragment, b: Fragment, tail: String): Fragment =
-+    val joined = a.parts.init ++ Seq(a.parts.last + b.parts.head) ++ b.parts.tail
-+    Fragment(joined.init :+ (joined.last + tail), a.args ++ b.args)
++          join "Core#Email" e on e.id = c.email_id where t.purpose = ${FlowPurpose.EmailConfirmation} and t.secret_hash = ${hash}
++          and lower(e.value) = ${EMail.canonical(recipient)} and t.used_at is null and t.expires_at > ${now}::timestamp"""
++    s.rows((base ++ scope ++ sql" limit 1").from[FlowToken].from[User]).nonEmpty
 --- a/features/user/domain/src/main/scala/com/anjunar/stack/user/security/RegistrationRetentionWorker.scala
 +++ b/pilot/user/src/main/scala/com/anjunar/scalaee/orm/pilot/user/security/RegistrationRetentionWorker.scala
 @@ -1,124 +1,40 @@

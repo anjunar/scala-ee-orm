@@ -98,7 +98,7 @@ class UserPilotSuite extends munit.FunSuite:
       // removing an address removes its credentials (owned, two levels)
       u.emails.removeIf(_.value.get == "ada@twitch.example")
       Session.current.save(u)
-    assertEquals(sql("""select dtype from "Core#Credential" c join "Core#Email" e on e.id = c.e_mail_id where e.user_id = $1::uuid""", id.toString),
+    assertEquals(sql("""select dtype from "Core#Credential" c join "Core#Email" e on e.id = c.email_id where e.user_id = $1::uuid""", id.toString),
       Vector("PasswordCredential"))
 
   test("the application's queries, per site"):
@@ -240,7 +240,7 @@ class UserPilotSuite extends munit.FunSuite:
     assertEquals(schema.table("Core#Credential_Core#Role").get.columns.map(_.name), Vector("tenant", "Credential_id", "roles_id"))
     assertEquals(user.column("created").map(_.sqlType), Some("timestamp without time zone"), "as in the application (WP12, F-UP1)")
     val credential = schema.table("Core#Credential").get
-    assertEquals(credential.column("e_mail_id").isDefined, true, "email_id in the application (F-UP8)")
+    assertEquals(credential.column("email_id").isDefined, true, "as in the application, named by @Column (WP19, F-UP8)")
     assertEquals(credential.column("public_key").map(_.sqlType), Some("bytea"), "as in the application (WP12, F-UP4)")
     assertEquals(schema.table("Core#UserInfo").get.column("user_id").isDefined, true, "info_id on the user in the application (F-UP15)")
     val diff = com.anjunar.scalaee.orm.schema.SchemaDiff(schema, com.anjunar.scalaee.orm.schema.Catalog.read(source))
@@ -257,6 +257,7 @@ class UserPilotSuite extends munit.FunSuite:
       "Core#Role_tenant_name_key (tenant, name)",
       "Core#User_tenant_nick_name_key_key (tenant, nick_name_key)"))
     assertEquals(schema.table("Security#FlowToken").get.indexes.map(i => s"${i.name} (${i.columns.mkString(", ")})").sorted, Vector(
+      "Security#FlowToken_credential_id_idx (tenant, credential_id)", // the key of @References (WP19, D-S1), led by the tenant
       "Security#FlowToken_credential_id_purpose_idx (credential_id, purpose)",
       "Security#FlowToken_purpose_secret_hash_idx (purpose, secret_hash)",
       "Security#FlowToken_user_id_idx (tenant, user_id)"))

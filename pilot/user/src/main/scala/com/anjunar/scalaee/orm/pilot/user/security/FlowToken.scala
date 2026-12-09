@@ -12,7 +12,8 @@ import com.anjunar.scalaee.property.Property
   *
   * The application references the credential (`@ManyToOne credential`, a foreign key into `Core#Credential`). A
   * credential is owned by an address owned by an account, and a `Ref` points at roots only (3.2): the token holds the
-  * account as a reference and the credential's id as a plain value, without a foreign key (F-UP3). The two indexes are
+  * account as a reference and the credential's id as a plain value whose foreign key `@References` keeps, as the
+  * application's does (1.1, WP19, D-S1, F-UP3). The two indexes are
   * the application's, composite on the class since 1.1 (WP13, A-O4, F-UP6), under the derived names.
   */
 @Table("Security#FlowToken") @SchemaId("7437d227")
@@ -20,7 +21,7 @@ import com.anjunar.scalaee.property.Property
 final class FlowToken extends AbstractEntity:
   @SchemaId("747a4760") @Column(length = 40) val purpose                        = Property(FlowPurpose.EmailConfirmation)
   val user                                                            = Property(Ref.empty[User])
-  @SchemaId("74eabe60") @Column("credential_id") val credential        = Property(new UUID(0L, 0L))
+  @SchemaId("74eabe60") @Column("credential_id") @References(classOf[Credential]) val credential = Property(new UUID(0L, 0L))
   @SchemaId("75777e7c") @Column(length = 64) val secretHash                      = Property("")
   @SchemaId("75e6dc88") val expiresAt                                 = Property(LocalDateTime.of(1970, 1, 1, 0, 0))
   @SchemaId("77045f5a") val usedAt                                    = Property(Option.empty[LocalDateTime])
@@ -81,6 +82,6 @@ object FlowToken:
   def confirmationForRecipient(hash: String, recipient: String, now: LocalDateTime, credential: Option[UUID])(using s: Session): Boolean =
     val scope = credential.fold(sql"")(c => sql" and t.credential_id = ${c}::uuid")
     val base = sql"""select t.id from "Security#FlowToken" t join "Core#Credential" c on c.id = t.credential_id
-          join "Core#Email" e on e.id = c.e_mail_id where t.purpose = ${FlowPurpose.EmailConfirmation} and t.secret_hash = ${hash}
+          join "Core#Email" e on e.id = c.email_id where t.purpose = ${FlowPurpose.EmailConfirmation} and t.secret_hash = ${hash}
           and lower(e.value) = ${EMail.canonical(recipient)} and t.used_at is null and t.expires_at > ${now}::timestamp"""
     s.rows((base ++ scope ++ sql" limit 1").from[FlowToken].from[User]).nonEmpty

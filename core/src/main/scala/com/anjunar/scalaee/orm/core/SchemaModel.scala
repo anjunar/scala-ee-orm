@@ -176,7 +176,7 @@ object Schema:
       val default = if c.generated && (c.codec.sqlType == "timestamptz" || c.codec.sqlType == "timestamp") then Some("now()") else None
       // a localized text is a jsonb object by locale (8.2); a column only some variants have is nullable (3.5)
       val sqlType  = if c.localized then "jsonb" else sized(c, canonical(c.codec.sqlType), s"$cls.${c.name}")
-      val nullable = c.codec.nullable || !e.ownsColumn(c.column)
+      val nullable = (c.codec.nullable && !c.required) || !e.ownsColumn(c.column)
       ColumnDef(c.column, sqlType, nullable, default, annotation[SchemaId](c.property).map(_.id), s"$cls.${c.name}")
     }
     val columns = (idCol +: version) ++ tenantCol ++ disc ++ owner ++ position ++ data
@@ -213,7 +213,13 @@ object Schema:
           val target = mapping.of(r.target)
           Some(ConstraintDef(name(t, c.column, "fkey"), ConstraintKind.ForeignKey, keyed(c.column, target.tenantScoped),
             Some(target.table), source = s"$cls.${c.name}"))
-        case _ => None
+        case _ =>
+          // a plain id naming another aggregate's entity (1.1, WP19, D-S1): a key the database keeps, never loaded
+          c.references.map { (sym, cascade) =>
+            val target = mapping.of(sym)
+            ConstraintDef(name(t, c.column, "fkey"), ConstraintKind.ForeignKey, keyed(c.column, target.tenantScoped),
+              Some(target.table), cascade = cascade, source = s"$cls.${c.name}")
+          }
     }
     val checks = e.data.flatMap { c =>
       base(c.codec) match

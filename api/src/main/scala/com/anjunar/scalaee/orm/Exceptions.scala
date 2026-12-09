@@ -40,6 +40,15 @@ final class UniqueViolation(val constraint: String, cause: Throwable) extends Or
 final class LockNotAvailable(val entity: String, cause: Throwable)
     extends OrmException(s"$entity: a row is locked by another transaction; the transaction cannot go on", cause)
 
+/** One reason an aggregate may not be saved (1.1, WP19): the member's path from the root (`emails[2].value`) and why. */
+final case class Violation(path: String, message: String)
+
+/** The aggregate breaks a rule of its mapping (4.6; 1.1, WP19, A-O11), found before any SQL: a [[Required]] member is
+  * empty. Nothing was written. A `Validator` (8.3) may throw it too; Scala EE Validation throws its own
+  * `ConstraintViolationException`.
+  */
+final class ValidationFailed(val entity: String, val id: UUID, val violations: Vector[Violation])
+    extends OrmException(s"$entity $id: ${violations.map(v => s"${v.path} ${v.message}").mkString("; ")}", null)
 /** The connection broke while `COMMIT` was in flight: the outcome is unknown (4.5). */
 final class CommitUnknown(cause: Throwable) extends OrmException("the commit's outcome is unknown", cause)
 

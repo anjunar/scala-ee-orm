@@ -30,6 +30,17 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
 
   private[orm] def unitOpened(unit: UnitOfWork): Unit = unitListeners.foreach(_(unit))
 
+  @volatile private var developmentSink: (String => Unit) | Null = null
+
+  /** The development mode (4.1 rule 2, R-O6; 1.1, WP19): when a session closes, every root it loaded that differs from
+    * its snapshot and was not saved is reported to `report`, one line per root with its changed paths, as is the
+    * session's statement count. Closing still writes nothing: code written for a flush at commit learns that it must
+    * `save`. Off by default; it costs a diff per loaded root at each close. `null` turns it off.
+    */
+  def developmentMode(report: (String => Unit) | Null): Unit = developmentSink = report
+
+  private[orm] def development: (String => Unit) | Null = developmentSink
+
   private val texts    = mutable.HashMap.empty[String, AggregateStatements]
 
   /** The statements of a root's aggregate; a variant of a hierarchy uses its base's (3.5). */
@@ -371,6 +382,24 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       case Some(row) =>
         val v = Json.parse(row.nn).asInstanceOf[Json.Obj].fields.collectFirst { case ("v", j) => j }.getOrElse(Json.Null)
         column.inner.decode(v, this.binder)
+  /** `@Required` members (1.1, WP19): each empty one of the root and its loaded owned entities is a [[Violation]]; any
+    * fails the save with [[ValidationFailed]] before any SQL. A collection that is not loaded is not read.
+    */
+  private def checkRequired(m: EntityMapping, root: Root): Unit =
+    val found = Vector.newBuilder[Violation]
+    def walk(em: EntityMapping, e: Any, path: String): Unit =
+      val a = actual(em, e)
+      for c <- a.columns if c.required && c.isEmpty(e) do
+        found += Violation((if path.isEmpty then "" else path + ".") + c.name, "is required")
+      for coll <- a.collections if coll.isLoaded(e) do
+        val xs = coll.elements(e)
+        val at = (if path.isEmpty then "" else path + ".") + coll.name
+        if coll.holding == com.anjunar.scalaee.orm.core.Holding.One then xs.foreach(x => walk(coll.element, x, at))
+        else xs.zipWithIndex.foreach((x, i) => walk(coll.element, x, s"$at[$i]"))
+    walk(m, root, "")
+    val vs = found.result()
+    if vs.nonEmpty then throw new ValidationFailed(m.descriptor.name, root.id.get, vs)
+
   private def columnsOf(m: EntityMapping, e: Any): Columns =
     if readOnly then Columns.empty else Columns.of(m.columns, e)
 
@@ -1346,6 +1375,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       if m.hasListIndexes then roots.foreach(r => stampIndexes(m, r))
       if db.hasBeforeSave(m) then roots.foreach(beforeSave)
       if m.hasOwnerPointers then roots.foreach(r => checkOwners(mappingOf(r), r))
+      if m.hasRequired then roots.foreach(r => checkRequired(mappingOf(r), r))
       roots.foreach(db.validator.validate)
       val stmts              = db.statements(m)
       val (fresh, known)     = roots.partition(r => snapshotOf(r) == null)
@@ -1759,7 +1789,21 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   /** Writes nothing (4.1 rule 2). Afterwards an unloaded collection or reference fails with `NotLoaded`. */
   def close(): Unit =
+    if !closed && !readOnly then
+      val sink = db.development
+      if sink != null then reportUnsaved(sink.nn)
     closed = true
+
+  /** The development mode's report (4.1): the loaded roots with changes no `save` wrote. */
+  private def reportUnsaved(sink: String => Unit): Unit =
+    val lines = identity.values.toVector.flatMap { r =>
+      scala.util.Try(pendingChanges(r)).toOption.filter(_.nonEmpty).map { cs =>
+        s"${mappingOf(r).descriptor.name} ${r.id.get}: ${cs.map(c => s"${c.kind} ${c.path}" + (if c.properties.isEmpty then "" else c.properties.map(_.property).mkString(" (", ", ", ")"))).distinct.mkString(", ")}"
+      }
+    }
+    if lines.nonEmpty then
+      sink(s"[scala-ee-orm] a session closed with ${lines.size} unsaved root(s) after $statementCount statement(s); closing writes nothing, call save (4.1):\n  " +
+        lines.sorted.mkString("\n  "))
 
   def isClosed: Boolean = closed
 

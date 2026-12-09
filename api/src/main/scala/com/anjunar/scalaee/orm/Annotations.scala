@@ -137,3 +137,35 @@ object ListIndex:
   * `Json`.
   */
 @reflect final class JsonColumn() extends StaticAnnotation
+
+/** A member that must hold a value (3.2, 3.6; 1.1, WP19, A-O11): a `Ref` that is not empty or an `Option` that is not
+  * `None`. Its column is `NOT NULL`, and `save` refuses an aggregate where it is empty with [[ValidationFailed]] before
+  * any SQL. A required reference is a constraint, not another type.
+  */
+@reflect final class Required() extends StaticAnnotation
+
+/** The order an owned set or a many-to-many set loads in (3.4; 1.1, WP19, A-O11), as JPA's `@OrderBy`: members of the
+  * element's class (an owned set) or of the target root (a set of `Ref`s), each with `asc` (the default) or `desc`,
+  * separated by commas: `@OrderBy("weekday, startTime desc")`. Ties keep the id order. Not on a list, whose order is
+  * its positions.
+  */
+@reflect final class OrderBy(val value: String) extends StaticAnnotation
+
+/** What a foreign key does when the row it names is deleted (1.1, WP19, D-S1). */
+enum OnDelete:
+  /** The delete fails with [[StillReferenced]] while a row names it. */
+  case Restrict
+  /** The rows that name it are deleted with it. */
+  case Cascade
+
+/** A plain id member that names an entity another aggregate owns (1.1, WP19, D-S1; the user pilot's F-UP3): a `UUID`
+  * (or `Option[UUID]`) member whose column gets a foreign key to `target`'s table, with `onDelete`. The database keeps it
+  * consistent; the ORM never loads through it (a `Ref` points at roots only, 3.2), and the aggregate rule stands. Keep
+  * the owning root's `Ref` beside it to reach the entity.
+  *
+  * {{{
+  * val user       = Property(Ref.empty[User])
+  * @References(classOf[Credential], OnDelete.Cascade) val credential = Property(new UUID(0, 0))
+  * }}}
+  */
+@reflect final class References(val target: Class[?], val onDelete: OnDelete = OnDelete.Restrict) extends StaticAnnotation

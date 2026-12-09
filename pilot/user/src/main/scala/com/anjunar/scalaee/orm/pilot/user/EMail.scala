@@ -7,12 +7,13 @@ import com.anjunar.scalaee.property.{Property, SetProperty}
 
 /** An address of an account with the credentials that sign in through it: owned by the user, owning its credentials
   * (3.1 rule 4). `value` is unique per site (`uq_email_tenant_value`, `@Unique` since 1.1, WP13, F-UP6). The key to the user is the ORM's
-  * `user_id`; the `user` back-pointer waits for `@Owner` (F-UP13).
+  * `user_id`; the `user` back-pointer waits for `@Owner` (F-UP13). The credentials' key to the address is the application's `email_id`,
+  * named by `@Column` on the collection (1.1, WP19, F-UP8).
   */
 @Table("Core#Email") @SchemaId("5bafa1db")
 final class EMail extends Entity:
   @SchemaId("5c89c831") @Column(length = 255) @Unique val value = Property("")
-  @SchemaId("5d3d2090") val credentials = SetProperty[Credential]()
+  @SchemaId("5d3d2090") @Column("email_id") val credentials = SetProperty[Credential]()
 
 object EMail:
   def canonical(value: String): String = Option(value).map(_.trim.toLowerCase(Locale.ROOT)).getOrElse("")

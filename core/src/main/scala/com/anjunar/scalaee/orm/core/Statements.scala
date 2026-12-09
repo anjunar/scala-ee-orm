@@ -85,7 +85,7 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
   private val loads: Map[String, String] = tree.filterNot(_.eager).map { c =>
     val e          = c.element
     val (from, ra) = chain(c.owner)
-    val order      = if c.ordered then "c.\"position\"" else s"c.${e.id.quoted}"
+    val order      = if c.ordered then "c.\"position\"" else (c.order.map((col, asc) => s"c.${col.quoted} ${if asc then "asc" else "desc"}") :+ s"c.${e.id.quoted}").mkString(", ")
     c.path -> s"""select json_build_array(o0.${c.owner.id.quoted}, $ra.${root.version.get.quoted},
        |  case when c.${e.id.quoted} is null then null else ${row("c", e)} end)::text
        |from $from left join ${e.quotedTable} c on c.${quote(c.ownerColumn)} = o0.${c.owner.id.quoted}
@@ -103,12 +103,17 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
   /** Every many-to-many member of the aggregate (WP11), in the order of the write statements' link parameters. */
   override val links: Vector[LinkMapping] = root.linkTree
 
+  /** `@OrderBy` on a set of references (1.1, WP19): the target's row joined for its columns. */
+  private def sorted(l: LinkMapping): String =
+    if l.order.isEmpty then "" else s" left join ${l.target.quotedTable} lt on lt.${l.target.id.quoted} = k.${quote(l.targetColumn)}"
+  private def linkOrder(l: LinkMapping): String =
+    l.order.map((col, asc) => s"lt.${col.quoted} ${if asc then "asc" else "desc"}, ").mkString
   private val linkLoads: Map[String, String] = links.map { l =>
     val o          = l.owner
     val (from, ra) = chain(o)
     l.path -> s"""select json_build_array(o0.${o.id.quoted}, $ra.${root.version.get.quoted}, k.${quote(l.targetColumn)})::text
-       |from $from left join ${l.quotedTable} k on k.${quote(l.ownerColumn)} = o0.${o.id.quoted}
-       |where o0.${o.id.quoted} = any($$1::uuid[])${scoped(ra)} order by o0.${o.id.quoted}, k.${quote(l.positionColumn.getOrElse(l.targetColumn))}""".stripMargin
+       |from $from left join ${l.quotedTable} k on k.${quote(l.ownerColumn)} = o0.${o.id.quoted}${sorted(l)}
+       |where o0.${o.id.quoted} = any($$1::uuid[])${scoped(ra)} order by o0.${o.id.quoted}, ${linkOrder(l)}k.${quote(l.positionColumn.getOrElse(l.targetColumn))}""".stripMargin
   }.toMap
 
   override def loadLinks(l: LinkMapping): String =

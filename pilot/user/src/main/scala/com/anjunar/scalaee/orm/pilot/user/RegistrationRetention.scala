@@ -70,7 +70,8 @@ object RegistrationRetention:
     val owned = (for
       t <- schema.tables
       c <- t.constraints if c.kind == ConstraintKind.ForeignKey && c.cascade
-    yield (t.name, c.columns.last, c.references.get)).toSet + (("Security#FlowToken", "user_id", accountTable))
+    yield (t.name, c.columns.last, c.references.get)).toSet + (("Security#FlowToken", "user_id", accountTable)) +
+      (("Security#FlowToken", "credential_id", credentialTable)) // a key since WP19 (D-S1), as in the application
     Seq(accountTable, emailTable, credentialTable).map { name =>
       val rows = s.rows(sql"""select c.conrelid::regclass::text as tbl, a.attname as col, c.confdeltype as rule
           from pg_constraint c join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[cardinality(c.conkey)]
