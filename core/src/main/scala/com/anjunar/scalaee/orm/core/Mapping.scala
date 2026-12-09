@@ -554,6 +554,7 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
   private val linkBuf                            = mutable.ArrayBuffer.empty[LinkMapping]
   private var owning: Option[CollectionMapping]  = None
   private var pointer: LogicalProperty.Scalar[Any] | Null = null
+  private var indexMember: LogicalProperty.Scalar[Any] | Null = null
   private var pointerTarget: SymbolId | Null          = null
   private var own: Set[String]                   = Set.empty
   private var merged                             = false
@@ -639,6 +640,16 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
       c +: e.treeBelow(path :+ e)
     }
 
+  /** The `@ListIndex` member (1.1, F-C4-6), if the class has one. */
+  def listIndex: Option[LogicalProperty.Scalar[Any]] = Option(indexMember)
+
+  /** Sets `x`'s `@ListIndex` member to `i`, if it has one: an ordinary write, its listeners told when it changes. */
+  def setListIndex(x: Any, i: Int): Unit =
+    if indexMember != null then
+      indexMember.nn.instance(x) match
+        case h: com.anjunar.scalaee.property.Property[Any] @unchecked => if h.get != i then h.set(i)
+        case _ => throw new IllegalStateException(s"${descriptor.name}.${indexMember.nn.name}: hold ListIndex.property()")
+
   /** The `@Owner` member (1.1, 14.3), if the class has one; a variant has its base's. */
   def ownerPointer: Option[LogicalProperty.Scalar[Any]] = if isVariant then base.ownerPointer else Option(pointer)
 
@@ -648,6 +659,16 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
     ownersBelow == 1
   private var ownersBelow = 0
 
+  /** Whether an element of an owned list at any level has `@ListIndex` (F-C4-6): else a save spends nothing on it. */
+  def hasListIndexes: Boolean =
+    if indexesBelow == 0 then
+      val any = base.tree.exists { c =>
+        val e = c.element
+        c.ordered && (e.listIndex.isDefined || (e.isHierarchyBase && e.variants.exists(_.listIndex.isDefined)))
+      }
+      indexesBelow = if any then 1 else 2
+    indexesBelow == 1
+  private var indexesBelow = 0
   /** The owner `@Owner` names in `x`, if any (does not load). */
   def ownerOf(x: Any): Option[Any] = ownerPointer.flatMap(p => p.get(x).asInstanceOf[Option[Any]])
 
@@ -664,6 +685,8 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
     }
 
   private[core] def ownedBy(c: CollectionMapping): Unit =
+    if indexMember != null && !c.ordered then
+      throw new MappingException(s"${descriptor.name}.${indexMember.nn.name}: @ListIndex on an element of ${c.path}, which is no list (F-C4-6)")
     owning match
       case None                         => owning = Some(c)
       case Some(o) if o.path == c.path  => ()
@@ -798,7 +821,10 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
       p match
         // left alone (1.1, WP12, A-O2): `@Transient`, and a parameterless `def`, which is derived (F-UP17)
         case x if annotationOf[Transient](x).isDefined => ()
-        case d: LogicalProperty.Plain[Any] if !d.isWritable && !d.isStable && annotationOf[Embedded](d).isEmpty => ()
+        case x if annotationOf[ListIndex](x).isDefined =>
+          x match
+            case s: LogicalProperty.Scalar[Any] if !s.isWritable && !embedded && !isRoot && s.valueType.show.stripPrefix("scala.") == "Int" => indexMember = s
+            case _ => throw new MappingException(s"${where(x)}: @ListIndex is a ReadOnlyProperty[Int] (ListIndex.property()) of an owned list's element (F-C4-6)")        case d: LogicalProperty.Plain[Any] if !d.isWritable && !d.isStable && annotationOf[Embedded](d).isEmpty => ()
         case s: LogicalProperty.Scalar[Any] if annotationOf[Owner](s).isDefined =>
           if embedded then throw new MappingException(s"${where(s)}: @Owner in an @Embedded class; it belongs to the owned entity (14.3)")
           if isRoot then

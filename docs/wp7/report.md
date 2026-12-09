@@ -63,3 +63,21 @@ ORM's types):
 | `pilotUser/testFull`, `pilotGallery/testFull` | 6 and 3 passed |
 | `apiCheck` | PASS (the module `json-mapper` against 1.0 too) |
 | `conformanceCheck` | PASS |
+
+## F-C4-5: `id` and `version` under every binding mode (2026-12-09)
+
+The stack's port found it: under `BindingMode.Annotated` only annotated members are bound, and `Entity.id` and
+`Root.version` carry no mapper annotation. A document then had no identity and no version, and references could not be
+read ("no identity"). The stack bound both itself (`bind[Entity](_.name(_.id, "id"))`, `bind[Root](_.name(_.version,
+"version"))`).
+
+* `OrmJson.configure` and `configureClient` bind `id` and `version` themselves, under every binding mode. The client
+  still reads the version and writes it back; only the version hook is the server's.
+* An application's own binding stands: if the builder already names one of them otherwise (`memberNames`, read before
+  the ORM binds), the ORM leaves it; a binding after `configure` is the later rule for the class and wins. Binding them
+  under their own names once more, before or after, is no error, so the stack's binds can stay or go.
+* `OrmJsonBindingSuite`: under `Annotated` and `All`, the server's mapper writes both, the client's reads both and a
+  reference by its id and sends the version back; the stack's binds before and after `configure`; a renamed `id`/
+  `version` of the application's wins, before and after.
+
+**The stack's move:** drop the two `bind` calls (they are harmless if kept).

@@ -83,6 +83,8 @@ object OrmJson:
     * an application that registers [[ref]] for a reference type keeps 1.0's form for it (the id as a string), since a
     * codec for the applied type wins (D-W1).
     *
+    * `id` and `version` are bound under every binding mode, `BindingMode.Annotated` included (1.1, F-C4-5).
+    *
     * This is the server's mapper: it registers the version hook, so a version is never taken from a document. A client
     * (a frontend sharing the model, a JAX-RS client) that reads objects from the server's answers must take their
     * versions, and uses [[configureClient]].
@@ -102,8 +104,23 @@ object OrmJson:
     * it the mapper treats `version` as any read-only member (1.0), and only [[prepare]] checks it.
     */
   def configure(builder: JsonMapper.Builder, versions: Boolean): JsonMapper.Builder =
-    val b = builder.identity[Entity](_.id).reference(RefAdapter).ownerPointer[Owner]
+    val b = bound(builder.identity[Entity](_.id).reference(RefAdapter).ownerPointer[Owner])
     if versions then b.version[Root](_.version) else b
+
+  private val entityDescriptor = Reflection.of[Entity]
+
+  /** `Entity.id` and `Root.version` bound under every binding mode (1.1, F-C4-5): the base classes carry no mapper
+    * annotation, so under `BindingMode.Annotated` neither was bound, a document had no identity and references could
+    * not be read. Each is bound under its own name unless the application named it already (`bind[Entity](_.name(_.id,
+    * "uuid"))`): its name stands, before `configure` or after it (the later rule for one class wins), and binding it
+    * once more is no error.
+    */
+  private def bound(builder: JsonMapper.Builder): JsonMapper.Builder =
+    val withId =
+      if builder.memberNames.name(entityDescriptor, "id") != "id" then builder
+      else builder.bind[Entity](_.name(_.id, "id"))
+    if withId.memberNames.name(rootDescriptor, "version") != "version" then withId
+    else withId.bind[Root](_.name(_.version, "version"))
 
   /** A change the mapper refused as `stale` (its version hook, [[configure]]) as the ORM's [[StaleAggregate]] for `root`,
     * so that `orm-rs` answers 409; any other change as it is.

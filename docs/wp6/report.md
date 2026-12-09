@@ -60,3 +60,28 @@ since `pilot/user` has none and `pilot/gallery` keeps its copy of the applicatio
 | `pocTests/testFull` | 133 passed |
 | `pilotUser/testFull`, `pilotGallery/testFull` | 6 and 3 passed |
 | `apiCheck`, `conformanceCheck` | PASS, PASS |
+
+## F-C4-6: an element's index in its list, `@ListIndex` (2026-12-09)
+
+The stack's port found it: an owned ordered `ListProperty` owns the `position` column, so an element member named
+`position` was a `MappingException`, and the element could not read its index either, since `AfterLoad` ran before the
+list was filled.
+
+* `@ListIndex val position = ListIndex.property()` (api): a `ReadOnlyProperty[Int]`, -1 until the ORM sets it. It is no
+  column, so its name may be `position`. The ORM sets it from the list when it loads the list, and before every save
+  for every loaded list of the aggregate (before `BeforeSave`, which sees it). The member's value is never written: the
+  row's `position` comes from the list as before. Declared read-only, Property's resolution says so, and the mapper
+  reads it as read-only (9.2) and writes it.
+* Refused (`MappingException`): on a root, in an `@Embedded` class, on an element of a set or an owned to-one member,
+  and as a writable `Property` or another type than `Int`.
+* Between saves the index is not followed: after an in-memory reorder it is the index of the last load or save. A
+  listener on the list is the application's if it needs it at once.
+* `AfterLoad` of an owned entity now runs once the collection that holds it is filled, its `@Owner` set and its
+  `@ListIndex` set (also for an owned to-one entity); a root's as before, after its snapshot.
+* `W46Suite` (PostgreSQL and SQLite): the index before and after the first save, on load (`AfterLoad` sees its index and
+  the filled list through `@Owner`), after a reorder with an insert and a remove, after a remove at the front; no
+  column of its own, read-only to Property's resolution; the refusals.
+
+**The stack's move:** replace the `@Transient` mirror kept in `onChange` with `@ListIndex val position =
+ListIndex.property()` and delete the listener; code that read the mirror reads `position.get`. Code that wrote the mirror
+has nothing to write: the list's order is the index. A rename of the member is free, the column stays `position`.

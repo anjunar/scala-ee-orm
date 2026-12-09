@@ -505,7 +505,11 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   /** Writes a row into `e`: its columns, its owned to-one entities (read with it); its other collections not loaded,
     * each with the session's loader (Property 7.9). On a refresh a loaded collection is cleared first.
     */
-  private def fill(rowM: EntityMapping, am: EntityMapping, e: Entity, values: Vector[Json], root: Root): Unit =
+  /** Writes a row into `e`, as [[fill]] says; `AfterLoad` runs at its end unless `afterLoad` is false: an element's runs
+    * once the collection that holds it is filled, its owner pointer and its `@ListIndex` set (F-C4-6).
+    */
+  private def fill(rowM: EntityMapping, am: EntityMapping, e: Entity, values: Vector[Json], root: Root,
+                   afterLoad: Boolean = true): Unit =
     val fresh = rowM.hasOwnerPointers && !hooked(e)
     val at = am.rowPositions // a variant's columns are some of its base's row (3.5)
     val cols = am.columns
@@ -525,6 +529,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         k += 1
         c.setElements(e, xs)
         for x <- xs do actual(c.element, x).setOwner(x, Some(e))
+        xs.foreach(loaded)
         st.loaded = true
         st.elements = elementSnapshots(c.element, xs)
       else c.unload(e, () => loadCollection(e, st))
@@ -536,15 +541,29 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     if fresh then hookHolders(rowM, e)
     e.ormSnapshot = new EntitySnapshot(columnsOf(am, e), states, readOnly)
     byMapping.getOrElseUpdate(rowM.table, mutable.ArrayBuffer.empty) += e
-    e match
-      case a: AfterLoad => a.afterLoad() // after the snapshot (1.1, WP14)
-      case _            =>
+    if afterLoad then loaded(e) // after the snapshot (1.1, WP14)
 
+  /** `AfterLoad` of a loaded entity (1.1, WP14). */
+  private def loaded(x: Any): Unit = x match
+    case a: AfterLoad => a.afterLoad()
+    case _            =>
+
+  /** An owned entity from its row; its `AfterLoad` is the caller's, once the holding collection is filled (F-C4-6). */
   private def hydrateElement(m: EntityMapping, values: Vector[Json], root: Root): Entity =
     val am = classOf(m, values)
     val x  = am.newInstance().asInstanceOf[Entity]
-    fill(m, am, x, values, root)
+    fill(m, am, x, values, root, afterLoad = false)
     x
+
+  /** Sets the `@ListIndex` members of the aggregate's loaded lists from the lists (F-C4-6), before a save. */
+  private def stampIndexes(m: EntityMapping, x: Entity): Unit =
+    for c <- actual(m, x).base.collections if c.isLoaded(x) do
+      var i = 0
+      for y <- c.elements(x) do
+        val ea = actual(c.element, y)
+        if c.ordered then ea.setListIndex(y, i)
+        stampIndexes(ea, y.asInstanceOf[Entity])
+        i += 1
 
   /** The loader of an owned collection (Property 7.9): loads `owner`'s collection and the same collection of up to
     * `@BatchSize - 1` further owners of this session that still have it not loaded, in one statement (4.2, Q-O14), and
@@ -592,6 +611,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         val elements = elementRows.toVector.map(ej => hydrateElement(e, ej.asInstanceOf[Json.Arr].elements, st.root))
         c.fill(o, elements)
         for x <- elements do actual(e, x).setOwner(x, Some(o))
+        if c.ordered then elements.iterator.zipWithIndex.foreach((x, i) => actual(e, x).setListIndex(x, i))
+        elements.foreach(loaded) // after the list is filled (F-C4-6)
         st.loaded = true
         st.elements = elementSnapshots(e, elements)
     if !found then
@@ -1261,6 +1282,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         throw new IllegalArgumentException(s"saveAll takes roots of one type: ${m.descriptor.name} and ${r.getClass.getName}")
       if roots.map(_.id.get).distinct.size != roots.size then
         throw new IllegalArgumentException("saveAll was given a root twice")
+      if m.hasListIndexes then roots.foreach(r => stampIndexes(m, r))
       if db.hasBeforeSave(m) then roots.foreach(beforeSave)
       if m.hasOwnerPointers then roots.foreach(r => checkOwners(mappingOf(r), r))
       roots.foreach(db.validator.validate)

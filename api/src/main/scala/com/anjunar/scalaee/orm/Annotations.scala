@@ -107,6 +107,17 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   */
 @reflect final class OrderColumn(val name: String = "position") extends StaticAnnotation
 
+/** An element's index in the owned list that holds it (1.1, F-C4-6): `@ListIndex val position = ListIndex.property()`.
+  * The member is no column; the list's own `position` column is. The ORM sets it from the list when it loads the list and
+  * before every save (`BeforeSave` sees it), and never writes the member's value anywhere. Declared as a
+  * `ReadOnlyProperty[Int]`, the mapper and every other consumer treat it as read-only. -1 until the ORM set it. Only on a
+  * class held in an owned `ListProperty`.
+  */
+@reflect final class ListIndex() extends StaticAnnotation
+
+object ListIndex:
+  /** The holder of a `@ListIndex` member: read-only to the application, set by the ORM. */
+  def property(): com.anjunar.scalaee.property.ReadOnlyProperty[Int] = com.anjunar.scalaee.property.Property(-1)
 /** A member the ORM leaves alone (1.1, WP12, A-O2): no column, never read or written by a session. JPA's
   * `@Transient`. A parameterless `def` needs none: it is derived, and the ORM ignores it (F-UP17).
   */
