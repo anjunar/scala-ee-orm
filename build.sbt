@@ -28,7 +28,7 @@ ThisBuild / organizationName     := "Anjunar"
 ThisBuild / organizationHomepage := Some(uri("https://github.com/anjunar"))
 // The metadata of the published POMs, as in the siblings: MIT, the owner's choice for every member of the family
 // (2026-12-05). No e-mail address is published.
-ThisBuild / description   := "Scala EE ORM: aggregates of property-based Scala 3 classes on PostgreSQL, one statement per operation."
+ThisBuild / description   := "Scala EE ORM: aggregates of property-based Scala 3 classes on PostgreSQL and SQLite, one statement per operation."
 ThisBuild / homepage      := Some(uri("https://github.com/anjunar/scala-ee-orm"))
 ThisBuild / scmInfo       := Some(ScmInfo(uri("https://github.com/anjunar/scala-ee-orm"), "scm:git:https://github.com/anjunar/scala-ee-orm.git"))
 ThisBuild / developers    := List(Developer("anjunar", "Patrick Bittner", "", uri("https://github.com/anjunar")))
@@ -39,6 +39,10 @@ ThisBuild / publishTo := {
   if (isSnapshot.value) Some("central-snapshots" at "https://central.sonatype.com/repository/maven-snapshots/")
   else localStaging.value
 }
+// A release (WP9): every published row signed and staged in target/sona-staging, the aggregate's and the sbt plug-in's
+// (not aggregated); scripts/publish-central.ps1 uploads the bundle. Run from a release clone, never here with the
+// laboratory in target/ (docs/release-1.1.md).
+addCommandAlias("publishAllSigned", "; publishSigned; sbtScalaEeOrm/publishSigned")
 Global / gpgCommand := {
   val windowsDefault = file("C:/Program Files/GnuPG/bin/gpg.exe")
   sys.env.get("GPG_COMMAND")

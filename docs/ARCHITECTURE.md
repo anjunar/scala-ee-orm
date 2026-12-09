@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.63 · 9 December 2026**
+**Draft 0.64 · 9 December 2026 · the 1.1 release candidate (14.8)**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1572,6 +1572,17 @@ Validation's `PropertyPath` (Q-V21), WP9 the release.
 
 ---
 
+### 14.8 What 1.1 contains (release candidate, WP9)
+
+**[V]** Draft 0.64, 9 December 2026: every work package of the 1.1 plan is built (`ORM-1.1-PLAN.md`, WP0 to WP21;
+the reports under `docs/`), WP18 on the laboratory only. In short (`CHANGELOG.md` has the list): SQLite on the JVM,
+Node.js and in the browser (14.4, 14.5); the DDL manager with the move from Hibernate (14.6); queries, i18n, link
+tables, codecs, deferred values, keys and columns, callbacks, locks (WP1, WP2, WP11 to WP15, WP19); `@Owner` and JSON
+references (WP6, WP7, 14.3); transactions and the unit of work with the servlet, CDI and JAX-RS (WP10, A-O14, WP21);
+validation paths (WP8, F-C4-8); G2 through the web stack (WP5). The modules of 1.0 are binary compatible with 1.0
+(`apiCheck`). The release is the owner's: `docs/release-1.1.md` lists the gates as passed, what must come first (ORM
+1.0.0, the siblings at 1.1.0) and the steps.
+
 ## 15. Roadmap and gates
 
 **AP0, the Order slice.** Use Order, Customer, OrderLine, Product and Manufacturer on PostgreSQL 19.
@@ -1724,6 +1735,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.64 | 2026-12-09 | WP9: 1.1 ready for the owner's release: 14.8, `CHANGELOG.md`, `docs/release-1.1.md`, `scripts/publish-central.ps1`, the alias `publishAllSigned` |
 | 0.63 | 2026-12-09 | WP18: the move from the Hibernate schema as DDL-manager recipes (`adoptLive`, hooks that fill, convert and need approvals, `HibernateMove`), rehearsed on the laboratory's copy of `stack_hibernate` (`docs/wp18/report.md`) |
 | 0.62 | 2026-12-09 | WP5, the REST entry alone: `OrmUnitOfWork` registers `OrmRest.suspension`; `spi.Waits` keeps one interceptor per key (`Waits.ServletSuspension`) |
 | 0.61 | 2026-12-09 | WP5: G2 through the web stack on WebAssembly (P4-F1: `spi.Waits`, `OrmFilter.suspension`), one lease per transaction asserted (P4-F6; `docs/wp5/report.md`) |

@@ -4,7 +4,8 @@ The ORM of the Scala EE family: aggregates of property-based Scala 3 classes (Sc
 PostgreSQL and SQLite. An ordinary operation is one atomic SQL statement and one round trip; the same direct-style
 `Session` runs on the JVM, in a native image, on Node.js (WebAssembly with JSPI) and, over SQLite, in the browser.
 
-The design is [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); each work package has its report under `docs/`.
+The design is [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); each work package has its report under `docs/`; what each
+release brings is in [CHANGELOG.md](CHANGELOG.md).
 
 ## A model and a session
 

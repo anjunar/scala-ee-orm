@@ -1,0 +1,49 @@
+# Changelog
+
+## 1.1.0 (not released)
+
+Binary compatible with 1.0 for every module 1.0 published (`sbt apiCheck`). The design is `docs/ARCHITECTURE.md`
+(14.8 lists what 1.1 contains); each work package has its report under `docs/`.
+
+### Databases and platforms
+
+* SQLite beside PostgreSQL: `scala-ee-orm-sqlite` (the dialect), `-sqlite-jdbc` (JVM), `-sqlite-node` (`node:sqlite`),
+  `-sqlite-browser` (a worker over sqlite-wasm and OPFS, one tab per directory).
+* The DDL manager `scala-ee-orm-ddl`: a history of revisions, a planner, backfills, hooks per revision, the live check,
+  `ormMigrationPreview`; the move from a Hibernate schema (`adoptLive`, `HibernateMove`, `I18nMigration`).
+* `JdbcSource.over` and `JdbcSource.pool` over any `javax.sql.DataSource`.
+* On Node.js linked to WebAssembly, a wait for the database is one of Servlet's suspensions (`spi.Waits`), so CDI's
+  request context survives it.
+
+### Mapping
+
+* Many-to-many: `SetProperty[Ref[T]]` and `ListProperty[Ref[T]]` on link tables (`@JoinTable`, `@OrderColumn`).
+* `@Owner` back-pointers, moves within an aggregate, `@ListIndex`.
+* Codecs: `LocalDateTime`, `LocalTime`, `java.math.BigDecimal`, `Array[Byte]`, JSON; `ColumnConverter` with `@Convert`;
+  `Deferred[T]` for large columns read on access; `@Transient`.
+* `@Generated` on owned entities and variants; a variant's own collections.
+* Keys and columns: `@Unique` led by the tenant, `@UniqueAcrossTenants`, `@Index`, `@Column(name, length, precision,
+  scale)`, `@Required`, `@OrderBy`, `@References`, `@SchemaIds`.
+* `@Localized` text with the locale chain, the translation editor, per-locale indexes and `LocaleResolver`.
+* Lifecycle callbacks `BeforeSave`, `BeforeDelete`, `AfterLoad`.
+
+### Sessions, transactions, queries
+
+* Transaction options (read-only, time-out, isolation, `RequiresNew`), hooks, `SessionScopes`, `UnitOfWork`.
+* Integrations: the servlet unit filter, CDI's `CurrentSession` and `@Transactional`, the JAX-RS unit of work
+  (`scala-ee-orm-rs`), JSON versions and stale problems (`scala-ee-orm-rs-json`).
+* Locks (`forUpdate`, `skipLocked`, `noWait`, `lockTimeout`, `forShare`), and the query language's additions: string
+  functions, `coalesce`, `cast`, `when`, `isA`/`as`, `having`, subqueries, bulk updates with expressions, elements with
+  their roots.
+* A read-only session's lazy load takes the current rows; a writing one reports `StaleAggregate`.
+* A client's stale version: `OrmJson.checkVersion`, 409 and 428.
+* Validation: `PropertyPath` of the violations, unique keys as violations, an empty `Ref` read as absent.
+
+### Tooling
+
+* Findings of `ormValidate` with source positions; `ormMigrationSettings`; the sbt plug-in tested by `scripted`.
+* `db.developmentMode` reports roots a session changed and never saved.
+
+## 1.0.0 (not released)
+
+The first release, on the branch `1.0.x`: PostgreSQL 19, the JVM, native images and Node.js.
