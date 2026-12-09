@@ -616,8 +616,6 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
     val extra = variantList.flatMap(_.cols).filterNot(c => cols.exists(_.column == c.column)).distinctBy(_.column)
     for v <- variantList; c <- v.cols; e <- extra.find(_.column == c.column) if !(e.codec.sqlType == c.codec.sqlType) do
       throw new MappingException(s"${descriptor.name}: two subclasses map the column ${c.column} with different types (3.5)")
-    for v <- variantList; c <- v.cols if c.generated && !cols.exists(_.column == c.column) do
-      throw new MappingException(s"${v.descriptor.name}.${c.name}: @Generated in a hierarchy is declared on its base (3.5)")
     cols = cols ++ extra
 
   /** The variant for a row's discriminator value. */
@@ -671,8 +669,12 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
   /** Every owned collection of this aggregate, depth first: the order of the write statements' parameters. */
   def tree: Vector[CollectionMapping] = treeBelow(Vector(this))
 
+  /** Its collections and, for a hierarchy's base, those its variants declare themselves (1.1, WP3). */
+  private def allCollections: Vector[CollectionMapping] =
+    if isHierarchyBase then colls ++ variants.flatMap(v => v.colls.filter(_.owner eq v)) else colls
+
   private def treeBelow(path: Vector[EntityMapping]): Vector[CollectionMapping] =
-    colls.flatMap { c =>
+    allCollections.flatMap { c =>
       val e = c.element
       if path.exists(_ eq e) then
         throw new MappingException(s"${c.path}: ${e.descriptor.name} contains itself; an aggregate has a fixed depth (5.2), use references for trees")
@@ -766,9 +768,13 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
 
   private def owned(p: LogicalProperty[Any], holding: Holding, sym: SymbolId): CollectionMapping =
     if isVariant then
-      // a variant holds its base's collections; one of its own would need rows only some of the table's owners have
-      return base.collections.find(_.name == p.name).getOrElse(
-        throw new MappingException(s"${descriptor.name}.${p.name}: an owned collection in a hierarchy is declared on its base in 1.0 (3.5)"))
+      // a variant holds its base's collections; since 1.1 (WP3) also lists and sets of its own, whose rows name the
+      // owner's row in the base's table. An owned to-one entity of its own would need a column in every row's JSON.
+      base.collections.find(_.name == p.name) match
+        case Some(c) => return c
+        case None if holding == Holding.One =>
+          throw new MappingException(s"${descriptor.name}.${p.name}: an owned to-one entity in a hierarchy is declared on its base (3.5)")
+        case None => ()
     val c = new CollectionMapping(this, p, holding, sym, annotationOf[BatchSize](p).map(_.size))
     for n <- annotationOf[Column](p).map(_.name).filter(_.nonEmpty) do c.ownerColumnName = n // F-UP8
     val e = mapping.of(sym)
@@ -913,8 +919,6 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
                 case _: Codec.Reference => Mapping.snake(s.name) + "_id"
                 case _                  => Mapping.snake(s.name)
               val generated = annotationOf[Generated](s).isDefined
-              if generated && !isRoot then
-                throw new MappingException(s"${where(s)}: @Generated is read back for roots only in 1.0")
               val localized = annotationOf[Localized](s).isDefined
               // any type stored as text (D-I4): String, an enum, a codec of WP12 whose column is text; optional or not
               if localized && codec.sqlType != "text" then

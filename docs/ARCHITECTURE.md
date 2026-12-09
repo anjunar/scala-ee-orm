@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.57 · 9 December 2026**
+**Draft 0.58 · 9 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -311,7 +311,7 @@ Base traits rather than annotations alone, because they give the compiler what a
 | `computed { … }` | Nothing | Derived values are not persistent |
 
 **[V]** Value arrays, `jsonb` maps and `@Embedded` columns are built and tested, masks included (E-O20). An
-`@Embedded` class needs `@reflect` of its own; `@Generated` is read back for roots only (P1-F4, P1-F9).
+`@Embedded` class needs `@reflect` of its own (P1-F9); since 1.1 `@Generated` is read back for owned entities too, in the write's own answer (P1-F4, WP3, `docs/wp3/report.md`).
 
 Large values (`bytea`, long text) that should not travel with every load get a `Deferred[T]` value type after 1.0:
 explicit, like `Ref` **[V]** (1.1, WP12b: `Property[Deferred[T]]`, no load selects the column, `get` reads it on first access).
@@ -330,7 +330,8 @@ run time and in `ormValidate`, so a `sealed` hierarchy is not required. The base
 nullable where only some variants have them; the discriminator column is `text not null` with a check over the values.
 A row is hydrated as the class it names, one instance per row whichever type asked; a variant's query, `find` and `Ref`
 see its own rows only. A hierarchy can be a root or owned. In 1.0 owned collections and `@Generated` members are
-declared on the base; an owned collection of a variant type is refused.
+declared on the base. Since 1.1 (WP3, `docs/wp3/report.md`) a variant may declare its own `@Generated` members and its own
+owned lists and sets; an owned to-one entity of a variant is still refused.
 
 ### 3.6 Names and annotations
 
@@ -391,7 +392,10 @@ order.lines.size                                  // first access: loads the lin
   **[D]** (Q-O14). `Ref.get` loads on access in the same way, with the target class's `@BatchSize`. The loaded elements' own collections start unloaded in turn.
 * **[P]** A load step is one statement and one round trip (5.1's shape, one level per step), reading one snapshot. Each
   step also returns each owner's current root version; if it differs from the version the owner was loaded with, the
-  access fails with `StaleAggregate` rather than mixing two states of one aggregate in memory.
+  access fails with `StaleAggregate` rather than mixing two states of one aggregate in memory. **[V]** Since 1.1 (D-S4,
+  WP16, `docs/wp16/report.md`) only in a session that may write: a read-only session (a GET in the unit of work's
+  `Read` mode) takes the current rows and raises nothing, an owner deleted meanwhile giving an empty collection; the
+  root's columns stay as loaded. `ConsistentRead` reads in one snapshot, where it cannot happen.
 * **[P]** Access needs the session open: after `close`, an access to an unloaded collection fails with `NotLoaded`
   naming the member, as Hibernate's `LazyInitializationException` does. Loading needs no transaction; inside one it
   uses the transaction's connection.
@@ -1619,7 +1623,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O5 | exp | The aggregate save through pgJDBC 42.7.13 on JDK 25: one statement, classic transaction, five statements in one round trip; one and eight connections; plan cache modes; arrays against JSON; atomicity on error | `E-O5-write-bench.txt`, `E-O5b-write-detail.txt`, `lab/bench/WriteBench.java`, `lab/bench/WriteBench2.java` |
 | E-O6 | exp | Masked updates: reuse of an untouched TOAST value and WAL volume, NULL under the mask, heap-only updates; the plan of the save statement at its seventh execution | `E-O6-masked-update.txt`, `E-O6b-hot-and-plan.txt`, `lab/05-masked-update.sql`, `lab/06-hot-and-plan.sql` |
 | E-O7 | exp | The alias-instance DSL: compiled with Scala 3.9.0 and sbt 2.1.2 against a copy of the scalar part of the Property core (working tree of 2026-12-03; three unfinished collection files left out); statements run on PostgreSQL; `Ref` against Property's equality rule | `E-O7-dsl-prototype.txt`, `lab/dsl/` |
-| E-O8 | code | Text survey of the existing application's Hibernate use: counts of mappings, queries, graphs, locks, tenant and locale handling | `E-O8-existing-application.md` |
+| E-O8 | code | Text survey of the existing application's Hibernate use: counts of mappings, queries, graphs, locks, tenant and locale handling; the stack's rows and the 1.1 package answering each in the addendum (A-O13, WP20) | `E-O8-existing-application.md`, `docs/wp20/e-o8-addendum.md` |
 | E-O9 | src | Scala.js 1.19 and 1.22 release notes and the WebAssembly backend page (stable since 1.22; JSPI; orphan `js.await`; limits); node-postgres pipelining page (opt-in; a `Sync` after each query), read 2026-12-03 | `E-O9-platform-sources.md` |
 | E-O10 | doc | Original sibling architecture documents as of 2026-12-03, including Property 0.6, Reflection 0.9 revision 10, CDI 0.14 and Validation 0.1 | Historical basis of 2.3 |
 | E-O11 | code, report | Property 23, Q-P60, Q-P62, A-P11. Structural resolution, capture scopes, collection markers and `Ref` pilot. The pilot uses an in-memory fetch store | [Phase 6 report](../../scala-ee-property/docs/phase6/report.md), [PathCapture](../../scala-ee-property/path/src/main/scala/com/anjunar/scalaee/property/path/PathCapture.scala), [ResolvedPath](../../scala-ee-property/resolution/src/main/scala/com/anjunar/scalaee/property/resolution/ResolvedPath.scala), [RefPilot](../../scala-ee-property/pilots/src/main/scala/com/anjunar/scalaee/property/pilots/orm/RefPilot.scala) |
@@ -1702,6 +1706,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.58 | 2026-12-09 | WP3: `@Generated` on owned entities, answered by the write itself (P1-F4); a variant's own `@Generated` members and owned lists and sets (3.5; `docs/wp3/report.md`). WP16: a read-only session's lazy load after another writer's save takes the current rows (D-S4, 4.2; `docs/wp16/report.md`). WP20: the E-O8 addendum (A-O13, `docs/wp20/e-o8-addendum.md`) |
 | 0.57 | 2026-12-09 | WP19: `@Required` with `ValidationFailed`, `@OrderBy`, the owner key by `@Column` (F-UP8), `@References` (D-S1, F-UP3), `db.developmentMode`, a README; `Fetch` stays withdrawn (`docs/wp19/report.md`) |
 | 0.56 | 2026-12-09 | WP15 step 4: `Session.elements` over a root's owned collection: element and root pairs (F-UP12), bulk update of elements and bulk delete of set elements with the roots' versions raised (`docs/wp15/report.md`); WP15 done |
 | 0.55 | 2026-12-09 | WP15 step 3: bulk updates from expressions, arithmetic, subqueries on other roots (`Query.ids`, `asRefs`), `Paths.named`, native DML `Session.execute` (`docs/wp15/report.md`); header |

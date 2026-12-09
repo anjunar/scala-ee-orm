@@ -76,7 +76,7 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
 
   /** A root's table and the tables of everything it owns, at any depth (3.1) and its link tables (WP11); each carries the tenant column (8.1). */
   private[orm] def aggregateTables(m: EntityMapping): Vector[String] =
-    (m.table +: (m.links.map(_.table) ++ m.collections.flatMap(c => aggregateTables(c.element)))).distinct
+    (m.table +: (m.base.linkTree.map(_.table) ++ m.base.tree.map(_.element.table))).distinct
 
   /** A session (4.1). `readOnly`: what it loads carries no snapshot to diff against, and `save` refuses it (4.2).
     * `scope`: the tenant (8.1) and the locale (8.2) the session works in.
@@ -553,14 +553,14 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       c.write(e, c.codec.decode(values(at(i)), binder))
       i += 1
     val states = new CollectionStates
-    var k      = rowM.columns.size + rowM.discriminatorColumn.size
-    for c <- rowM.collections do
+    val k0     = rowM.columns.size + rowM.discriminatorColumn.size
+    // the variant's collections: its base's and, since 1.1 (WP3), its own lists and sets; the eager ones are the base's
+    for c <- (if am.isVariant then am.collections else rowM.collections) do
       val st = new CollectionState(c, this, root)
       if c.eager then
-        val xs = values(k) match
+        val xs = values(k0 + rowM.eager.indexWhere(_ eq c)) match
           case Json.Arr(row) => Vector(hydrateElement(c.element, row, root))
           case _             => Vector.empty
-        k += 1
         c.setElements(e, xs)
         for x <- xs do actual(c.element, x).setOwner(x, Some(e))
         xs.foreach(loaded)
@@ -591,7 +591,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   /** Sets the `@ListIndex` members of the aggregate's loaded lists from the lists (F-C4-6), before a save. */
   private def stampIndexes(m: EntityMapping, x: Entity): Unit =
-    for c <- actual(m, x).base.collections if c.isLoaded(x) do
+    for c <- actual(m, x).collections if c.isLoaded(x) do
       var i = 0
       for y <- c.elements(x) do
         val ea = actual(c.element, y)
@@ -638,19 +638,24 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       val st     = snapshotOf(o).nn.collections(c.name)
       val was    = version(st.root)
       if o eq owner then found = true
-      if now != was then
+      // a read-only session can save nothing: it takes the current rows (1.1, D-S4, WP16); a writing one would mix
+      // two states of the aggregate
+      if now != was && !readOnly then
         if o eq owner then
           throw new StaleAggregate(rm.descriptor.name, st.root.id.get, was, s"the root is at version $now; ${c.path} would mix two states")
-      else if !st.loaded then
-        val elements = elementRows.toVector.map(ej => hydrateElement(e, ej.asInstanceOf[Json.Arr].elements, st.root))
-        c.fill(o, elements)
-        for x <- elements do actual(e, x).setOwner(x, Some(o))
-        if c.ordered then elements.iterator.zipWithIndex.foreach((x, i) => actual(e, x).setListIndex(x, i))
-        elements.foreach(loaded) // after the list is filled (F-C4-6)
-        st.loaded = true
-        st.elements = elementSnapshots(e, elements)
+      else if !st.loaded then fillCollection(c, o, st, elementRows.toVector.map(ej => hydrateElement(e, ej.asInstanceOf[Json.Arr].elements, st.root)))
     if !found then
-      throw new StaleAggregate(rm.descriptor.name, state.root.id.get, version(state.root), s"the root or this owner of ${c.path} was deleted")
+      if readOnly then fillCollection(c, owner, state, Vector.empty) // deleted meanwhile: nothing is there now (D-S4)
+      else throw new StaleAggregate(rm.descriptor.name, state.root.id.get, version(state.root), s"the root or this owner of ${c.path} was deleted")
+
+  private def fillCollection(c: CollectionMapping, o: Entity, st: CollectionState, elements: Vector[Entity]): Unit =
+    val e = c.element
+    c.fill(o, elements)
+    for x <- elements do actual(e, x).setOwner(x, Some(o))
+    if c.ordered then elements.iterator.zipWithIndex.foreach((x, i) => actual(e, x).setListIndex(x, i))
+    elements.foreach(loaded) // after the list is filled (F-C4-6)
+    st.loaded = true
+    st.elements = elementSnapshots(e, elements)
 
   /** The loader of a many-to-many member (1.1, WP11), as [[loadCollection]]: `owner`'s links and the same member's of
     * up to `@BatchSize - 1` further owners of this session that still have it not loaded, in one statement. The holder
@@ -689,7 +694,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       val st  = snapshotOf(o).nn.collections.link(l.name).get
       val was = version(st.root)
       if o eq owner then found = true
-      if now != was then
+      if now != was && !readOnly then // D-S4 as in loadCollection
         if o eq owner then
           throw new StaleAggregate(rm.descriptor.name, st.root.id.get, was, s"the root is at version $now; ${l.path} would mix two states")
       else if !st.loaded then
@@ -697,7 +702,11 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         st.loaded = true
         st.ids = if l.ordered then ids.toVector else ids.toVector.sorted
     if !found then
-      throw new StaleAggregate(rm.descriptor.name, state.root.id.get, version(state.root), s"the root or this owner of ${l.path} was deleted")
+      if readOnly then
+        l.fill(owner, Vector.empty)
+        state.loaded = true
+        state.ids = Vector.empty
+      else throw new StaleAggregate(rm.descriptor.name, state.root.id.get, version(state.root), s"the root or this owner of ${l.path} was deleted")
 
   private def resolveReference(target: EntityMapping, id: UUID): Root =
     identity.get((target.table, id)) match
@@ -1000,6 +1009,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val ins       = Array.fill(n)(mutable.ArrayBuffer.empty[Json])
     val delIds    = Array.fill(n)(mutable.HashSet.empty[UUID])
     val insIds    = Array.fill(n)(mutable.HashSet.empty[UUID])
+    /** The inserted elements per collection, in `ins` order: their `@Generated` values are read back (1.1, WP3). */
+    val insElements = Array.fill(n)(mutable.ArrayBuffer.empty[Entity])
     val after     = mutable.ArrayBuffer.empty[(Entity, EntitySnapshot | Null, EntitySnapshot)]
     /** What the save does, for its caller and the observers (4.3, 8.4). */
     val changes   = mutable.ArrayBuffer.empty[EntityChange]
@@ -1175,6 +1186,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
           if !diff.insIds(k).add(yid) then
             throw new IllegalArgumentException(s"${c.path}: $yid is held twice; an owned entity has one owner (3.1 rule 2)")
           diff.ins(k) += elementJson(c, id, y, i, None)
+          diff.insElements(k) += ye
           diff.record(ChangeKind.Inserted, e, yid, c.path, root, Some(ye), inserted(e, y))
           val sub = insertBelow(e, ye, root, diff)
           diff.after += ((ye, snapshotOf(ye), new EntitySnapshot(columnsOf(e, ye), sub)))
@@ -1214,6 +1226,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
               if !diff.insIds(k).add(yid) then
                 throw new IllegalArgumentException(s"${c.path}: $yid is held twice; an owned entity has one owner (3.1 rule 2)")
               diff.ins(k) += elementJson(c, id, y, i, None)
+              diff.insElements(k) += ye
 
               diff.record(ChangeKind.Inserted, ea, yid, c.path, root, Some(ye), inserted(ea, y))
               val sub = insertBelow(ea, ye, root, diff)
@@ -1433,13 +1446,34 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       val values = byId(p.root.id.get)
       versions += ((p.root, p.root.version.get))
       p.root.version.set(m.version.get.codec.decode(values(1), binder).asInstanceOf[Long])
-      for (c, i) <- m.generated.zipWithIndex do c.write(p.root, c.codec.decode(values(i + 2), binder))
+      val owns = mappingOf(p.root)
+      for (c, i) <- m.generated.zipWithIndex if owns.ownsColumn(c.column) do c.write(p.root, c.codec.decode(values(i + 2), binder))
       changes += ((p.root, p.before, new EntitySnapshot(columnsOf(mappingOf(p.root), p.root), p.states)))
       if !identity.contains((m.table, p.root.id.get)) then
         identity((m.table, p.root.id.get)) = p.root
         byMapping.getOrElseUpdate(m.table, mutable.ArrayBuffer.empty) += p.root
-    changes ++= diff.after
+    changes ++= readGenerated(diff, byId)
     commitSnapshots(changes.toVector, versions.toVector)
+
+  /** The `@Generated` values of the elements this save inserted (1.1, WP3, P1-F4), from the write's own answer (`byId`:
+    * `[id, generated columns…]` per such element), set on the instances; their snapshots are taken again. Answers
+    * `diff.after` with those snapshots replaced.
+    */
+  private def readGenerated(diff: Diff, byId: Map[UUID, Vector[Json]]): Vector[(Entity, EntitySnapshot | Null, EntitySnapshot)] =
+    val tree  = diff.statements.tree
+    val fresh = mutable.HashMap.empty[Entity, EntityMapping]
+    for (c, k) <- tree.zipWithIndex if diff.insElements(k).nonEmpty && c.element.generated.nonEmpty do
+      val xs = diff.insElements(k)
+      val e  = c.element
+      for x <- xs do
+        val a = actual(e, x)
+        for vs <- byId.get(a.idOf(x)) do
+          for (col, i) <- e.generated.zipWithIndex if a.ownsColumn(col.column) do col.write(x, col.codec.decode(vs(i + 1), binder))
+          fresh(x) = a
+    if fresh.isEmpty then diff.after.toVector
+    else diff.after.toVector.map { (x, before, after) =>
+      fresh.get(x).fold((x, before, after))(a => (x, before, new EntitySnapshot(columnsOf(a, x), after.collections)))
+    }
 
   /** A save as several statements (14.4): run in one transaction (or the caller's), each step's rows checked against
     * the diff. Answers one `[id, version, generated…]` per root. A failed check undoes the save: its own transaction
@@ -1451,9 +1485,13 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       rollbackOnly = true
       t
     def body: Vector[Vector[Json]] =
-      var roots = Vector.empty[Vector[Json]]
+      var roots    = Vector.empty[Vector[Json]]
+      val answered = Vector.newBuilder[Vector[Json]]
       // a checked step reads its rows from one parameter: with none there it touches nothing and is not sent (WP11b)
-      for step <- steps if (step.check match { case WriteCheck.Count(k) => elements(k) > 0; case _ => true }) do
+      for step <- steps if (step.check match
+        case WriteCheck.Count(k)    => elements(k) > 0
+        case WriteCheck.Answered(k) => elements(k) > 0
+        case _                      => true) do
         val out = run(step.sql, params, f => mapWriteError(m, plans, f))
         step.check match
           case WriteCheck.Roots =>
@@ -1465,13 +1503,17 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
                 throw new StaleAggregate(m.descriptor.name, p.root.id.get, p.root.version.get, "another writer saved it, or it was deleted")
               throw failed(new StaleAggregate(m.descriptor.name, p.root.id.get, p.root.version.get,
                 "saveAll wrote nothing: this root was saved or deleted by another writer"))
-          case WriteCheck.Count(k) =>
-            val expected = elements(k)
-            if out.size != expected then
-              throw failed(new AggregateDamaged(m.descriptor.name, if plans.size == 1 then Some(plans.head.root.id.get) else None,
-                new IllegalStateException(s"a statement of the save touched ${out.size} row(s), the diff named $expected: ${step.sql.linesIterator.next()}")))
+          case WriteCheck.Count(k) => counted(k, out.size, step.sql)
+          case WriteCheck.Answered(k) =>
+            counted(k, out.size, step.sql)
+            out.foreach(r => answered += rowReader.elements(r.nn))
           case WriteCheck.Unchecked => ()
-      roots
+      roots ++ answered.result()
+    def counted(k: Int, n: Int, sql: String): Unit =
+      val expected = elements(k)
+      if n != expected then
+        throw failed(new AggregateDamaged(m.descriptor.name, if plans.size == 1 then Some(plans.head.root.id.get) else None,
+          new IllegalStateException(s"a statement of the save touched $n row(s), the diff named $expected: ${sql.linesIterator.next()}")))
     if pinned == null then transaction(body) else body
 
   /** The new snapshots take effect; inside a transaction they and the versions are provisional and are put back on
@@ -1744,7 +1786,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   /** Hooks the holders of `e` whose elements have `@Owner` (Property 7.10); one registered by another session stays. */
   private def hookHolders(m: EntityMapping, e: Entity): Unit =
-    for c <- m.base.collections if c.element.ownerPointer.isDefined do
+    for c <- actual(m, e).collections if c.element.ownerPointer.isDefined do
       try c.containment(e, new OwnerHook(this, e, c))
       catch case _: com.anjunar.scalaee.property.PropertyException => () // hooked already, by an earlier session
 
@@ -1755,7 +1797,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     if !hooked(e) then
       adopted += new Ident(e)
       hookHolders(m, e)
-      for c <- m.base.collections if c.isLoaded(e) do
+      for c <- actual(m, e).collections if c.isLoaded(e) do
         for x <- c.elements(e) do
           val xm = actual(c.element, x)
           xm.setOwner(x, Some(e))
@@ -1773,7 +1815,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     * nothing yet (a new aggregate's), which it then gets; one that points elsewhere is refused before any SQL.
     */
   private def checkOwners(m: EntityMapping, e: Entity): Unit =
-    for c <- m.base.collections if c.isLoaded(e) do
+    for c <- actual(m, e).collections if c.isLoaded(e) do
       for x <- c.elements(e) do
         val xm = actual(c.element, x)
         xm.ownerOf(x) match

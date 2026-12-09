@@ -49,6 +49,7 @@ trait AggregateStatements:
     */
   def forceIncrement: String = throw new UnsupportedOperationException(s"${getClass.getName}: no forceIncrement (1.1)")
 
+
 /** One statement of a save that is several (14.4): its text, and what its rows must be. The session runs the steps in
   * order in one transaction and checks each, so that a save keeps the guarantees of 5.4 without an assertion inside
   * the database: a count that differs from the diff is `AggregateDamaged`, a root not written is `StaleAggregate`, and
@@ -65,6 +66,10 @@ enum WriteCheck:
   case Count(param: Int)
   /** No check. */
   case Unchecked
+  /** As `Count`, and each row is `[id, generated columns…]` of an inserted element: part of the save's answer (1.1,
+    * WP3).
+    */
+  case Answered(param: Int)
 
 /** Captured queries of one root type as statements of a dialect (7.1 to 7.3). */
 trait QueryCompiler:

@@ -102,6 +102,7 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
   def loadCollection(c: CollectionMapping): String =
     loads.getOrElse(c.path, throw new IllegalArgumentException(s"${c.path} is not a loadable collection of ${root.descriptor.name}"))
 
+
   /** `[id, version, generated columns…]` of a written root, in `RETURNING` (which names the target's own columns). */
   private val answer: String =
     (Seq(root.id.quoted, root.version.get.quoted) ++ root.generated.map(c => if isJson(c.codec) then s"json(${c.quoted})" else c.quoted))
@@ -188,13 +189,17 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
     val into = (ec.map(_.quoted) ++ Seq(own) ++ pos ++ dc.map(quote) ++ (if tenant then Seq(tenantCol) else Nil)).mkString(", ")
     val sel  = (ec.map(inserted) ++ Seq(s"x.value ->> '$$.${label("__owner")}'") ++ pos.map(_ => s"x.value ->> '$$.${label("position")}'") ++
       dc.map(d => s"x.value ->> '$$.${label(d)}'") ++ (if tenant then Seq(Tenant) else Nil)).mkString(", ")
+    // an element with `@Generated` members answers `[id, generated…]` (1.1, WP3)
+    val returned =
+      if e.generated.isEmpty then "1"
+      else (e.id +: e.generated).map(x => if isJson(x.codec) then s"json(${x.quoted})" else x.quoted).mkString("json_array(", ", ", ")")
     WriteStep(
       s"""insert into ${e.quotedTable} ($into)
          |select $sel
          |from json_each(?$param) x
          |where (x.value ->> '$$.${label("__owner")}') in (${owners(c)})
-         |returning 1""".stripMargin,
-      WriteCheck.Count(param - 1))
+         |returning $returned""".stripMargin,
+      if e.generated.isEmpty then WriteCheck.Count(param - 1) else WriteCheck.Answered(param - 1))
 
   /** A new aggregate (5.2): the roots, then the new elements of each collection of the tree, each a step. */
   override val insertSteps: Vector[WriteStep] =

@@ -116,6 +116,7 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
        |where o0.${o.id.quoted} = any($$1::uuid[])${scoped(ra)} order by o0.${o.id.quoted}, ${linkOrder(l)}k.${quote(l.positionColumn.getOrElse(l.targetColumn))}""".stripMargin
   }.toMap
 
+
   override def loadLinks(l: LinkMapping): String =
     linkLoads.getOrElse(l.path, throw new IllegalArgumentException(s"${l.path} is not a many-to-many member of ${root.descriptor.name}"))
 
@@ -169,11 +170,18 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
     (Seq(s"$alias.${root.id.quoted}", s"$alias.${root.version.get.quoted}") ++ root.generated.map(c => s"$alias.${c.quoted}"))
       .mkString(", ")
 
-  /** The answer of a write: one `[id, version, generated columns…]` per written root. */
+  /** The answer of a write: one `[id, version, generated columns…]` per written root, then one `[id, generated
+    * columns…]` per inserted element with `@Generated` members (1.1, WP3, P1-F4), in the same statement.
+    */
   private def answer(cte: String): String =
     val row = (Seq(s"g.${root.id.quoted}", s"g.${root.version.get.quoted}") ++ root.generated.map(c => s"g.${c.quoted}"))
       .mkString("json_build_array(", ", ", ")")
-    s"(select json_agg($row) from $cte g)"
+    val elements = tree.zipWithIndex.filter(_._1.element.generated.nonEmpty).map { (c, i) =>
+      val e = c.element
+      s"select json_build_array(${(e.id +: e.generated).map(x => s"g.${x.quoted}").mkString(", ")}) from i_$i g"
+    }
+    if elements.isEmpty then s"(select json_agg($row) from $cte g)"
+    else s"(select json_agg(s.a) from (select $row as a from $cte g union all ${elements.mkString(" union all ")}) s)"
 
   /** The owners of `c`'s rows that existed before the statement, inside the guarded aggregates. */
   private def existingOwners(c: CollectionMapping): String = c.owner.parent match
@@ -204,7 +212,7 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
        |  select $sel
        |  from jsonb_to_recordset($$$param::jsonb) as x$rs
        |  where x."__owner" in (${allOwners(c, insert)})
-       |  returning ${e.id.quoted}
+       |  returning ${(e.id +: e.generated).map(_.quoted).mkString(", ")}
        |)""".stripMargin
 
   /** A new aggregate (5.2): the root and every element at every level, in one statement; foreign keys are checked at

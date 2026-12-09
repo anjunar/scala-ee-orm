@@ -161,6 +161,20 @@ class Phase1Suite extends LabSuite:
       sql("update orders set version = version + 1 where id = $1::uuid", id.toString)
       intercept[StaleAggregate](o.shipment.get.get.parcels.size)
 
+  test("D-S4 (WP16): a read-only session's lazy load after another writer's save takes the current rows"):
+    val id = saved()
+    db.readOnlySession:
+      val o = Session.current.get[Order](id)
+      db.session { val s = Session.current; val w = s.get[Order](id); w.lines.removeAt(0); s.save(w) }
+      assertEquals(o.lines.size, 2, "the rows as they are now, no StaleAggregate")
+      assertEquals(o.shipment.get.get.parcels.size, 2)
+    val gone = saved()
+    db.readOnlySession:
+      val o = Session.current.get[Order](gone)
+      db.session { val s = Session.current; s.delete(s.get[Order](gone)) }
+      assertEquals(o.lines.size, 0, "deleted meanwhile: nothing is there now")
+    // a writing session keeps StaleAggregate (the test above)
+
   test("an owned entity does not move between owners (3.1 rule 2)"):
     val (a, b) = (saved(), saved())
     db.session:

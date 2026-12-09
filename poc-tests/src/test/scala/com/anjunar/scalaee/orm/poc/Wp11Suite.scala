@@ -126,6 +126,11 @@ class Wp11Suite extends LabSuite:
       val a = s.get[W11Account](a2)
       on.session { val o = Session.current.get[W11Account](a2); o.name.set("a2 renamed"); Session.current.save(o) }
       intercept[StaleAggregate](a.roles.snapshot)
+    // a read-only session takes the links as they are now (D-S4, WP16)
+    on.readOnlySession:
+      val a = Session.current.get[W11Account](a2)
+      on.session { val o = Session.current.get[W11Account](a2); o.name.set("a2 renamed again"); Session.current.save(o) }
+      assertEquals(a.roles.snapshot.size, 1)
 
     // an empty reference is refused; a linked target stays; the owner's links go with it
     on.session:
