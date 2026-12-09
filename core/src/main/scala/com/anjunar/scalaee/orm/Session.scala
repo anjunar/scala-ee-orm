@@ -1208,6 +1208,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     * read or written: the snapshot's, the state before a document was applied (1.1, A-O14). `None` for an entity
     * without a snapshot (new, or not this session's) or one a read-only session loaded, which keeps no columns. A
     * member that is no column (a collection, an owned to-one entity) is an `IllegalArgumentException`.
+    *
+    * A reference answers the snapshot's `Ref`, not its id (F-C4-4): its id is `.id`, an `Option[UUID]` that is empty for
+    * a NULL foreign key, as in `session.loadedValue(user, PropertyPath[User](_.manager)).flatMap(_.id)`.
     */
   def loadedValue(entity: Entity, property: String): Option[Any] =
     val m   = actual(mappingOf(entity), entity)
