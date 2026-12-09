@@ -112,6 +112,15 @@ class Wp11Suite extends LabSuite:
       val adminRole = s.get[W11Role](admin)
       assertEquals(names(s.query[W11Account].where(_.roles.includes(adminRole))), Vector("a1"))
       assertEquals(names(s.query[W11Account].where(_.roles.includesId(user))), Vector("a2"))
+      // F-C4-13: any or all of several ids, one condition, the ids a value of the query
+      val wanted = Seq(user, guest, UUID.randomUUID())
+      assertEquals(names(s.query[W11Account].where(_.roles.includesAnyId(wanted))), Vector("a1", "a2"))
+      assertEquals(names(s.query[W11Account].where(_.roles.includesAnyId(Nil))), Vector.empty, "no ids: false")
+      assertEquals(names(s.query[W11Account].where(_.roles.includesAllIds(Seq(admin, guest, admin)))), Vector("a1"))
+      assertEquals(names(s.query[W11Account].where(_.roles.includesAllIds(Seq(admin, user)))), Vector.empty)
+      assertEquals(names(s.query[W11Account].where(_.roles.includesAllIds(Nil))), Vector("a1", "a2", "a3"), "no ids: true")
+      assertEquals(names(s.query[W11Account].where(a => a.roles.includesAnyId(wanted) && !a.roles.includesId(admin))), Vector("a2"))
+
       assertEquals(names(s.query[W11Account].where(_.roles.hasNone)), Vector("a3"))
       assertEquals(names(s.query[W11Account].where(_.roles.hasAny)), Vector("a1", "a2"))
       assertEquals(names(s.query[W11Account].where(a => exists(a.roles.each.get.name === "guest"))), Vector("a1"))

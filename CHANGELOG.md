@@ -41,6 +41,9 @@ Binary compatible with 1.0 for every module 1.0 published (`sbt apiCheck`). The 
 * `rows(sql"…".from[T])` in a tenant's session writes the tenant's filtering CTEs `as not materialized` (PostgreSQL
   and SQLite), so a fragment that names a table twice (a self-join, a correlated `not exists`) reads the table's
   indexes instead of a materialized copy of the tenant's rows (F-C4-12, `docs/wp1/report.md`).
+* `includesAnyId(ids)` and `includesAllIds(ids)` on a `SetProperty[Ref[T]]` or `ListProperty[Ref[T]]` in a link table:
+  any of several ids in one condition (the ids one parameter), all of them in one condition per id; no ids is false
+  for any, true for all (F-C4-13, `docs/wp11/report.md`).
 
 * Transaction options (read-only, time-out, isolation, `RequiresNew`), hooks, `SessionScopes`, `UnitOfWork`.
 * Integrations: the servlet unit filter, CDI's `CurrentSession` and `@Transactional`, the JAX-RS unit of work

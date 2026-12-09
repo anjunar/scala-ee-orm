@@ -209,6 +209,15 @@ extension [R <: Root](inline p: SetProperty[Ref[R]])
   /** A many-to-many member holds the root with this id (WP11). */
   inline def includesId(id: java.util.UUID): Pred =
     Pred.Exists(Pred.Cmp(Expr.Path(PathCapture.path[Ref[R]](p.each)), "=", Expr.Value(Ref[R](id))))
+  /** A many-to-many member holds a root with one of these ids (1.1, F-C4-13): one condition with the ids as one
+    * parameter, `where(d => d.related.includesAnyId(ids))`, where a lambda over the ids (`ids.exists(id => …)`) is not
+    * a path a query can read. No ids: false.
+    */
+  inline def includesAnyId(ids: Iterable[java.util.UUID]): Pred =
+    Pred.Exists(Pred.In(Expr.Path(PathCapture.path[Ref[R]](p.each)), RefTerms.refs[R](ids)))
+  /** A many-to-many member holds a root of each of these ids (F-C4-13): one condition per distinct id. No ids: true. */
+  inline def includesAllIds(ids: Iterable[java.util.UUID]): Pred =
+    RefTerms.all(Expr.Path(PathCapture.path[Ref[R]](p.each)), ids)
   /** A many-to-many member holds at least one root (WP11). */
   inline def hasAny: Pred = Pred.Exists(Pred.IsNull(Expr.Path(PathCapture.path[Ref[R]](p.each)), negated = true))
   /** A many-to-many member holds none (WP11). */
@@ -221,11 +230,25 @@ extension [R <: Root](inline p: ListProperty[Ref[R]])
   /** An ordered list of references holds the root with this id (WP11b). */
   @targetName("listIncludesId") inline def includesId(id: java.util.UUID): Pred =
     Pred.Exists(Pred.Cmp(Expr.Path(PathCapture.path[Ref[R]](p.each)), "=", Expr.Value(Ref[R](id))))
+  /** An ordered list of references holds a root with one of these ids (F-C4-13), as the set's. No ids: false. */
+  @targetName("listIncludesAnyId") inline def includesAnyId(ids: Iterable[java.util.UUID]): Pred =
+    Pred.Exists(Pred.In(Expr.Path(PathCapture.path[Ref[R]](p.each)), RefTerms.refs[R](ids)))
+  /** An ordered list of references holds a root of each of these ids (F-C4-13). No ids: true. */
+  @targetName("listIncludesAllIds") inline def includesAllIds(ids: Iterable[java.util.UUID]): Pred =
+    RefTerms.all(Expr.Path(PathCapture.path[Ref[R]](p.each)), ids)
   /** An ordered list of references is not empty (WP11b). */
   @targetName("listHasAny") inline def hasAny: Pred = Pred.Exists(Pred.IsNull(Expr.Path(PathCapture.path[Ref[R]](p.each)), negated = true))
   /** An ordered list of references is empty (WP11b). */
   @targetName("listHasNone") inline def hasNone: Pred =
     Pred.Not(Pred.Exists(Pred.IsNull(Expr.Path(PathCapture.path[Ref[R]](p.each)), negated = true)))
+
+/** The terms of `includesAnyId` and `includesAllIds` (F-C4-13), outside the inline methods. */
+object RefTerms:
+  def refs[R <: Root](ids: Iterable[java.util.UUID]): Vector[Any] = ids.iterator.distinct.map(id => Ref[R](id)).toVector
+  def all(each: Expr[?], ids: Iterable[java.util.UUID]): Pred =
+    val distinct = ids.iterator.distinct.toVector
+    if distinct.isEmpty then Pred.Not(Pred.Exists(Pred.In(each, Vector.empty))) // not exists(false): true
+    else distinct.map(id => Pred.Exists(Pred.Cmp(each, "=", Expr.Value(Ref[Root](id)))): Pred).reduce(Pred.And(_, _))
 
 /** A member kept as an array column (3.4): a `SetProperty` or `ListProperty` of values, its elements `T` (1.1, WP15). */
 sealed trait ValueArray[C, T]

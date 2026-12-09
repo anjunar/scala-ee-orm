@@ -85,3 +85,34 @@ list was filled.
 **The stack's move:** replace the `@Transient` mirror kept in `onChange` with `@ListIndex val position =
 ListIndex.property()` and delete the listener; code that read the mirror reads `position.get`. Code that wrote the mirror
 has nothing to write: the list's order is the index. A rename of the member is free, the column stays `position`.
+
+## F-C4-13: when the pointer is set (2026-12-09, draft 0.69)
+
+The stack saw an `@Owner` pointer empty after `add` and before the save. `Wp6Suite` now checks every case right after
+`add` and after `remove`, on PostgreSQL and SQLite:
+
+| Case | Pointer right after `add` |
+|---|---|
+| A new child added to a loaded root (`get`, a query, a read-only session) | set; unset on `remove` |
+| Its own new child, added before or after it entered | set |
+| A new child of a loaded owned element (element inside element) | set; unset on `remove` |
+| The owned to-one, a set | set; the replaced or removed one unset |
+| A root after `session.track(root)` or its first save | set from then on |
+| **A new root no session has met** | **empty until `track` or the save** |
+
+The ORM keeps the pointers with Property's containment hook (`holder.containment(hook)`, 7.10), which is per holder
+instance. A session installs it on every holder of an entity it loads, saves, tracks or meets in a hooked holder.
+
+A root the application builds with `Album()` is never seen by the ORM until then. Its holders are created in the
+subclass's body, after `Entity`'s constructor has run, and Property calls nothing when a holder is created. So no
+code of the ORM can hook them without a change in scala-ee-property.
+
+What Property would need is either of these:
+
+* **A construction-time hook factory:** a holder created while an owner is being constructed asks a registered factory
+  for its containment hook, given the owner instance and the holder's member.
+* **A holder that knows its owner at creation,** for example an owner context in `ListProperty()`, `SetProperty()` and
+  `Property()`.
+
+Until then, a new aggregate gets its pointers at `session.track(root)`, at its first save, or once a hooked holder
+takes it in.

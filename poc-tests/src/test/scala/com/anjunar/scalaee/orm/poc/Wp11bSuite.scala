@@ -92,6 +92,12 @@ class Wp11bSuite extends LabSuite:
     on.session:
       val s = Session.current
       assertEquals(s.query[W11bDraft].where(_.related.includesId(c)).list.map(_.title.get), Vector("owner"))
+      // F-C4-13
+      assertEquals(s.query[W11bDraft].where(_.related.includesAnyId(Seq(UUID.randomUUID(), c))).list.map(_.title.get), Vector("owner"))
+      assertEquals(s.query[W11bDraft].where(_.related.includesAnyId(Vector.empty)).count, 0L)
+      assertEquals(s.query[W11bDraft].where(_.related.includesAllIds(Seq(c))).list.map(_.title.get), Vector("owner"))
+      assertEquals(s.query[W11bDraft].where(_.related.includesAllIds(Seq(c, UUID.randomUUID()))).count, 0L)
+      assertEquals(s.query[W11bDraft].where(_.related.includesAllIds(Nil)).count, 6L)
       assertEquals(s.query[W11bDraft].where(_.related.hasAny).count, 1L)
       assertEquals(s.query[W11bDraft].where(x => exists(x.related.each.get.title === "a")).count, 1L)
       assertEquals(s.query[W11bDraft].where(_.related.hasNone).count, 5L)

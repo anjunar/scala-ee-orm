@@ -92,3 +92,20 @@ confused with the collection's in-memory answers.
   `Core#EntityView_Core#ManagedProperty` and `Core#ManagedProperty_Core#User` are links or owned collections kept in a
   join table, depending on what owns the target; the ones to roots map to `@JoinTable` as above, the ones to owned rows
   become foreign keys of the owned table in the move.
+
+## F-C4-13: any or all of several ids (2026-12-09, draft 0.69)
+
+The stack's support move needed "the draft relates to one of these": `where(d => ids.exists(id => d.related.includesId(id)))`.
+A query cannot read that: Property's `PathCapture` refuses a path inside a further lambda, so the stack used `hasAny`,
+`forUpdate` and filtered in memory. The new terms keep the ids a value of the query.
+
+* `includesAnyId(ids)`: one `exists` over the link table with `target in (<the ids as one JSON array parameter>)`, the
+  same `In` as `isIn`. No ids: false.
+* `includesAllIds(ids)`: one `exists` per distinct id, joined by `and`. No ids: true (`not exists` of an empty `in`).
+
+Both are on `SetProperty[Ref[T]]` and `ListProperty[Ref[T]]`, on PostgreSQL and SQLite (`Wp11Suite`, `Wp11bSuite`). Like
+`includesId`, each opens its own `exists`, so it is a term of the root's links; an owned entity's links are walked with
+`exists(a.keys.each.roles.each.get…)`.
+
+The refusal message is `PathCapture`'s, in scala-ee-property. Naming these terms there is a request to Property: the
+ORM does not change it.

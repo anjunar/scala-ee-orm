@@ -77,6 +77,53 @@ abstract class Wp6Suite extends munit.FunSuite:
       assert(cv1.album.get.isEmpty && same(cv2.album.get, a), "the replaced one is unset")
       s.save(a)
 
+  test("F-C4-13: the pointer right after add and remove, case by case, before any save"):
+    val id = db.session:
+      val a = Album(); a.title.set("cases")
+      val t = track("loaded"); t.credits.add(credit("old")); a.tracks.add(t)
+      Session.current.save(a); a.id.get
+    // a new root no session has met: no hook yet (Property has no holder hook at construction); track or save sets it
+    val fresh = Album(); val ft = track("f"); fresh.tracks.add(ft)
+    assertEquals(ft.album.get, None, "a new root no session met")
+    db.session:
+      Session.current.track(fresh)
+      assert(same(ft.album.get, fresh), "track sets it")
+      val ft2 = track("f2"); fresh.tracks.add(ft2)
+      assert(same(ft2.album.get, fresh), "and keeps it from then on")
+      fresh.tracks.remove(ft2)
+      assertEquals(ft2.album.get, None)
+    def cases(load: Session => Album)(using Session): Unit =
+      val s = Session.current
+      val a = load(s)
+      // a new child added to a loaded root
+      val t = track("new"); a.tracks.add(t)
+      assert(same(t.album.get, a), "a new child of a loaded root")
+      // its own new child, added before and after it entered
+      val before = credit("before"); val t2 = track("new2"); t2.credits.add(before); a.tracks.add(t2)
+      assert(same(before.track.get, t2), "a grandchild added before its parent entered")
+      val after = credit("after"); t.credits.add(after)
+      assert(same(after.track.get, t), "a grandchild added after")
+      // a new child of a loaded owned element (element inside element)
+      val loaded = a.tracks.snapshot.find(_.name.get == "loaded").get
+      val c = credit("nested"); loaded.credits.add(c)
+      assert(same(c.track.get, loaded), "a new child of a loaded element")
+      loaded.credits.remove(c)
+      assertEquals(c.track.get, None, "unset on remove from a loaded element")
+      a.tracks.remove(t)
+      assertEquals(t.album.get, None, "unset on remove from a loaded root")
+      // the owned to-one and a set
+      val cv = Cover(); a.cover.set(Some(cv))
+      assert(same(cv.album.get, a))
+      a.cover.set(None)
+      assertEquals(cv.album.get, None)
+      val tag = AlbumTag(); a.tags.add(tag)
+      assert(same(tag.album.get, a))
+      a.tags.remove(tag)
+      assertEquals(tag.album.get, None)
+    db.session(cases(_.get[Album](id)))
+    db.session(cases(_.query[Album].where(_.title === "cases").list.head))
+    db.readOnlySession(cases(_.get[Album](id)))
+
   test("loading sets the pointers: the owned to-one with its owner, a collection when it loads"):
     val id = db.session:
       val a = Album(); a.title.set("loaded")
