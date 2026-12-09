@@ -34,6 +34,11 @@ Binary compatible with 1.0 for every module 1.0 published (`sbt apiCheck`). The 
 
 ### Sessions, transactions, queries
 
+* `session.insert(root)` writes a new aggregate and keeps nothing of it; `session.detach(root, discard)` and
+  `session.clear(discard)` let go of what a session holds and refuse unsaved changes unless `discard`. A detached
+  instance is refused by `save` and `delete`; load it again. For bulk writes in one transaction (F-C4-11,
+  `docs/fc411/report.md`).
+
 * Transaction options (read-only, time-out, isolation, `RequiresNew`), hooks, `SessionScopes`, `UnitOfWork`.
 * Integrations: the servlet unit filter, CDI's `CurrentSession` and `@Transactional`, the JAX-RS unit of work
   (`scala-ee-orm-rs`), JSON versions and stale problems (`scala-ee-orm-rs-json`).

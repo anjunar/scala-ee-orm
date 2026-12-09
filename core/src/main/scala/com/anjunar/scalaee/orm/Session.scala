@@ -349,7 +349,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       case Json.Str(v) => rowM.variantFor(v)
       case other       => throw new IllegalStateException(s"${rowM.descriptor.name}: a row without a discriminator ($other)")
 
-  private def snapshotOf(e: Entity): EntitySnapshot | Null = e.ormSnapshot.asInstanceOf[EntitySnapshot | Null]
+  private def snapshotOf(e: Entity): EntitySnapshot | Null = e.ormSnapshot match
+    case s: EntitySnapshot => s
+    case _                 => null // none yet, or `Detached`
 
   private def checkOpen(what: => String): Unit =
     if closed then throw new NotLoaded(what, "the session is closed")
@@ -610,6 +612,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val m    = c.owner
     val path = s"${c.path} of ${m.idOf(owner)}"
     checkOpen(path)
+    checkAttached(owner, path)
     checkMayWait(path)
     val n = math.max(1, c.batchSize.getOrElse(defaultBatchSize))
     val others = byMapping.getOrElse(m.table, mutable.ArrayBuffer.empty).iterator
@@ -666,6 +669,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val m    = l.owner
     val path = s"${l.path} of ${m.idOf(owner)}"
     checkOpen(path)
+    checkAttached(owner, path)
     checkMayWait(path)
     val n = math.max(1, l.batchSize.getOrElse(defaultBatchSize))
     val others = byMapping.getOrElse(m.table, mutable.ArrayBuffer.empty).iterator
@@ -1320,6 +1324,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     */
   def pendingChanges[T <: Root](root: T): Vector[EntityChange] =
     checkOpen("pendingChanges")
+    refuseDetached(root, "pendingChanges")
     val m    = mappingOf(root).base
     val diff = new Diff(db.statements(m))
     snapshotOf(root) match
@@ -1375,9 +1380,10 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       if pinned != null then committedChanges += changes
       else db.observers.foreach(_.saved(this, changes))
 
-  private def write[T <: Root](roots: Seq[T]): (Int, Vector[EntityChange]) =
+  private def write[T <: Root](roots: Seq[T], keep: Boolean = true): (Int, Vector[EntityChange]) =
     checkOpen("saveAll")
     checkWritable("save")
+    roots.foreach(r => refuseDetached(r, "save"))
     if roots.isEmpty then (0, Vector.empty)
     else
       val m = mappingOf(roots.head).base // a hierarchy's variants are saved together (3.5)
@@ -1405,8 +1411,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         if moved.nonEmpty then
           throw new IllegalArgumentException(s"${stmts.tree(k).path}: ${moved.head} moves to a new root; a move is a delete and an insert with a new id (3.1 rule 2)")
       def both(): Int =
-        if inserts.nonEmpty then execute(m, inserts, insertDiff, insert = true)
-        if updates.nonEmpty then execute(m, updates, updateDiff, insert = false)
+        if inserts.nonEmpty then execute(m, inserts, insertDiff, insert = true, keep)
+        if updates.nonEmpty then execute(m, updates, updateDiff, insert = false, keep)
         inserts.size + updates.size
       val changes = (if inserts.nonEmpty then insertDiff.changes.toVector else Vector.empty) ++
         (if updates.nonEmpty then updateDiff.changes.toVector else Vector.empty)
@@ -1415,7 +1421,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         else { val k = both(); announce(changes); k }
       (n, changes)
 
-  private def execute(m: EntityMapping, plans: Vector[Planned], diff: Diff, insert: Boolean): Unit =
+  private def execute(m: EntityMapping, plans: Vector[Planned], diff: Diff, insert: Boolean, keep: Boolean): Unit =
     val params = Vector.newBuilder[String]
     params += Json.Arr(plans.map(_.rootJson)).render
     for k <- diff.statements.tree.indices do
@@ -1448,12 +1454,14 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       p.root.version.set(m.version.get.codec.decode(values(1), binder).asInstanceOf[Long])
       val owns = mappingOf(p.root)
       for (c, i) <- m.generated.zipWithIndex if owns.ownsColumn(c.column) do c.write(p.root, c.codec.decode(values(i + 2), binder))
-      changes += ((p.root, p.before, new EntitySnapshot(columnsOf(mappingOf(p.root), p.root), p.states)))
-      if !identity.contains((m.table, p.root.id.get)) then
-        identity((m.table, p.root.id.get)) = p.root
-        byMapping.getOrElseUpdate(m.table, mutable.ArrayBuffer.empty) += p.root
+      if keep then
+        changes += ((p.root, p.before, new EntitySnapshot(columnsOf(mappingOf(p.root), p.root), p.states)))
+        if !identity.contains((m.table, p.root.id.get)) then
+          identity((m.table, p.root.id.get)) = p.root
+          byMapping.getOrElseUpdate(m.table, mutable.ArrayBuffer.empty) += p.root
     changes ++= readGenerated(diff, byId)
-    commitSnapshots(changes.toVector, versions.toVector)
+    if keep then commitSnapshots(changes.toVector, versions.toVector)
+    else for p <- plans do release(p.root, held = false) // `insert`: written, not kept; nothing to put back on rollback
 
   /** The `@Generated` values of the elements this save inserted (1.1, WP3, P1-F4), from the write's own answer (`byId`:
     * `[id, generated columns…]` per such element), set on the instances; their snapshots are taken again. Answers
@@ -1530,7 +1538,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       provisional += { () =>
         if !editors.isEmpty then for (e, _, _) <- changes do editors.remove(e) // rolled back: read the stored languages again
         for (e, before, _) <- changes.reverseIterator do
-          e.ormSnapshot = before
+          if !(e.ormSnapshot eq Detached) then e.ormSnapshot = before // a detached entity stays detached (F-C4-11)
         for (r, v) <- versions do r.version.set(v)
       }
 
@@ -1563,6 +1571,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   def delete[T <: Root](root: T): Unit =
     checkOpen(s"delete ${root.id.get}")
     checkWritable("delete")
+    refuseDetached(root, "delete")
     val m = mappingOf(root)
     root match
       case b: BeforeDelete => b.beforeDelete() // 1.1, WP14
@@ -1603,7 +1612,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     root.ormSnapshot = new EntitySnapshot(before.columns.withValue(vcol, now), before.collections, before.readOnly)
     root.version.set(now)
     if pinned != null then provisional += { () =>
-      root.ormSnapshot = before
+      if !(root.ormSnapshot eq Detached) then root.ormSnapshot = before
       root.version.set(local)
     }
 
@@ -1827,6 +1836,107 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       adopted += new Ident(e)
       hookHolders(m, e)
 
+  // ---- insert, detach, clear (1.1, F-C4-11) ------------------------------------------------------------------------
+
+  /** Writes a new aggregate as `save` does (validation, `BeforeSave`, `@Owner`, `@Generated` values and the version set
+    * on the instance, inside the current transaction if there is one) but keeps nothing of it: the root does not enter
+    * the identity map and takes no snapshot, so a bulk write in one transaction (a file's chunks) holds no more memory
+    * than its largest root. Afterwards the instance is detached: `save`, `delete` and `pendingChanges` refuse it, a
+    * `get` or `find` of its id loads a new instance, and its collections are as they were (a new root's are loaded).
+    * Save observers still hear of the insert; inside a transaction they hold the changes until it ends.
+    *
+    * A rollback removes the row and leaves the session as it was: it never held the root, and the instance stays
+    * detached. An aggregate that was read or saved is refused: `save` writes its changes.
+    */
+  def insert[T <: Root](root: T): Unit =
+    checkOpen(s"insert ${root.id.get}")
+    refuseDetached(root, "insert")
+    if snapshotOf(root) != null then
+      throw new IllegalArgumentException(s"${mappingOf(root).descriptor.name} ${root.id.get}: insert takes a new root; this one was read or saved, save it")
+    write(Seq(root), keep = false)
+
+  /** Lets go of a root this session holds (read or saved): out of the identity map, its snapshot and those of its owned
+    * entities dropped, so the session no longer keeps it in memory. A root with changes no `save` wrote (or translation
+    * edits) is refused, unless `discard`: the changes are then dropped, never written. Afterwards the instance is
+    * detached: `save`, `delete` and `pendingChanges` refuse it, a collection it had not loaded is `NotLoaded`, and a
+    * `get` or `find` of its id loads a new instance. Detaching a detached root does nothing; one this session does not
+    * hold is an `IllegalArgumentException`.
+    *
+    * Inside a transaction a rollback leaves a detached root detached (its version is put back, as the database's is);
+    * what a save in the same transaction recorded to put back on rollback is kept until the transaction ends, so for a
+    * bulk write in one transaction `insert` keeps memory flat, `save` then `detach` does not.
+    */
+  def detach[T <: Root](root: T, discard: Boolean = false): Unit =
+    checkOpen(s"detach ${root.id.get}")
+    if !(root.ormSnapshot eq Detached) then
+      val m = mappingOf(root).base
+      identity.get((m.table, root.id.get)) match
+        case Some(r) if r eq root =>
+          if !discard then
+            for line <- unsaved(root) do
+              throw new IllegalStateException(s"$line: detach would drop changes no save wrote; save it first, or detach(root, discard = true)")
+          release(root, held = true)
+        case _ =>
+          throw new IllegalArgumentException(s"${m.descriptor.name} ${root.id.get}: detach takes a root this session holds (read or saved)")
+
+  /** [[detach]] for every root this session holds, and every entity it read: the identity map and the references read
+    * are emptied. Refuses, changing nothing, while a root has changes no `save` wrote, unless `discard`.
+    */
+  def clear(discard: Boolean = false): Unit =
+    checkOpen("clear")
+    val roots = identity.values.toVector
+    if !discard then
+      val lines = roots.flatMap(unsaved)
+      if lines.nonEmpty then
+        throw new IllegalStateException(s"clear would drop changes no save wrote in ${lines.size} root(s); save them first, " +
+          s"or clear(discard = true):\n  ${lines.sorted.mkString("\n  ")}")
+    for b <- byMapping.values; e <- b do e.ormSnapshot = Detached
+    for r <- roots do release(r, held = false)
+    identity.clear(); byMapping.clear(); pending.clear(); editors.clear(); adopted.clear()
+
+  /** The root's changes no save wrote, as one line; none for a read-only one (it cannot be saved). */
+  private def unsaved(root: Root): Option[String] =
+    val snap = snapshotOf(root)
+    if readOnly || snap == null || snap.nn.readOnly then None
+    else
+      val m      = mappingOf(root)
+      val cs     = pendingChanges(root)
+      val editor = editors.get(root) match
+        case null => false
+        case t    => m.columns.exists(c => c.localized && t.dirty(c))
+      if cs.isEmpty && !editor then None
+      else Some(s"${m.descriptor.name} ${root.id.get}: " + (cs.map(c => s"${c.kind} ${c.path}").distinct ++
+        (if editor then Vector("translation edits") else Vector.empty)).mkString(", "))
+
+  /** Marks `root`'s aggregate (its loaded owned entities, at every level) detached and forgets it: the identity map, the
+    * editors, the adopted set and, where `held`, the entities read for batch loading.
+    */
+  private def release(root: Root, held: Boolean): Unit =
+    val all = new java.util.IdentityHashMap[Entity, java.lang.Boolean]()
+    def walk(m: EntityMapping, e: Entity): Unit =
+      if all.put(e, java.lang.Boolean.TRUE) == null then
+        for c <- actual(m, e).collections if c.isLoaded(e); x <- c.elements(e) do walk(c.element, x.asInstanceOf[Entity])
+    walk(mappingOf(root), root)
+    val m = mappingOf(root).base
+    identity.get((m.table, root.id.get)) match
+      case Some(r) if r eq root => identity.remove((m.table, root.id.get))
+      case _                    => ()
+    if held then for b <- byMapping.values do b.filterInPlace(e => !all.containsKey(e))
+    all.keySet.forEach { e =>
+      e.ormSnapshot = Detached
+      if !editors.isEmpty then editors.remove(e)
+      if adopted.nonEmpty then adopted -= new Ident(e)
+    }
+
+  private def refuseDetached(root: Root, what: String): Unit =
+    if root.ormSnapshot eq Detached then
+      throw new IllegalStateException(s"${mappingOf(root).descriptor.name} ${root.id.get} was detached from its session (insert, " +
+        s"detach or clear); $what refuses it: load it again with get or find and change that instance")
+
+  private def checkAttached(owner: Entity, path: => String): Unit =
+    if owner.ormSnapshot eq Detached then
+      throw new NotLoaded(path, "its entity was detached from the session (insert, detach or clear); load it again")
+
   // ---- end ---------------------------------------------------------------------------------------------------------
 
   /** Writes nothing (4.1 rule 2). Afterwards an unloaded collection or reference fails with `NotLoaded`. */
@@ -1855,6 +1965,9 @@ object Session:
 
   /** A quoted or a plain SQL identifier (`checkTenantTables`). */
   private[orm] val Identifier: scala.util.matching.Regex = """"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$]*)""".r
+
+/** The mark of an entity a session let go of (`insert`, `detach`, `clear`; F-C4-11), in place of its snapshot. */
+private[orm] object Detached
 
 /** The signal of a rollback asked for without a failure (`Session.endTransaction`). */
 private[orm] object RollBack extends scala.util.control.ControlThrowable
