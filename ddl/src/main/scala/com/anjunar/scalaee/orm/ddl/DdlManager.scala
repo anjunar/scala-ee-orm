@@ -55,7 +55,8 @@ final case class MigrationPlan(
     ops: Vector[Op],
     statements: Vector[String],
     blockers: Vector[String],
-    steps: Vector[String] = Vector.empty
+    steps: Vector[String] = Vector.empty,
+    afterHooks: Vector[String] = Vector.empty
 ):
   def blocked: Boolean = blockers.nonEmpty
   override def toString: String =
@@ -116,12 +117,13 @@ final class DdlManager(db: Database, backend: DdlBackend = DdlBackend.postgresql
               def placeholder(i: Int): String  = db.dialect.placeholder(i)
               def execute(sql: String, params: String*): Vector[String | Null] = run(c, sql, params)
             for h <- d.run do h.run(ctx)
+            for s <- plan.afterHooks do run(c, s)
             run(c, DdlManager.historyDdl)
             val p = (1 to 7).map(db.dialect.placeholder)
             run(c, s"insert into $History (revision, previous_fingerprint, fingerprint, model, statements, steps, applied_at) " +
               s"values (${p.mkString(", ")})",
               Seq(plan.revision.toString, d.lastFingerprint.orNull, plan.fingerprint, Model.encode(target),
-                Json.Arr(plan.statements.map(Json.Str(_))).render, Json.Arr(d.record).render, java.time.Instant.now().toString))
+                Json.Arr((plan.statements ++ plan.afterHooks).map(Json.Str(_))).render, Json.Arr(d.record).render, java.time.Instant.now().toString))
             backend.check(c)
           c.commit()
           plan
@@ -133,6 +135,36 @@ final class DdlManager(db: Database, backend: DdlBackend = DdlBackend.postgresql
     finally c.release(broken)
 
   def migrate(roots: ClassDescriptor[?]*): MigrationPlan = migrate(MigrationOptions(), roots*)
+
+  /** Records the database's tables as they are as revision 1, without DDL (1.1, WP18): the schema another tool left
+    * (Hibernate's), read from the catalogue (`DdlBackend.live`), so that the next `migrate` plans the move from it to
+    * the mapping's model and runs the move's hooks. Only without a history; answers the adoption.
+    */
+  def adoptLive(): MigrationPlan =
+    val c      = db.source.lease()
+    var broken = false
+    try
+      backend.beforeTransaction(c)
+      try
+        c.begin()
+        try
+          backend.lock.foreach(l => c.query(l, Nil))
+          if readHistory(c).nonEmpty then throw new IllegalStateException(s"$History has revisions: adoptLive only starts a history")
+          val live = SchemaDef(backend.live(c).tables.filterNot(_.name == History))
+          val fp   = Model.fingerprint(live)
+          run(c, DdlManager.historyDdl)
+          val p = (1 to 7).map(db.dialect.placeholder)
+          run(c, s"insert into $History (revision, previous_fingerprint, fingerprint, model, statements, steps, applied_at) " +
+            s"values (${p.mkString(", ")})",
+            Seq("1", null, fp, Model.encode(live), "[]", "[]", java.time.Instant.now().toString))
+          c.commit()
+          MigrationPlan(MigrationStatus.Adopted, 1, fp, Vector.empty, Vector.empty, Vector.empty)
+        catch
+          case t: Throwable =>
+            try c.rollback() catch case _: Throwable => broken = true
+            throw t
+      finally backend.afterTransaction(c)
+    finally c.release(broken)
 
   /** The applied revisions, oldest first: (revision, fingerprint, model). */
   def history(): Vector[(Int, String, SchemaDef)] =
@@ -196,6 +228,43 @@ final class DdlManager(db: Database, backend: DdlBackend = DdlBackend.postgresql
         Step(str("kind"), str("id"), str("checksum"), o.get("ran").contains(Json.Bool(true)))
       }
     case other => throw new HistoryBroken(s"$History: steps are $other")
+
+  /** A revision's statements around its hooks (WP18): before them the additions, a filled column added nullable and a
+    * converted one renamed and added anew; after them the drops and the `not null` of what the hooks filled.
+    */
+  private def phased(ops: Vector[Op], previous: SchemaDef, target: SchemaDef, fills: Map[(String, String), Fill],
+      hookFills: Set[(String, String)], converts: Set[(String, String)]): (Vector[String], Vector[String]) =
+    def required(t: String, col: String) = target.table(t).flatMap(_.columns.find(_.name == col)).exists(!_.nullable)
+    def onConverted(t: String, col: String) = converts((t, col))
+    val early = ops.flatMap {
+      case _: Op.DropTable | _: Op.DropColumn                     => None
+      case Op.AddColumn(t, c) if hookFills((t, c.name))           => Some(Op.AddColumn(t, c.copy(nullable = true)))
+      case Op.SetNotNull(t, c) if hookFills((t, c))               => None
+      case Op.SetNotNull(t, c) if onConverted(t, c)               => None
+      case Op.DropNotNull(t, c) if onConverted(t, c)              => None
+      case Op.SetDefault(t, c, _) if onConverted(t, c)            => None
+      case o                                                      => Some(o)
+    }
+    val lateOps = ops.filter {
+      case _: Op.DropTable | _: Op.DropColumn => true
+      case _                                  => false
+    }
+    val filledRequired = ops.collect {
+      case Op.AddColumn(t, c) if hookFills((t, c.name)) && !c.nullable => Op.SetNotNull(t, c.name)
+      case o @ Op.SetNotNull(t, c) if hookFills((t, c))                 => o
+    }
+    val conv = converts.toVector.sorted
+    val convertBefore = conv.flatMap { (t, col) =>
+      val c = target.table(t).flatMap(_.columns.find(_.name == col)).get
+      Vector(s"alter table ${quote(t)} rename column ${quote(col)} to ${quote(DdlManager.oldColumn(col))}") ++
+        backend.render(Vector(Op.AddColumn(t, c.copy(nullable = true))), previous, target)
+    }
+    val convertAfter = conv.flatMap { (t, col) =>
+      Vector(s"alter table ${quote(t)} drop column ${quote(DdlManager.oldColumn(col))}") ++
+        (if required(t, col) then backend.render(Vector(Op.SetNotNull(t, col)), previous, target) else Vector.empty)
+    }
+    (backend.render(early, previous, target, fills) ++ convertBefore,
+      backend.render(filledRequired, previous, target) ++ convertAfter ++ backend.render(lateOps, previous, target))
 
   /** A plan and what carries it out: the previous model, the backfills' values, the hooks to run, the steps to record. */
   private final case class Decision(plan: MigrationPlan, previous: SchemaDef, lastFingerprint: Option[String],
@@ -281,26 +350,48 @@ final class DdlManager(db: Database, backend: DdlBackend = DdlBackend.postgresql
               if count(s"select count(*) from ${quote(oldTable(t))} where ${quote(oldColumn(t, col))} is null") > 0 =>
             (t, col, "set not null, and rows hold null")
         }
+        // hooks that move data (WP18): what they fill needs no backfill, what they convert is no refusal
+        val hookFills    = pending.flatMap(_.fills).toSet
+        val hookConverts = pending.flatMap(_.converts).toSet
+        val convertProblems = hookConverts.toVector.sorted.flatMap { (t, col) =>
+          if target.table(t).forall(!_.columns.exists(_.name == col)) then Vector(s"a hook converts $t.$col, which is not in the model")
+          else if previous.table(oldTable(t)).forall(!_.columns.exists(_.name == oldColumn(t, col))) then
+            Vector(s"a hook converts $t.$col, which is not in the previous revision")
+          else Vector.empty
+        }
+        val onlyPostgres =
+          if (hookFills.nonEmpty || hookConverts.nonEmpty) && backend.name != "postgresql" then
+            Vector("hooks that fill or convert columns run on PostgreSQL only (WP18)")
+          else Vector.empty
+        val hookMissing = pending.flatMap(h => h.approvals.filterNot(options.approvals.contains).map(a => s"hook ${h.id} needs the approval $a"))
+        val refusals = plan.refusals.filterNot(r => hookConverts.exists((t, col) => r.subject == s"$t.$col"))
         val used    = needs.flatMap((t, col, _) => usable.find(b => b.table == t && b.column == col).map(b => (t, col) -> b)).toMap
-        val unfilled = needs.collect { case (t, col, why) if !used.contains((t, col)) =>
+        val unfilled = needs.collect { case (t, col, why) if !used.contains((t, col)) && !hookFills((t, col)) =>
           s"$t.$col: $why needs a backfill (MigrationOptions.backfills, 14.6)" }
         val missing  = plan.ops.flatMap(_.approval).filterNot(options.approvals.contains).map(a => s"needs the approval $a")
-        val blockers = plan.refusals.map(_.toString) ++ missing ++ unfilled ++ changedBlockers ++ live(previous, lastRevision)
+        val blockers = refusals.map(_.toString) ++ missing ++ hookMissing ++ convertProblems ++ onlyPostgres ++ unfilled ++
+          changedBlockers ++ live(previous, lastRevision)
         if blockers.nonEmpty && options.discardIfBlocked then
           create(MigrationStatus.Discarded, dropsOf(previous.tables.map(_.name).filter(tables.contains)))
         else
           val fills          = used.view.mapValues(_.value).toMap
           val (hs, hookRecs) = hooks(ran = true)
           val backfills      = used.values.toVector.sortBy(_.id)
+          val (before, after) =
+            if pending.isEmpty then (backend.render(plan.ops, previous, target, fills), Vector.empty)
+            else phased(plan.ops, previous, target, fills, hookFills, hookConverts)
           Decision(
-            MigrationPlan(MigrationStatus.Migrated, next, fp, plan.ops, backend.render(plan.ops, previous, target, fills),
-              blockers, backfills.map(b => s"backfill ${b.id}") ++ hs),
+            MigrationPlan(MigrationStatus.Migrated, next, fp, plan.ops, before, blockers, backfills.map(b => s"backfill ${b.id}") ++ hs,
+              after),
             previous, lastFp, fills, pending,
             backfills.map(b => encodeStep(Step("backfill", b.id, b.checksum, ran = true))) ++ hookRecs)
 
 object DdlManager:
   /** The history table, in the database's schema beside the mapping's tables. */
   val History = "orm_schema_history"
+
+  /** The name a converted column's old values have during its migration ([[Hook.converts]]). */
+  def oldColumn(column: String): String = column + "#old"
 
   val historyDdl: String =
     s"create table if not exists $History (revision integer primary key, previous_fingerprint text, " +

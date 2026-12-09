@@ -459,7 +459,7 @@ lazy val pilotGallery = projectMatrix
 lazy val pilotUser = projectMatrix
   .in(file("pilot/user"))
   .withId("pilotUser")
-  .dependsOn(jdbc, schema)
+  .dependsOn(jdbc, schema, ddl)
   .enablePlugins(ScalaEeReflectionPlugin)
   .settings(
     name                     := "scala-ee-orm-pilot-user",

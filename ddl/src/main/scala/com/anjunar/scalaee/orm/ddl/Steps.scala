@@ -66,6 +66,10 @@ trait HookContext:
   def placeholder(i: Int): String
   /** Runs one statement and answers the first column of its rows. */
   def execute(sql: String, params: String*): Vector[String | Null]
+  /** Where a hook that converts `table.column` ([[Hook.converts]]) reads the old values: the old column, renamed, until
+    * it is dropped after the hooks.
+    */
+  def convertedFrom(table: String, column: String): String = DdlManager.oldColumn(column)
 
 /** Data changes a backfill cannot express (14.6; the owner, 2026-12-08: "oh ja"): code run inside a migration's
   * transaction, once per database, in the first migration that finds its id unrecorded; a hook alone makes a revision
@@ -73,5 +77,17 @@ trait HookContext:
   * skipped and not run (there are no rows of an earlier revision). `checksum` is the application's version of the code:
   * a recorded id with another checksum blocks the migration, so a changed hook needs a new id. A failure rolls the
   * whole migration back.
+  *
+  * A hook that moves data between columns says so (1.1, WP18; PostgreSQL only), and the revision's DDL is split
+  * around the hooks: the additions run before them, the drops (`drop table`, `drop column`) and the `not null` of what
+  * a hook fills after them, so a hook reads the columns the revision drops and writes the ones it adds.
+  *
+  * @param fills     columns (table, column, in the target's names) the hook gives their values: a new required one needs
+  *                  no backfill; it is added nullable and made required after the hooks
+  * @param converts  columns whose type changes in a way the planner refuses (`oid` to `bytea`): the old column is
+  *                  renamed ([[HookContext.convertedFrom]]), the new one added nullable, the hook fills it, then the
+  *                  old one is dropped and the new one made required where the model says so
+  * @param approvals what the hook needs approved, as a destructive change does (`unlink:Core#Media.data`)
   */
-final case class Hook(id: String, checksum: String, run: HookContext => Unit)
+final case class Hook(id: String, checksum: String, run: HookContext => Unit, fills: Seq[(String, String)] = Nil,
+    converts: Seq[(String, String)] = Nil, approvals: Seq[String] = Nil)

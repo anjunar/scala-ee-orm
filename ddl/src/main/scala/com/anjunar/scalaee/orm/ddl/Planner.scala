@@ -71,6 +71,20 @@ object Planner:
 
   private def key(id: Option[String], name: String): String = id.fold("name:" + name)("id:" + _)
 
+  /** The previous items by key. An item without a stable id (one of a schema another tool made, adopted by
+    * `DdlManager.adoptLive`, WP18) takes the key of the target's item of its name whose id no previous item has: the
+    * same table or column, not a new one.
+    */
+  private def keyed[A](prev: Vector[A], target: Vector[A], id: A => Option[String], name: A => String): Map[String, A] =
+    val prevIds = prev.flatMap(id).toSet
+    prev.map { p =>
+      val k = id(p) match
+        case Some(i) => "id:" + i
+        case None =>
+          target.find(t => name(t) == name(p) && id(t).exists(i => !prevIds(i))).fold(key(None, name(p)))(t => key(id(t), name(t)))
+      k -> p
+    }.toMap
+
   /** The widenings of the mapping's types, each keeping every stored value: `integer` to `bigint` (`Int` to `Long`);
     * since 1.1 (WP13) a sized text to a longer one or to `text`, a sized decimal to one of the same scale and no less
     * precision or to `numeric`. A narrowing (to a size, or a smaller one) is refused: a manual migration.
@@ -89,7 +103,7 @@ object Planner:
   def apply(previous: SchemaDef, target: SchemaDef): Plan =
     val ops      = Vector.newBuilder[Op]
     val refusals = Vector.newBuilder[Refusal]
-    val before   = previous.tables.map(t => key(t.id, t.name) -> t).toMap
+    val before   = keyed[TableDef](previous.tables, target.tables, _.id, _.name)
     val after    = target.tables.map(t => key(t.id, t.name) -> t).toMap
 
     // name maps: the previous table name -> the target's, per table its column renames
@@ -104,7 +118,7 @@ object Planner:
         case None => creates += Op.CreateTable(t)
         case Some(p) =>
           if p.name != t.name then renames += Op.RenameTable(p.name, t.name)
-          val pc = p.columns.map(c => key(c.id, c.name) -> c).toMap
+          val pc = keyed[ColumnDef](p.columns, t.columns, _.id, _.name)
           val tc = t.columns.map(c => key(c.id, c.name) -> c).toMap
           val colRename = (for (ck, c) <- tc; o <- pc.get(ck) if o.name != c.name yield o.name -> c.name).toMap
           def col(n: String): String = colRename.getOrElse(n, n)
@@ -129,7 +143,11 @@ object Planner:
               case Some(x) => if x.name != k.name then renames += Op.RenameConstraint(t.name, x.name, k.name)
               case None    => if k.kind == ConstraintKind.ForeignKey then addFk += Op.AddConstraint(t.name, k) else addK += Op.AddConstraint(t.name, k)
           for x <- pk if !t.constraints.exists(k => norm(x) == (k.kind, k.columns, k.references, k.cascade, k.deferrable, k.values)) do
-            if x.kind == ConstraintKind.PrimaryKey then refusals += Refusal(s"${t.name}.${x.name}", "the primary key changes (14.6)")
+            if x.kind == ConstraintKind.PrimaryKey then
+              // the same columns in another order (a Hibernate join table's key, WP18): dropped and added anew
+              val same = t.constraints.exists(k => k.kind == ConstraintKind.PrimaryKey && k.columns.sorted == x.columns.map(col).sorted)
+              if same then dropsK += Op.DropConstraint(t.name, x.name)
+              else refusals += Refusal(s"${t.name}.${x.name}", "the primary key changes (14.6)")
             else dropsK += Op.DropConstraint(t.name, x.name)
           for i <- t.indexes do
             p.indexes.find(x => x.columns.map(col) == i.columns) match

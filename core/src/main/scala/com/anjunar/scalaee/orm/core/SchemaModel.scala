@@ -113,6 +113,10 @@ object Schema:
     case "timestamptz"         => "timestamp with time zone"
     case "timestamp"           => "timestamp without time zone"
     case "time"                => "time without time zone"
+    // precision 6 is the default: the catalogue of a schema Hibernate made says it (1.1, WP18)
+    case "timestamp(6) with time zone"    => "timestamp with time zone"
+    case "timestamp(6) without time zone" => "timestamp without time zone"
+    case "time(6) without time zone"      => "time without time zone"
     case other                 => other
 
   /** A name of at most 63 bytes, PostgreSQL's limit: a longer one is cut and given a hash, so that it stays unique. */

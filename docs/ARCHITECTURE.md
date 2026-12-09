@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.62 · 9 December 2026**
+**Draft 0.63 · 9 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1475,6 +1475,16 @@ rebuilds with foreign keys off and `foreign_key_check` before the commit. Not ye
 database against the model (PostgreSQL's `Catalog` and a reader of SQLite's pragmas), the sbt preview task, and the
 hook per revision (decided, draft 0.25).
 
+**[V]** Draft 0.63, the move from Hibernate (1.1, WP18, A-O6; `docs/wp18/report.md`): `DdlManager.adoptLive()` records
+the catalogue as revision 1 (the schema Hibernate left); the planner matches an adopted table or column, which has no
+stable id, with the target's of its name; `timestamp(6)` is `timestamp`; a primary key that only reorders its columns
+is dropped and added. A hook declares what it `fills` (a new required column needs no backfill), `converts` (a type
+change the planner refuses, the old column renamed `<c>#old` until dropped) and its `approvals`; on PostgreSQL a
+revision with hooks runs its additions, then the hooks, then its drops and the `not null` of what they filled. The
+recipes are `HibernateMove.ownedToOne`, `linkTenant` and `largeObjects` (`lo_get` into `bytea`, every row checked by
+length and SHA-256, `lo_unlink` with `unlink:t.c`), beside `I18nMigration.fromHibernateI18n`. Rehearsed on the
+laboratory's copy of `stack_hibernate` (`pilot/user` `Wp18Suite`), never on real data.
+
 **[V]** Draft 0.26, the remaining items as built (`docs/ddl/report.md`, E-O42):
 
 * **Backfills** (`MigrationOptions.backfills`): a declarative value (`Fill`: text, integer, boolean, another column,
@@ -1714,6 +1724,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.63 | 2026-12-09 | WP18: the move from the Hibernate schema as DDL-manager recipes (`adoptLive`, hooks that fill, convert and need approvals, `HibernateMove`), rehearsed on the laboratory's copy of `stack_hibernate` (`docs/wp18/report.md`) |
 | 0.62 | 2026-12-09 | WP5, the REST entry alone: `OrmUnitOfWork` registers `OrmRest.suspension`; `spi.Waits` keeps one interceptor per key (`Waits.ServletSuspension`) |
 | 0.61 | 2026-12-09 | WP5: G2 through the web stack on WebAssembly (P4-F1: `spi.Waits`, `OrmFilter.suspension`), one lease per transaction asserted (P4-F6; `docs/wp5/report.md`) |
 | 0.60 | 2026-12-09 | F-C4-8: `OrmValidation.valueAccess` reads an empty `Ref` as absent, so `@NotNull` refuses it (8.3; `docs/fc48/report.md`) |

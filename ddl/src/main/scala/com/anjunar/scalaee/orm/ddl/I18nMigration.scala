@@ -19,7 +19,8 @@ object I18nMigration:
     * Hibernate left it (adopted, `adoptExisting`). A localized member that is not optional is a `not null` column and
     * needs a backfill for the rows that exist ([[emptyObjects]]); the hook then refuses, and the migration rolls back,
     * where a row of such a member has no value in any locale (make it optional, or give it values first). The
-    * translation table stays: drop it in a later revision once the move is checked.
+    * translation table may be dropped in the same revision (since WP18 a revision with hooks drops after them), or in a
+    * later one once the move is checked.
     *
     * @param id               the hook's id in the history
     * @param table            the ORM's table
