@@ -16,6 +16,10 @@ import com.anjunar.scalaee.reflection.Reflection
   * synthetic rows. Never on real data: that needs the owner's yes (E2).
   */
 class Wp18Suite extends munit.FunSuite:
+
+  // each test copies a database from the template (up to three times); under another session's load that took 34 s,
+  // past munit's 30 s default, while it takes 5 to 11 s alone
+  override val munitTimeout = scala.concurrent.duration.Duration(120, "s")
   private val server = sys.env.getOrElse("SCALA_EE_ORM_SERVER", "jdbc:postgresql://127.0.0.1:54329/")
   private val roots  = Seq(Reflection.of[Media], Reflection.of[Role], Reflection.of[User], Reflection.of[FlowToken])
   private val Copy   = "stack_wp18"
