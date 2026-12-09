@@ -3,6 +3,8 @@ package com.anjunar.scalaee.orm.rs
 import scala.annotation.StaticAnnotation
 
 import com.anjunar.scalaee.annotation.Priority
+import com.anjunar.scalaee.http.spi.Suspension
+import com.anjunar.scalaee.orm.spi.{WaitInterceptor, Waits}
 import com.anjunar.scalaee.orm.{Database, Session, SessionScope, SessionScopes, StaleAggregate, UnitOfWork, VersionRequired, WorkMode}
 import com.anjunar.scalaee.orm.cdi.{ReadOnly, Transactional, TransactionalInterceptor}
 import com.anjunar.scalaee.reflection.{Annotation, SymbolId, Type}
@@ -49,6 +51,10 @@ import com.anjunar.scalaee.rs.ext.{BindingContext, ExceptionMapper, ParameterBin
   * gives (a write in a read, a consistent read without the same isolation, a writable transaction in a read-only one,
   * another isolation level) is refused with an `IllegalStateException` before it runs, never quietly downgraded; the
   * open unit's time-out stays. See [[OrmRest.refusal]].
+  *
+  * Since 1.1 the provider registers [[OrmRest.suspension]] with `spi.Waits` (WP5): on Node.js linked to WebAssembly
+  * with JSPI a wait for the database is one of Servlet's suspensions, so CDI's request context is unbound while the
+  * request waits and bound again after. The servlet filter registers the same key; it runs once.
   */
 @reflect @Priority(OrmRest.Priority)
 final class OrmUnitOfWork private (database: Database, scopeOf: ContainerRequestContext => SessionScope,
@@ -56,6 +62,8 @@ final class OrmUnitOfWork private (database: Database, scopeOf: ContainerRequest
 
   /** Each request's scope from `scopes` (design 3), its mode by [[OrmRest.modeOf]]. */
   def this(database: Database, scopes: SessionScopes) = this(database, _ => scopes.current, OrmRest.modeOf)
+
+  Waits.add(OrmRest.suspension)
 
   def filter(requestContext: ContainerRequestContext): Unit =
     OrmRest.unit(requestContext) match
@@ -96,6 +104,13 @@ object OrmUnitOfWork:
 
 /** The request's unit of work, as [[OrmUnitOfWork]] opened it. */
 object OrmRest:
+  /** A wait for the database as one of Servlet's suspensions (1.1, WP5), under `Waits.ServletSuspension`, the key
+    * `scala-ee-orm-servlet`'s `OrmFilter.suspension` has too: whichever registers first, a wait runs inside it once.
+    */
+  val suspension: WaitInterceptor = new WaitInterceptor:
+    def around[T](waiting: () => T): T = Suspension.run(waiting)
+    override def key: String           = Waits.ServletSuspension
+
   /** The request's scope by its `Accept-Language` among `database`'s locales (1.1, WP2; `LocaleResolver.acceptLanguage`):
     * `OrmUnitOfWork(db, OrmRest.acceptLanguage(db))`.
     */

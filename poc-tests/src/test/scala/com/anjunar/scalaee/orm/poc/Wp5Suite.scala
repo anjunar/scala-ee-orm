@@ -3,6 +3,7 @@ package com.anjunar.scalaee.orm.poc
 import scala.collection.mutable
 
 import com.anjunar.scalaee.http.spi.{Suspension, SuspensionInterceptor}
+import com.anjunar.scalaee.orm.rs.{OrmRest, OrmUnitOfWork}
 import com.anjunar.scalaee.orm.servlet.OrmFilter
 import com.anjunar.scalaee.orm.spi.{WaitInterceptor, Waits}
 
@@ -34,3 +35,16 @@ class Wp5Suite extends munit.FunSuite:
       Suspension.removeInterceptor(i)
       Waits.remove(OrmFilter.suspension)
     assertEquals((seen.toVector, Suspension.suspensions - before), (Vector("servlet"), 1L))
+
+  test("one registration per key: the filter, the REST provider and the application register Servlet's suspension; a wait suspends once"):
+    new OrmFilter(null)
+    OrmUnitOfWork(null, _ => com.anjunar.scalaee.orm.SessionScope())
+    Waits.add(OrmFilter.suspension)
+    Waits.add(OrmRest.suspension)
+    val before = Suspension.suspensions
+    try
+      assertEquals(Waits.size, 1)
+      Waits.run(() => ())
+      assertEquals(Suspension.suspensions - before, 1L)
+    finally Waits.remove(OrmRest.suspension)
+    assertEquals(Waits.size, 0, "removed by its key")

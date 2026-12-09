@@ -11,20 +11,38 @@ import java.util.concurrent.atomic.AtomicReference
 trait WaitInterceptor:
   def around[T](waiting: () => T): T
 
+  /** What the interceptor stands for, where several modules register one for the same thing (`Waits.ServletSuspension`
+    * from both `scala-ee-orm-servlet` and `scala-ee-orm-rs`): [[Waits.add]] keeps one interceptor per key. Empty: the
+    * interceptor stands for itself.
+    */
+  def key: String = ""
+
 /** The interceptors of the process. On the JVM nothing suspends: a statement blocks, and the interceptors are never
   * called.
   */
 object Waits:
   private val interceptors = new AtomicReference[List[WaitInterceptor]](Nil)
 
-  /** Adds `interceptor` once: one already there is not added again. */
+  /** The key of an interceptor that runs a wait as one of Servlet's suspensions (`Suspension.run`, Servlet 7.4). */
+  final val ServletSuspension = "com.anjunar.scalaee.http.spi.Suspension"
+
+  private def same(a: WaitInterceptor, b: WaitInterceptor): Boolean = (a eq b) || (a.key.nonEmpty && a.key == b.key)
+
+  /** Adds `interceptor` once: one already there, or one of the same non-empty key, is kept and this one is not added.
+    * So the servlet filter, the REST provider and an application may all register Servlet's suspension; a wait runs
+    * inside it once. A custom setup (another web integration) registers its own interceptor here.
+    */
   def add(interceptor: WaitInterceptor): Unit =
-    interceptors.updateAndGet(l => if l.exists(_ eq interceptor) then l else l :+ interceptor)
+    interceptors.updateAndGet(l => if l.exists(same(_, interceptor)) then l else l :+ interceptor)
     ()
 
+  /** Removes `interceptor`, or the one of its non-empty key. */
   def remove(interceptor: WaitInterceptor): Unit =
-    interceptors.updateAndGet(l => l.filterNot(_ eq interceptor))
+    interceptors.updateAndGet(l => l.filterNot(same(_, interceptor)))
     ()
+
+  /** How many interceptors are registered. */
+  def size: Int = interceptors.get.size
 
   /** Runs one wait inside the interceptors, the first added outermost. For connection sources that suspend. */
   def run[T](waiting: () => T): T =

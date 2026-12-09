@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.61 · 9 December 2026**
+**Draft 0.62 · 9 December 2026**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1019,7 +1019,8 @@ resolver with concurrent requests (G2). If it fails, Node.js has no database acc
 a native image, and two interleaved programs both suspend in the driver. Suspension through Servlet's `DirectStyle`, CDI
 proxies and the resolver is still to be tested (P4-F1). **[V]** Since 1.1 (WP5, `docs/wp5/report.md`) it is: two requests through
 Servlet's direct style, `OrmFilter` and CDI's `CurrentSession`; each wait for the database runs inside `spi.Waits`, where
-the filter registers Servlet's `Suspension`, so CDI's contexts are unbound while a request waits.
+the filter and the REST provider (`OrmUnitOfWork`) register Servlet's `Suspension` under one key, so CDI's contexts are unbound
+while a request waits, through either entry.
 
 ### 10.2 Modules
 
@@ -1713,6 +1714,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.41 | 2026-12-08 | A-O14: `rs-json` (`OrmEntityLoader`, `OrmVersionCheck`, `StaleProblemsMapper`), `Session.loadedValue` and `pendingChanges`; the mapper's version hook registered by `OrmJson.configure` |
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
+| 0.62 | 2026-12-09 | WP5, the REST entry alone: `OrmUnitOfWork` registers `OrmRest.suspension`; `spi.Waits` keeps one interceptor per key (`Waits.ServletSuspension`) |
 | 0.61 | 2026-12-09 | WP5: G2 through the web stack on WebAssembly (P4-F1: `spi.Waits`, `OrmFilter.suspension`), one lease per transaction asserted (P4-F6; `docs/wp5/report.md`) |
 | 0.60 | 2026-12-09 | F-C4-8: `OrmValidation.valueAccess` reads an empty `Ref` as absent, so `@NotNull` refuses it (8.3; `docs/fc48/report.md`) |
 | 0.59 | 2026-12-09 | WP4: source positions in `ormValidate` findings, `ormMigrationSettings` for `ormMigrationPreview`, the plugin's scripted test (10.4, 14.6; `docs/wp4/report.md`) |

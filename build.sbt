@@ -260,7 +260,8 @@ lazy val rs = projectMatrix
   .settings(
     name                := "scala-ee-orm-rs",
     reflectionScope     := ReflectionScope.Annotated,
-    libraryDependencies += "com.anjunar" %% "scala-ee-jax-rs-api" % jaxRsV
+    // Servlet's `Suspension` (1.1, WP5): a wait for the database is one of its suspensions; the small `http` module only
+    libraryDependencies ++= Seq("com.anjunar" %% "scala-ee-jax-rs-api" % jaxRsV, "com.anjunar" %% "scala-ee-http" % servletV)
   )
   .jvmPlatform(scalaVersions = Seq(scalaV))
   .jsPlatform(scalaVersions = Seq(scalaV))
@@ -339,7 +340,7 @@ lazy val conformanceJvm = project
 /** Scala.js on WebAssembly with JSPI: an ES module, `.mjs`, as in Scala EE Servlet. */
 lazy val conformanceWasm = project
   .in(file("conformance-wasm"))
-  .dependsOn(conformance.js(scalaV), node.js(scalaV), servlet.js(scalaV), cdi.js(scalaV))
+  .dependsOn(conformance.js(scalaV), node.js(scalaV), servlet.js(scalaV), cdi.js(scalaV), rs.js(scalaV))
   .enablePlugins(ScalaJSPlugin, ScalaEeReflectionPlugin)
   .settings(
     name           := "scala-ee-orm-conformance-wasm",
@@ -350,7 +351,9 @@ lazy val conformanceWasm = project
     // CDI's container (its test kit starts it from named classes; no CDI plug-in)
     libraryDependencies ++= Seq(
       "com.anjunar" %% "scala-ee-servlet"     % servletV,
-      "com.anjunar" %% "scala-ee-cdi-testkit" % cdiV
+      "com.anjunar" %% "scala-ee-cdi-testkit" % cdiV,
+      "com.anjunar" %% "scala-ee-jax-rs"         % jaxRsV,
+      "com.anjunar" %% "scala-ee-jax-rs-servlet" % jaxRsV
     ),
     scalaJSUseMainModuleInitializer := true,
     Compile / mainClass := Some("com.anjunar.scalaee.orm.conformance.WasmMain"),
@@ -679,6 +682,10 @@ lazy val conformanceCheckImpl = Def.task {
     // 1.1, WP5 (P4-F1): the same through the web stack, Servlet's direct style, the ORM's filter and CDI's CurrentSession
     if (label == "wasm" && !lines.exists(_ == "wasm: two interleaved requests through Servlet's direct style, the ORM's filter and CDI's CurrentSession: results equal true, read-only true unit true same true, the second started before the first ended true, every request suspended true")) {
       failures += 1; summary += "wasm: the interleaved requests through the web stack failed"
+    }
+    // the REST entry alone: the provider's own registration with spi.Waits, once
+    if (label == "wasm" && !lines.exists(_ == "wasm: two interleaved requests through Servlet's direct style, JAX-RS's servlet and the ORM's REST provider without the filter and CDI's CurrentSession: results equal true, read-only true unit true same true, the second started before the first ended true, every request suspended true, registered once true after none true")) {
+      failures += 1; summary += "wasm: the interleaved requests through the REST entry alone failed"
     }
   }
   summary += (if (failures == 0) "result: PASS" else s"result: FAIL ($failures)")

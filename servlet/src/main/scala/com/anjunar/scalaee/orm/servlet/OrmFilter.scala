@@ -76,6 +76,7 @@ object OrmFilter:
     */
   val suspension: WaitInterceptor = new WaitInterceptor:
     def around[T](waiting: () => T): T = Suspension.run(waiting)
+    override def key: String           = Waits.ServletSuspension
 
   /** A filter of units of work (design 4): each request's scope from `scopeOf`, its mode from `modeOf`. */
   def apply(database: Database, scopeOf: ServletRequest => SessionScope,
