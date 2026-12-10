@@ -117,6 +117,23 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
   /** The schema the mapping implies for the aggregates of `roots` (9); the schema module compares it with a database. */
   def schema(roots: ClassDescriptor[?]*): SchemaDef = synchronized(Schema.derive(mapping, roots, locales))
 
+  /** The foreign keys the mapping of `model`'s aggregates gives the database that name `target`'s table (1.1, WP22,
+    * G10): which table and column of which root's aggregate refers to it, and whether a delete of the row it names
+    * cascades to it. From the model, not the catalogue; `target` is a root or an owned entity. With
+    * `Session.isReferenced` a caller asks whether a row still names one of `target`'s rows before it deletes it.
+    */
+  def referencesTo(target: ClassDescriptor[?], model: ClassDescriptor[?]*): Vector[ForeignKey] = synchronized:
+    val table  = mapping.of(target).table
+    val tables = Schema.derive(mapping, model, locales).tables.map(t => t.name -> t).toMap
+    val roots  = model.map(mapping.of).filter(_.isRoot).map(_.base).distinctBy(_.descriptor.id.value)
+    val keys = for
+      r  <- roots
+      t  <- aggregateTables(r)
+      td <- tables.get(t).toSeq
+      c  <- td.constraints if c.kind == core.ConstraintKind.ForeignKey && c.references.contains(table)
+    yield ForeignKey(r.descriptor, t, c.columns.last, table, c.cascade, td.columns.exists(_.name == Statements.TenantColumn), c.source)
+    keys.distinctBy(k => (k.table, k.column)).toVector
+
   /** Creates the schema of `roots` afresh, for laboratories and tests: drops their tables first, with their data. */
   def recreateSchema(roots: ClassDescriptor[?]*): Unit =
     val s = schema(roots*)
@@ -835,6 +852,15 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   private[orm] def compilerOf(m: EntityMapping): QueryCompiler = db.compiler(m)
   private[orm] def rootRow(m: EntityMapping, alias: String): String = db.statements(m).rootRowAt(alias)
   private[orm] def mappingFor[T <: Root](using t: TypeToken[T]): EntityMapping = db.mappingOf(Reflection.of[T])
+
+  /** Whether a row of `key`'s table names `id` in `key`'s column (1.1, WP22, G10): one `select 1 … limit 1` the ORM
+    * writes, a key of `Database.referencesTo`. In a session of a tenant a tenant-scoped table is read through the
+    * tenant's rows; a session without a tenant reads every tenant's, as a check before a delete across sites needs.
+    */
+  def isReferenced(key: ForeignKey, id: UUID): Boolean =
+    checkOpen("isReferenced")
+    val c = compilerOf(db.mappingOf(key.root)).probe(key.table, key.column, key.tenantScoped && scope.tenant.isDefined, id.toString)
+    runQuery(c, "isReferenced").nonEmpty
 
   /** The database itself (7.3): the rows of a `sql"…"` statement, written in the dialect's SQL (Q-O16), as JSON
     * objects, one per row, keyed by column name. Its arguments are bound parameters, never spliced. Nothing comes into

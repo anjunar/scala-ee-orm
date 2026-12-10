@@ -68,6 +68,39 @@ private[orm] final class SqliteQueryCompiler(root: EntityMapping, locales: Seq[S
 
   override protected def arrayLength(array: String): String = s"coalesce(json_array_length($array), 0)"
 
+  /** Dates and times are ISO text (3.4; an instant with nine digits of fraction and `Z`): `strftime` reads them,
+    * `%s` the whole seconds since 1970 (1.1, WP22, G1).
+    */
+  override protected def datePart(field: String, e: String, sqlType: String): String =
+    val format = field match
+      case "year"   => "%Y"
+      case "month"  => "%m"
+      case "day"    => "%d"
+      case "hour"   => "%H"
+      case "minute" => "%M"
+      case "epoch"  => "%s"
+      case other    => throw new IllegalArgumentException(s"no date part $other")
+    s"cast(strftime('$format', $e) as integer)"
+
+  /** SQLite's `max` and `min` answer NULL where an argument is NULL; each argument is first replaced by the first
+    * value that is not NULL, its own first, so that NULLs are left out as PostgreSQL's `greatest` does (1.1, WP22).
+    */
+  override protected def extreme(greatest: Boolean, items: Seq[String]): String =
+    val firstPresent = items.indices.map(i => (items(i) +: items.patch(i, Nil, 1)).mkString("coalesce(", ", ", ")"))
+    firstPresent.mkString(if greatest then "max(" else "min(", ", ", ")")
+
+  /** A localized column is a JSON object (8.2): its keys by `json_each` (1.1, WP22, G6). */
+  override protected def localeKeys(q: String): String =
+    s"json((select json_group_array(k.key) from (select key from json_each($q) order by key) k))"
+
+  override protected def localeMap(q: String): String = s"json($q)"
+
+  override protected def localeEntries(q: String, alias: String): String = s"json_each($q) $alias"
+
+  /** SQLite has no trigram similarity (1.1, WP22, G9). */
+  override protected def similarity(a: String, b: String): String =
+    throw new com.anjunar.scalaee.orm.MappingException("similarity is PostgreSQL's pg_trgm; SQLite has no trigram similarity (WP22, G9)")
+
   // SQLite has no `distinct on`: distinctRoots keeps the first row of each group by row_number() (1.1, D3)
   override protected def nativeDistinctOn: Boolean = false
 

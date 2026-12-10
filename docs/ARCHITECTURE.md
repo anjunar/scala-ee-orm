@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.70 · 9 December 2026 · the 1.1 release candidate (14.8)**
+**Draft 0.71 · 11 December 2026 · the 1.1 release candidate (14.8)**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -858,6 +858,16 @@ refers to the root as `r` and a joined source as `s1`. With a limit the roots ar
 rows are built (late rows, P2-F1). Building and compiling a query costs 1 to 3 µs, so compiled queries are not cached
 (E-O21). The bulk delete is spelled `deleteWhere[T](o => …)`.
 
+**WP22 (1.1, draft 0.71, `docs/wp22/report.md`).** The language covers what the Anjunar stack still wrote as SQL:
+correlated subqueries (`existsIn[B](b => …)`, a predicate whose lambda names the query around it, told apart by a
+witness path captured with the condition; `c.ref`), dates and times (`year` to `minute`, `epochSeconds`,
+`secondsBetween`, `greatest`, `least`; instants in UTC), tuples up to twelve items, `coalesce` of a non-optional
+expression (an aggregate over no rows), the languages of a localized member (`locales`, `translations`,
+`inSomeLocale`), `each` in a projection's expressions as joins, `similarity` (`pg_trgm`; SQLite refuses it), literal
+text matches (`startsWith`, `endsWith`, `includesText`, with `escape`), and the mapping's foreign keys into a table
+(`Database.referencesTo`, `Session.isReferenced`) instead of the catalogue. Every form compiles for PostgreSQL and
+SQLite (`Wp22Suite`); `union all` and date truncation are not built.
+
 ---
 
 ## 8. Tenant, locale, validation, events
@@ -1579,7 +1589,7 @@ the reports under `docs/`), WP18 on the laboratory only. In short (`CHANGELOG.md
 Node.js and in the browser (14.4, 14.5); the DDL manager with the move from Hibernate (14.6); queries, i18n, link
 tables, codecs, deferred values, keys and columns, callbacks, locks (WP1, WP2, WP11 to WP15, WP19); `@Owner` and JSON
 references (WP6, WP7, 14.3); transactions and the unit of work with the servlet, CDI and JAX-RS (WP10, A-O14, WP21);
-validation paths (WP8, F-C4-8); G2 through the web stack (WP5). The modules of 1.0 are binary compatible with 1.0
+validation paths (WP8, F-C4-8); G2 through the web stack (WP5); the query language's coverage of the stack's SQL (WP22, draft 0.71). The modules of 1.0 are binary compatible with 1.0
 (`apiCheck`). The release is the owner's: `docs/release-1.1.md` lists the gates as passed, what must come first (ORM
 1.0.0, the siblings at 1.1.0) and the steps.
 
@@ -1736,6 +1746,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
 | 0.70 | 2026-12-09 | F-C4-12: `StaleProblemsMapper`'s `@Inject` constructor without parameters; the ORM's beans checked by the CDI validator (`docs/ao14/report.md`) |
+| 0.71 | 2026-12-11 | WP22: the query language covers the stack's SQL, G1 to G11 but G8 (7.3, 14.8, `docs/wp22/report.md`); header |
 | 0.69 | 2026-12-09 | F-C4-13: `includesAnyId`, `includesAllIds`; the `@Owner` pointer checked right after `add` in every case, a new root no session met needs `track` (`docs/wp11/report.md`, `docs/wp6/report.md`) |
 | 0.68 | 2026-12-09 | F-C4-12a: the tenant's filtering CTEs of `rows(sql"…".from[T])` as `not materialized` (`docs/wp1/report.md`) |
 | 0.67 | 2026-12-09 | F-C4-11: `Session.insert`, `detach`, `clear` (`docs/fc411/report.md`) |

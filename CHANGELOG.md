@@ -55,6 +55,11 @@ Binary compatible with 1.0 for every module 1.0 published (`sbt apiCheck`). The 
 * Locks (`forUpdate`, `skipLocked`, `noWait`, `lockTimeout`, `forShare`), and the query language's additions: string
   functions, `coalesce`, `cast`, `when`, `isA`/`as`, `having`, subqueries, bulk updates with expressions, elements with
   their roots.
+* The query language covers what an application wrote as SQL (WP22): correlated subqueries `existsIn[B](b => …)` and
+  `root.ref`; `year`, `month`, `day`, `hour`, `minute`, `epochSeconds`, `secondsBetween`, `greatest`, `least`;
+  `tuple` up to twelve items; `coalesce` of a non-optional expression; a localized member's `locales`,
+  `translations` and `inSomeLocale`; `each` in a projection's expressions; `similarity` (PostgreSQL's `pg_trgm`);
+  `startsWith`, `endsWith`, `includesText` taken literally; `Database.referencesTo` and `Session.isReferenced`.
 * A read-only session's lazy load takes the current rows; a writing one reports `StaleAggregate`.
 * A client's stale version: `OrmJson.checkVersion`, 409 and 428.
 * Validation: `PropertyPath` of the violations, unique keys as violations, an empty `Ref` read as absent.

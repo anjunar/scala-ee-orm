@@ -87,6 +87,25 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
   protected def arrayHolds(array: String, value: String): String = s"$value = any($array)"
   /** The number of elements of the array column `array`, 0 for NULL (1.1, WP15). */
   protected def arrayLength(array: String): String = s"coalesce(cardinality($array), 0)"
+  /** A part of a date or time (1.1, WP22, G1): `field` is `year`, `month`, `day`, `hour`, `minute` or `epoch`;
+    * `sqlType` is `e`'s, `date`, `timestamp` or `timestamptz` (read in UTC).
+    */
+  protected def datePart(field: String, e: String, sqlType: String): String =
+    if field == "epoch" then s"floor(extract(epoch from $e))::int8"
+    else
+      val at = if sqlType == "timestamptz" then s"($e at time zone 'UTC')" else e
+      s"extract($field from $at)::int4"
+  /** The greatest or least of `items`, NULLs left out (1.1, WP22, G1). */
+  protected def extreme(greatest: Boolean, items: Seq[String]): String =
+    items.mkString(if greatest then "greatest(" else "least(", ", ", ")")
+  /** The sorted keys of the localized column `q` as an array the row's JSON holds (1.1, WP22, G6). */
+  protected def localeKeys(q: String): String = s"array(select jsonb_object_keys($q) order by 1)"
+  /** The localized column `q`'s object as the row's JSON holds it (1.1, WP22, G6). */
+  protected def localeMap(q: String): String = q
+  /** A source of the localized column `q`'s entries at `alias`, with the column `value` as text (1.1, WP22, G6). */
+  protected def localeEntries(q: String, alias: String): String = s"jsonb_each_text($q) $alias"
+  /** How alike two texts are, by trigrams (1.1, WP22, G9). */
+  protected def similarity(a: String, b: String): String = s"similarity($a, $b)"
   /** A bulk write (`dml` answers `returning 1` per row) whose answer is the count. */
   protected def counted(dml: String, params: Vector[String | Null]): Compiled =
     Compiled("with w as (" + dml + " returning 1) select count(*)::text from w", params)
@@ -129,6 +148,10 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
     /** The lambdas of `as[V]` (1.1, WP15): their paths start at the variant's mapping and the entity's alias. */
     var bases: List[(PathScope, EntityMapping, String)] = Nil
     def alias(): String = { aliases += 1; s"j$aliases" }
+    /** A projection's expressions (1.1, WP22, G7): `each` outside `exists` joins the elements, one row each. */
+    var joinEach = false
+    /** The value columns of the `inSomeLocale` conditions being compiled, innermost first (1.1, WP22, G6). */
+    var localeValues: List[(String, Codec)] = Nil
     def param(v: String | Null, sqlType: String): String =
       params += paramText(v, sqlType)
       cast(params.size, sqlType)
@@ -195,17 +218,22 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
                 case Some(coll) =>
                   if !steps.lift(i + 1).contains(PathStep.Element) then
                     throw new MappingException(s"$where: ${coll.path} is a collection; walk it with each inside exists (7.2)")
-                  if scope.parent.isEmpty then
+                  if scope.parent.isEmpty && !ctx.joinEach then
                     throw new MappingException(s"$where: a path through the collection ${coll.path} needs exists(…) (7.2)")
-                  route = s"$route/$n[*]"
                   val e = coll.element
-                  val a = scope.owns(route).getOrElse {
-                    val x = ctx.alias()
-                    scope.from += s"${e.quotedTable} $x"
-                    scope.links += s"$x.${quote(coll.ownerColumn)} = $alias.${m.id.quoted}${on(e, x)}"
-                    scope.joins(route) = (x, "")
-                    x
-                  }
+                  val a = if scope.parent.isEmpty then
+                    // a projection's expression (1.1, WP22, G7): the elements joined, one row each
+                    route = s"$route/$n[join]"
+                    join(scope, ctx, route, s"join ${e.quotedTable} %s on %s.${quote(coll.ownerColumn)} = $alias.${m.id.quoted}${on(e, "%s")}")
+                  else
+                    route = s"$route/$n[*]"
+                    scope.owns(route).getOrElse {
+                      val x = ctx.alias()
+                      scope.from += s"${e.quotedTable} $x"
+                      scope.links += s"$x.${quote(coll.ownerColumn)} = $alias.${m.id.quoted}${on(e, x)}"
+                      scope.joins(route) = (x, "")
+                      x
+                    }
                   m = e; alias = a
                   i += 2
                 case None if via.isEmpty && m.links.exists(_.name == n) =>
@@ -213,16 +241,21 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
                   val l = m.links.find(_.name == n).get
                   if !steps.lift(i + 1).contains(PathStep.Element) then
                     throw new MappingException(s"$where: ${l.path} is a many-to-many member; walk it with each inside exists, or use includes, hasAny, hasNone (WP11)")
-                  if scope.parent.isEmpty then
+                  if scope.parent.isEmpty && !ctx.joinEach then
                     throw new MappingException(s"$where: a path through the many-to-many member ${l.path} needs exists(…) (WP11)")
-                  route = s"$route/$n[*]"
-                  val k = scope.owns(route).getOrElse {
-                    val x = ctx.alias()
-                    scope.from += s"${l.quotedTable} $x"
-                    scope.links += s"$x.${quote(l.ownerColumn)} = $alias.${m.id.quoted}"
-                    scope.joins(route) = (x, "")
-                    x
-                  }
+                  val k = if scope.parent.isEmpty then
+                    // a projection's expression (1.1, WP22, G7): the link rows joined, one row each
+                    route = s"$route/$n[join]"
+                    join(scope, ctx, route, s"join ${l.quotedTable} %s on %s.${quote(l.ownerColumn)} = $alias.${m.id.quoted}")
+                  else
+                    route = s"$route/$n[*]"
+                    scope.owns(route).getOrElse {
+                      val x = ctx.alias()
+                      scope.from += s"${l.quotedTable} $x"
+                      scope.links += s"$x.${quote(l.ownerColumn)} = $alias.${m.id.quoted}"
+                      scope.joins(route) = (x, "")
+                      x
+                    }
                   if steps.lift(i + 2).contains(PathStep.Member("get")) then
                     val target = l.target
                     route = s"$route/get"
@@ -283,10 +316,35 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
         case _                                               => v
       (ctx.param(text(codec.encode(value)), codec.sqlType), Some(codec))
     case Expr.Coalesce(items) =>
-      val typed = items.collectFirst { case x if !x.isInstanceOf[Expr.Value[?]] => x }
-      val first = typed.map(x => expr(x, ctx, scope, typeOf)._2).getOrElse(typeOf)
-      val sqls  = items.map(x => expr(x, ctx, scope, first)._1)
+      val (sqls, first) = typedItems(items, ctx, scope, typeOf)
       (sqls.mkString("coalesce(", ", ", ")"), first.map(Codec.underlying))
+    case Expr.Extreme(greatest, items) =>
+      val (sqls, first) = typedItems(items, ctx, scope, typeOf)
+      (if sqls.size == 1 then sqls.head else extreme(greatest, sqls), first.map(Codec.underlying))
+    case Expr.DatePart(field, x) =>
+      val (s, c) = expr(x, ctx, scope, None)
+      val sqlType = c.map(Codec.underlying) match
+        case Some(Codec.Timestamp)     => "timestamptz"
+        case Some(Codec.LocalDateTime) => "timestamp"
+        case Some(Codec.LocalDate)     => "date"
+        case _ => throw new MappingException(s"$field: takes a date, a date and time or an instant (1.1, WP22)")
+      (datePart(field, s, sqlType), Some(if field == "epoch" then Codec.Int8 else Codec.Int4))
+    case Expr.Locales(Expr.Path(c)) =>
+      val col = localizedColumn(c, ctx, scope, "locales")
+      (localeKeys(s"${col.alias}.${col.column.quoted}"), Some(new Codec.ArrayOf(Codec.Text, false)))
+    case Expr.Translations(Expr.Path(c)) =>
+      val col = localizedColumn(c, ctx, scope, "translations")
+      (localeMap(s"${col.alias}.${col.column.quoted}"), Some(new Codec.LocalizedMap(col.column.codec)))
+    case Expr.LocaleValue() =>
+      val (s, c) = ctx.localeValues.headOption.getOrElse(
+        throw new MappingException("the value of a language is for the condition of inSomeLocale (1.1, WP22)"))
+      (s, Some(c))
+    case Expr.EntityRef(Expr.Path(c)) =>
+      val (m, a) = entityAt(c, ctx, scope)
+      if !m.isRoot then throw new MappingException(s"${c.path.render}: ref is for a root; an owned entity has no reference (3.2)")
+      (s"$a.${m.id.quoted}", Some(new Codec.Reference(m.descriptor.id, root.mapping)))
+    case Expr.Similarity(a, b) =>
+      (similarity(expr(a, ctx, scope, Some(Codec.Text))._1, expr(b, ctx, scope, Some(Codec.Text))._1), Some(Codec.Float8))
     case Expr.Cast(x, sqlType) =>
       (castExpr(expr(x, ctx, scope, None)._1, sqlType), Some(Codec.ofSqlType(sqlType)))
     case Expr.Concat(items) =>
@@ -333,6 +391,26 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
         case "lag" | "lead" => as.head._2.map(c => new Codec.Optional(c))
         case _              => Some(Codec.Int8)
       (s"$fn(${as.map(_._1).mkString(", ")}) over (${over.mkString(" ")})", codec)
+
+  /** Items of one type, each compiled once: those with a column first, whose codec types the bound values among them
+    * (1.1, WP22; `coalesce`, `greatest`). Answers the SQL in the items' order and the first column's codec.
+    */
+  private def typedItems(items: Vector[Expr[?]], ctx: Ctx, scope: Scope, typeOf: Option[Codec]): (Vector[String], Option[Codec]) =
+    val sqls  = new Array[String](items.size)
+    var first = Option.empty[Codec]
+    for (x, k) <- items.zipWithIndex if !x.isInstanceOf[Expr.Value[?]] do
+      val (s, c) = expr(x, ctx, scope, typeOf)
+      sqls(k) = s
+      if first.isEmpty then first = c
+    val codec = first.orElse(typeOf)
+    for (x, k) <- items.zipWithIndex if x.isInstanceOf[Expr.Value[?]] do sqls(k) = expr(x, ctx, scope, codec)._1
+    (sqls.toVector, codec)
+
+  /** The column of a localized member (8.2), refused for any other (1.1, WP22, G6). */
+  private def localizedColumn(c: Captured[?], ctx: Ctx, scope: Scope, what: String): Column =
+    val col = column(c, ctx, scope)
+    if !col.column.localized then throw new MappingException(s"${c.path.render}: $what is for @Localized members (8.2, WP22)")
+    col
 
   private def pred(p: Pred, ctx: Ctx, scope: Scope): String = p match
     case Pred.InSub(e, sub) =>
@@ -382,6 +460,33 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       ctx.scope = saved
       s"($is and $cond)"
     case _: Pred.TypeIs | _: Pred.AsVariant => throw new MappingException("isA and as take a path to an entity (7.2)")
+    case Pred.ExistsIn(desc, sc, inner) =>
+      // a correlated subquery (1.1, WP22, G4): the lambda's paths start at the other root, every other at this query
+      val m = root.mapping.of(desc.asInstanceOf[com.anjunar.scalaee.reflection.ClassDescriptor[?]])
+      if !m.isRoot then throw new MappingException(s"${desc.name}: existsIn is over a root class (7.3)")
+      val a   = ctx.alias()
+      val sub = new Scope(Some(scope))
+      sub.from += s"${m.quotedTable} $a"
+      sub.links ++= conds(m, a)
+      ctx.bases = (sc, m, a) :: ctx.bases
+      val cond = try pred(inner, ctx, sub) finally ctx.bases = ctx.bases.tail
+      val joins = sub.joins.values.map(_._2).filter(_.nonEmpty)
+      s"exists (select 1 from ${sub.from.mkString(" cross join ")}${joins.map(" " + _).mkString} where ${(sub.links :+ cond).mkString(" and ")})"
+    case Pred.TextMatch(e, kind, text, ci) =>
+      val (s, _) = expr(e, ctx, scope, None)
+      val literal = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+      val pattern = kind match
+        case "prefix" => literal + "%"
+        case "suffix" => "%" + literal
+        case "infix"  => "%" + literal + "%"
+        case other    => throw new IllegalArgumentException(s"a text match is prefix, suffix or infix, not $other")
+      like(s, ctx.param(pattern, "text"), ci) + " escape '\\'"
+    case Pred.InSomeLocale(Expr.Path(c), inner) =>
+      val col = localizedColumn(c, ctx, scope, "inSomeLocale")
+      val x   = ctx.alias()
+      ctx.localeValues = (s"$x.value", Codec.underlying(col.column.codec)) :: ctx.localeValues
+      val cond = try pred(inner, ctx, scope) finally ctx.localeValues = ctx.localeValues.tail
+      s"exists (select 1 from ${localeEntries(s"${col.alias}.${col.column.quoted}", x)} where $cond)"
     case Pred.Raw(f)    => s"(${fragment(f, ctx)})"
     case Pred.And(a, b) => s"(${pred(a, ctx, scope)} and ${pred(b, ctx, scope)})"
     case Pred.Or(a, b)  => s"(${pred(a, ctx, scope)} or ${pred(b, ctx, scope)})"
@@ -409,6 +514,13 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
   /** The scope of the first path an `as` condition captures: its lambda's. */
   private def innerScope(p: Pred): Option[PathScope] =
     def ofExpr(e: Expr[?]): Option[PathScope] = e match
+      case Expr.DatePart(_, x)         => ofExpr(x)
+      case Expr.Extreme(_, as)         => as.iterator.flatMap(ofExpr).nextOption()
+      case Expr.Locales(x)             => ofExpr(x)
+      case Expr.Translations(x)        => ofExpr(x)
+      case Expr.EntityRef(x)           => ofExpr(x)
+      case Expr.Similarity(a, b)       => ofExpr(a).orElse(ofExpr(b))
+      case Expr.Op(_, l, r)            => ofExpr(l).orElse(ofExpr(r))
       case Expr.Path(c)                => Some(c.scope)
       case Expr.InLocale(Expr.Path(c), _) => Some(c.scope)
       case Expr.Aggregate(_, a, _)     => a.flatMap(ofExpr)
@@ -432,6 +544,12 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       case Pred.TypeIs(e, _)       => ofExpr(e)
       case Pred.AsVariant(e, _, _) => ofExpr(e)
       case Pred.Raw(_)             => None
+      case Pred.InSub(e, _)        => ofExpr(e)
+      case Pred.TextMatch(e, _, _, _) => ofExpr(e)
+      case Pred.InSomeLocale(e, c) => ofExpr(e).orElse(innerScope(c))
+      case Pred.ExistsIn(_, sc, c) =>
+        // the subquery's own paths are not the outer lambda's: look past them
+        innerScope(c).filterNot(_ eq sc)
 
   /** A `sql"…"` fragment (7.3): its arguments bound as untyped parameters, which PostgreSQL types from the context. */
   private def fragment(f: Fragment, ctx: Ctx): String =
@@ -586,10 +704,12 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
     val items = select match
       case Expr.Tuple(xs) => xs
       case one            => Vector(one)
+    ctx.joinEach = true // `each` in a projection's expressions joins the elements (1.1, WP22, G7); `where` keeps exists
     val cols = items.map { x => ctx.scope = null; expr(x, ctx, main, None) }
     val gs   = groups.map { g => ctx.scope = null; expr(g, ctx, main, None)._1 }
     val hs   = having.map { h => ctx.scope = null; pred(h, ctx, main) }
     val order = orderBy(sorts, ctx, main)
+    ctx.joinEach = false
     val (from, where) = fromWhere(preds, ctx, main)
     val gb = (if gs.isEmpty then "" else gs.mkString(" group by ", ", ", "")) + (if hs.isEmpty then "" else hs.mkString(" having ", " and ", ""))
     val ob = if order.isEmpty then "" else order.map((e, a, _) => s"$e ${if a then "asc" else "desc"}").mkString(" order by ", ", ", "")
@@ -699,6 +819,10 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
   protected def elementVersions(matched: String, params: Vector[String | Null]): Compiled =
     val v = root.version.get.quoted
     Compiled(s"update ${root.quotedTable} as t set $v = t.$v + 1 where t.${root.id.quoted} in (select o from ($matched) m)", params)
+
+  override def probe(table: String, column: String, tenant: Boolean, id: String): Compiled =
+    val t = if tenant then s" and ${quote(Statements.TenantColumn)} = ${Statements.Tenant}" else ""
+    Compiled(s"select 1 from ${quote(table)} where ${quote(column)} = ${cast(1, "uuid")}$t limit 1", Vector(paramText(id, "uuid")))
 
   /** A bulk delete of roots (7.3); their owned rows go by cascade. Answers the count. */
   def delete(preds: Seq[Pred], extra: Vector[EntityMapping]): Compiled =

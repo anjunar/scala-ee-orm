@@ -359,6 +359,19 @@ object Codec:
       case Json.Null       => Vector.empty
       case other           => throw new IllegalStateException(s"expected an array, got $other")
 
+  /** A localized member's stored values by language (1.1, WP22, G6): `p.translations` decodes its object to a map,
+    * each value by the member's codec; none (NULL) is an empty map.
+    */
+  final class LocalizedMap(val value: Codec) extends Codec:
+    def sqlType                    = "jsonb"
+    override def nullable          = true
+    def encode(v: Any): Json =
+      new Json.Obj(v.asInstanceOf[collection.Map[Any, Any]].iterator.map((k, x) => k.asInstanceOf[String] -> value.encode(x)).toVector)
+    def decode(j: Json, r: RefBinder) = j match
+      case o: Json.Obj => o.fields.iterator.map((k, x) => k -> value.decode(x, r)).toMap
+      case Json.Null   => Map.empty[String, Any]
+      case other       => throw new IllegalStateException(s"expected an object of languages, got $other")
+
   /** `MapProperty[String, V]` of values: one `jsonb` object (3.4). */
   final class JsonbMap(val value: Codec) extends Codec:
     def sqlType                    = "jsonb"

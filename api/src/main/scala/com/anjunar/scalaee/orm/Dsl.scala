@@ -89,6 +89,28 @@ object Expr:
     private[orm] def of(x: Any): Expr[?] = x match
       case e: Expr[?] => e
       case v          => Value(v)
+  /** A part of a date, a date and time or an instant (1.1, WP22, G1): `year`, `month`, `day`, `hour`, `minute`, or
+    * `epoch`, the whole seconds since 1970-01-01T00:00Z. An instant is read in UTC. Built by `year(…)` and the others.
+    */
+  final case class DatePart[V](field: String, e: Expr[?]) extends Expr[V]
+  /** The greatest (or least) of `items`, NULLs left out; NULL where all are (1.1, WP22, G1): built by `greatest` and
+    * `least`. Typed by the first item with a column.
+    */
+  final case class Extreme[V](greatest: Boolean, items: Vector[Expr[?]]) extends Expr[V]
+  /** The languages a localized member (8.2) holds a value in, sorted (1.1, WP22, G6): built by `p.locales`. */
+  final case class Locales(path: Path[?]) extends Expr[Vector[String]]
+  /** A localized member's values by language, without the fallback chain (1.1, WP22, G6): built by `p.translations`. */
+  final case class Translations[V](path: Path[?]) extends Expr[V]
+  /** The value of the language `inSomeLocale` ranges over (1.1, WP22, G6); only inside its condition. */
+  final case class LocaleValue[V]() extends Expr[V]
+  /** The root at a path as a reference to it, its id (1.1, WP22, G4): built by `c.ref`, to compare a reference column
+    * with a query's own root, `r.comment.col === c.ref`.
+    */
+  final case class EntityRef[V](path: Path[?]) extends Expr[V]
+  /** How alike two texts are, from 0 to 1, by trigrams (1.1, WP22, G9): PostgreSQL's `pg_trgm`, which the database
+    * must have; SQLite refuses it. Built by `similarity`.
+    */
+  final case class Similarity(a: Expr[?], b: Expr[?]) extends Expr[Double]
 
 /** A condition. Combined with `&&`, `||` and `!`. */
 sealed trait Pred:
@@ -116,6 +138,19 @@ object Pred:
   final case class AsVariant(entity: Expr[?], variant: com.anjunar.scalaee.reflection.ClassDescriptor[?], condition: Pred) extends Pred
   /** `e` is among the ids another root's query answers (1.1, WP15, D-S5): built by `isIn(query.ids)`. */
   final case class InSub(e: Expr[?], sub: SubQuery[?]) extends Pred
+  /** Some row of the root `root` fulfils `condition` (1.1, WP22, G4): a correlated subquery, built by `existsIn`. The
+    * paths of `scope`, its lambda's, start at that root; every other path belongs to the query around it, so that
+    * `existsIn[Report](x => x.comment.col === c.ref)` names the outer `c`.
+    */
+  final case class ExistsIn(root: com.anjunar.scalaee.reflection.ClassDescriptor[?], scope: PathScope, condition: Pred) extends Pred
+  /** `e` starts with, ends with or contains `text`, taken literally: `%`, `_` and `\` in it match themselves (1.1,
+    * WP22, G11). `kind` is `prefix`, `suffix` or `infix`. Built by `startsWith`, `endsWith` and `includesText`.
+    */
+  final case class TextMatch(e: Expr[?], kind: String, text: String, caseInsensitive: Boolean) extends Pred
+  /** In some language of the localized member at `path`, `condition` holds of its value there, `Expr.LocaleValue`
+    * (1.1, WP22, G6): built by `p.inSomeLocale(v => …)`.
+    */
+  final case class InSomeLocale(path: Expr.Path[?], condition: Pred) extends Pred
 
 /** An order key. */
 final case class Sort(e: Expr[?], ascending: Boolean)
@@ -148,6 +183,16 @@ object Paths:
 extension (e: Expr[String])
   infix def like(pattern: String): Pred  = Pred.Like(e, pattern, caseInsensitive = false)
   infix def ilike(pattern: String): Pred = Pred.Like(e, pattern, caseInsensitive = true)
+  /** The text starts with `prefix`, taken literally (1.1, WP22, G11): no character of it is a wildcard. */
+  infix def startsWith(prefix: String): Pred   = Pred.TextMatch(e, "prefix", prefix, caseInsensitive = false)
+  /** `startsWith` ignoring case. */
+  infix def istartsWith(prefix: String): Pred  = Pred.TextMatch(e, "prefix", prefix, caseInsensitive = true)
+  /** The text ends with `suffix`, taken literally (1.1, WP22, G11). */
+  infix def endsWith(suffix: String): Pred     = Pred.TextMatch(e, "suffix", suffix, caseInsensitive = false)
+  /** The text contains `part`, taken literally (1.1, WP22, G11). */
+  infix def includesText(part: String): Pred   = Pred.TextMatch(e, "infix", part, caseInsensitive = false)
+  /** `includesText` ignoring case. */
+  infix def iincludesText(part: String): Pred  = Pred.TextMatch(e, "infix", part, caseInsensitive = true)
 // The path markers, so that one import of this package serves a query: `o.lines.each.quantity` (7.2).
 export com.anjunar.scalaee.property.path.{each, eachKey, eachValue}
 
@@ -179,20 +224,61 @@ extension [T](inline p: Property[T])
   inline def defined(locale: String): Pred = Pred.IsNull(Expr.InLocale(Expr.Path(PathCapture.path[T](p)), Some(locale)), negated = true)
   /** A localized member has no value in `locale`: the missing translations (WP2). */
   inline def missing(locale: String): Pred = Pred.IsNull(Expr.InLocale(Expr.Path(PathCapture.path[T](p)), Some(locale)), negated = false)
+  /** The languages a localized member holds a value in, sorted (1.1, WP22, G6): `select(p => tuple(p.id.col, p.title.locales))`. */
+  inline def locales: Expr[Vector[String]] = Expr.Locales(Expr.Path(PathCapture.path[T](p)))
+  /** A localized member's values by language, without the fallback chain (1.1, WP22, G6); no languages: an empty map. */
+  inline def translations: Expr[Map[String, T]] = Expr.Translations(Expr.Path(PathCapture.path[T](p)))
+  /** In some language of a localized member, `condition` holds of its value there (1.1, WP22, G6), whichever languages
+    * the database is configured for: `where(p => p.content.inSomeLocale(_.includesText(address)))`.
+    */
+  inline def inSomeLocale(condition: Expr[T] => Pred): Pred =
+    Pred.InSomeLocale(Expr.Path(PathCapture.path[T](p)), condition(Expr.LocaleValue[T]()))
 
 extension (inline p: Property[String])
   infix inline def like(pattern: String): Pred  = Pred.Like(Expr.Path(PathCapture.path[String](p)), pattern, caseInsensitive = false)
   infix inline def ilike(pattern: String): Pred = Pred.Like(Expr.Path(PathCapture.path[String](p)), pattern, caseInsensitive = true)
+  /** The text starts with `prefix`, taken literally (1.1, WP22, G11): `v.path.startsWith(prefix + "/")`. */
+  infix inline def startsWith(prefix: String): Pred =
+    Pred.TextMatch(Expr.Path(PathCapture.path[String](p)), "prefix", prefix, caseInsensitive = false)
+  /** `startsWith` ignoring case. */
+  infix inline def istartsWith(prefix: String): Pred =
+    Pred.TextMatch(Expr.Path(PathCapture.path[String](p)), "prefix", prefix, caseInsensitive = true)
+  /** The text ends with `suffix`, taken literally (1.1, WP22, G11). */
+  infix inline def endsWith(suffix: String): Pred =
+    Pred.TextMatch(Expr.Path(PathCapture.path[String](p)), "suffix", suffix, caseInsensitive = false)
+  /** The text contains `part`, taken literally (1.1, WP22, G11). */
+  infix inline def includesText(part: String): Pred =
+    Pred.TextMatch(Expr.Path(PathCapture.path[String](p)), "infix", part, caseInsensitive = false)
+  /** `includesText` ignoring case. */
+  infix inline def iincludesText(part: String): Pred =
+    Pred.TextMatch(Expr.Path(PathCapture.path[String](p)), "infix", part, caseInsensitive = true)
 
 extension (inline p: Property[Option[String]])
   @targetName("optionLike") infix inline def like(pattern: String): Pred =
     Pred.Like(Expr.Path(PathCapture.path[Option[String]](p)).asInstanceOf[Expr[String]], pattern, caseInsensitive = false)
   @targetName("optionIlike") infix inline def ilike(pattern: String): Pred =
     Pred.Like(Expr.Path(PathCapture.path[Option[String]](p)).asInstanceOf[Expr[String]], pattern, caseInsensitive = true)
+  /** An optional text starts with `prefix`, taken literally (1.1, WP22, G11); false where it is empty. */
+  @targetName("optionStartsWith") infix inline def startsWith(prefix: String): Pred =
+    Pred.TextMatch(Expr.Path(PathCapture.path[Option[String]](p)), "prefix", prefix, caseInsensitive = false)
+  @targetName("optionIstartsWith") infix inline def istartsWith(prefix: String): Pred =
+    Pred.TextMatch(Expr.Path(PathCapture.path[Option[String]](p)), "prefix", prefix, caseInsensitive = true)
+  @targetName("optionEndsWith") infix inline def endsWith(suffix: String): Pred =
+    Pred.TextMatch(Expr.Path(PathCapture.path[Option[String]](p)), "suffix", suffix, caseInsensitive = false)
+  @targetName("optionIncludesText") infix inline def includesText(part: String): Pred =
+    Pred.TextMatch(Expr.Path(PathCapture.path[Option[String]](p)), "infix", part, caseInsensitive = false)
+  @targetName("optionIincludesText") infix inline def iincludesText(part: String): Pred =
+    Pred.TextMatch(Expr.Path(PathCapture.path[Option[String]](p)), "infix", part, caseInsensitive = true)
 
 extension [T](inline p: Property[Option[T]])
   inline def isEmpty: Pred   = Pred.IsNull(Expr.Path(PathCapture.path[Option[T]](p)), negated = false)
   inline def isDefined: Pred = Pred.IsNull(Expr.Path(PathCapture.path[Option[T]](p)), negated = true)
+
+extension [R <: Root](inline e: R)
+  /** The root at this path as a reference to it (1.1, WP22, G4): its id, compared with a reference column,
+    * `existsIn[Report](x => x.comment.col === c.ref)`, or selected as a `Ref`.
+    */
+  inline def ref: Expr[Ref[R]] = Expr.EntityRef(Expr.Path(PathCapture.path[R](e)))
 
 extension [R <: Root](inline p: Property[Ref[R]])
   /** The reference points at `target` (its foreign key, no join). */
@@ -281,6 +367,22 @@ extension [E <: Entity](inline e: E)
 /** Some element of the owned collections the predicate walks with `each` fulfils it: `exists(o.lines.each.quantity > 5)`. */
 def exists(p: Pred): Pred = Pred.Exists(p)
 
+/** Some root `B` fulfils `body` (1.1, WP22, G4): a correlated subquery, `exists (select 1 from B … where …)`. Paths at
+  * the lambda's parameter start at `B`; paths at the lambda of the query around it name that query's row:
+  * `s.query[Comment].where(c => c.status === Pending || existsIn[Report](x => x.comment.col === c.ref && !x.resolved))`.
+  * Negate it with `!`. A self-correlation is fine: `existsIn[Visit](n => n.session.col === v.session.col)`.
+  */
+inline def existsIn[B <: Root](inline body: B => Pred)(using t: com.anjunar.scalaee.reflection.TypeToken[B]): Pred =
+  PathCapture.rooted1[B, Pred](b => Correlation.of(com.anjunar.scalaee.reflection.Reflection.of[B], PathCapture.path[java.util.UUID](b.id), body(b)))
+
+/** What `existsIn` builds, outside the inline method (1.1, WP22): the witness is a path at the subquery's own
+  * parameter, captured in the same evaluation as the condition, so its scope tells the subquery's paths from the outer
+  * query's, a self-correlation included.
+  */
+object Correlation:
+  def of(root: com.anjunar.scalaee.reflection.ClassDescriptor[?], witness: Captured[?], condition: Pred): Pred =
+    Pred.ExistsIn(root, witness.scope, condition)
+
 def count: Expr[Long]                         = Expr.Aggregate("count", None, distinct = false)
 def countDistinct[V](e: Expr[V]): Expr[Long]  = Expr.Aggregate("count", Some(e), distinct = true)
 def min[V](e: Expr[V]): Expr[V]               = Expr.Aggregate("min", Some(e), distinct = false)
@@ -297,6 +399,12 @@ def length(e: Expr[String]): Expr[Int]        = Expr.Function("length", Vector(e
 def coalesce[V](e: Expr[Option[V]], fallback: V): Expr[V]       = Expr.Coalesce(Vector(e, Expr.Value(fallback)))
 /** `e`'s value, `fallback`'s where it is NULL (1.1, WP15). */
 def coalesce[V](e: Expr[Option[V]], fallback: Expr[V]): Expr[V] = Expr.Coalesce(Vector(e, fallback))
+/** An expression that may be NULL although its type is not optional, an aggregate over no rows above all, with
+  * `fallback` there (1.1, WP22, G5): `coalesce(sum(v.size.col), BigDecimal(0))`.
+  */
+@targetName("coalesceValue") def coalesce[V](e: Expr[V], fallback: V): Expr[V] = Expr.Coalesce(Vector(e, Expr.Value(fallback)))
+/** `coalesce` of a non-optional expression with another expression (1.1, WP22, G5). */
+@targetName("coalesceExpr") def coalesce[V](e: Expr[V], fallback: Expr[V]): Expr[V] = Expr.Coalesce(Vector(e, fallback))
 /** Texts joined (1.1, WP15): `concat(u.firstName.col, " ", u.lastName.col)`; a `String` is a bound text. NULL where one
   * of them is NULL: wrap an optional member in `coalesce`.
   */
@@ -317,6 +425,71 @@ def when[V](p: Pred, v: V): Expr.Case[V]       = Expr.Case(Vector(p -> Expr.Valu
 def tuple[A, B](a: Expr[A], b: Expr[B]): Expr[(A, B)]                               = Expr.Tuple(Vector(a, b))
 def tuple[A, B, C](a: Expr[A], b: Expr[B], c: Expr[C]): Expr[(A, B, C)]             = Expr.Tuple(Vector(a, b, c))
 def tuple[A, B, C, D](a: Expr[A], b: Expr[B], c: Expr[C], d: Expr[D]): Expr[(A, B, C, D)] = Expr.Tuple(Vector(a, b, c, d))
+// wider rows (1.1, WP22, G2): a projection decodes any width
+def tuple[A, B, C, D, E](a: Expr[A], b: Expr[B], c: Expr[C], d: Expr[D], e: Expr[E]): Expr[(A, B, C, D, E)] =
+  Expr.Tuple(Vector(a, b, c, d, e))
+def tuple[A, B, C, D, E, F](a: Expr[A], b: Expr[B], c: Expr[C], d: Expr[D], e: Expr[E], f: Expr[F]): Expr[(A, B, C, D, E, F)] =
+  Expr.Tuple(Vector(a, b, c, d, e, f))
+def tuple[A, B, C, D, E, F, G](a: Expr[A], b: Expr[B], c: Expr[C], d: Expr[D], e: Expr[E], f: Expr[F], g: Expr[G])
+    : Expr[(A, B, C, D, E, F, G)] = Expr.Tuple(Vector(a, b, c, d, e, f, g))
+def tuple[A, B, C, D, E, F, G, H](a: Expr[A], b: Expr[B], c: Expr[C], d: Expr[D], e: Expr[E], f: Expr[F], g: Expr[G],
+    h: Expr[H]): Expr[(A, B, C, D, E, F, G, H)] = Expr.Tuple(Vector(a, b, c, d, e, f, g, h))
+def tuple[A, B, C, D, E, F, G, H, I](a: Expr[A], b: Expr[B], c: Expr[C], d: Expr[D], e: Expr[E], f: Expr[F], g: Expr[G],
+    h: Expr[H], i: Expr[I]): Expr[(A, B, C, D, E, F, G, H, I)] = Expr.Tuple(Vector(a, b, c, d, e, f, g, h, i))
+def tuple[A, B, C, D, E, F, G, H, I, J](a: Expr[A], b: Expr[B], c: Expr[C], d: Expr[D], e: Expr[E], f: Expr[F],
+    g: Expr[G], h: Expr[H], i: Expr[I], j: Expr[J]): Expr[(A, B, C, D, E, F, G, H, I, J)] =
+  Expr.Tuple(Vector(a, b, c, d, e, f, g, h, i, j))
+def tuple[A, B, C, D, E, F, G, H, I, J, K](a: Expr[A], b: Expr[B], c: Expr[C], d: Expr[D], e: Expr[E], f: Expr[F],
+    g: Expr[G], h: Expr[H], i: Expr[I], j: Expr[J], k: Expr[K]): Expr[(A, B, C, D, E, F, G, H, I, J, K)] =
+  Expr.Tuple(Vector(a, b, c, d, e, f, g, h, i, j, k))
+def tuple[A, B, C, D, E, F, G, H, I, J, K, L](a: Expr[A], b: Expr[B], c: Expr[C], d: Expr[D], e: Expr[E], f: Expr[F],
+    g: Expr[G], h: Expr[H], i: Expr[I], j: Expr[J], k: Expr[K], l: Expr[L]): Expr[(A, B, C, D, E, F, G, H, I, J, K, L)] =
+  Expr.Tuple(Vector(a, b, c, d, e, f, g, h, i, j, k, l))
+
+// ---- dates and times (1.1, WP22, G1) -------------------------------------------------------------------------------
+
+/** A type whose values are points in time a query can take apart: `LocalDate`, `LocalDateTime`, `Instant`, or an
+  * `Option` of one (1.1, WP22, G1).
+  */
+sealed trait Dated[V]
+object Dated:
+  given date: Dated[java.time.LocalDate]                     = null
+  given dateTime: Dated[java.time.LocalDateTime]             = null
+  given instant: Dated[java.time.Instant]                    = null
+  given optionalDate: Dated[Option[java.time.LocalDate]]         = null
+  given optionalDateTime: Dated[Option[java.time.LocalDateTime]] = null
+  given optionalInstant: Dated[Option[java.time.Instant]]        = null
+
+/** The year (1.1, WP22, G1); an instant's in UTC. NULL where `e` is. */
+def year[V](e: Expr[V])(using Dated[V]): Expr[Int]   = Expr.DatePart("year", e)
+/** The month, 1 to 12 (1.1, WP22, G1). */
+def month[V](e: Expr[V])(using Dated[V]): Expr[Int]  = Expr.DatePart("month", e)
+/** The day of the month, 1 to 31 (1.1, WP22, G1). */
+def day[V](e: Expr[V])(using Dated[V]): Expr[Int]    = Expr.DatePart("day", e)
+/** The hour, 0 to 23 (1.1, WP22, G1); a date's is 0. */
+def hour[V](e: Expr[V])(using Dated[V]): Expr[Int]   = Expr.DatePart("hour", e)
+/** The minute, 0 to 59 (1.1, WP22, G1). */
+def minute[V](e: Expr[V])(using Dated[V]): Expr[Int] = Expr.DatePart("minute", e)
+/** The whole seconds since 1970-01-01T00:00Z, the fraction cut off (1.1, WP22, G1); a date and time without a zone
+  * and a date as if in UTC.
+  */
+def epochSeconds[V](e: Expr[V])(using Dated[V]): Expr[Long] = Expr.DatePart("epoch", e)
+/** The whole seconds from `from` to `to`, each cut to its second (1.1, WP22, G1): `epochSeconds(to) - epochSeconds(from)`. */
+def secondsBetween[A, B](from: Expr[A], to: Expr[B])(using Dated[A], Dated[B]): Expr[Long] =
+  Expr.Op("-", Expr.DatePart[Long]("epoch", to), Expr.DatePart[Long]("epoch", from))
+/** The greatest of the values, NULLs left out (1.1, WP22, G1): `greatest(s.lastSeenAt.col, s.endedAt.col)`. */
+def greatest[V](first: Expr[V], more: (Expr[V] | Expr[Option[V]])*): Expr[V] = Expr.Extreme(greatest = true, first +: more.toVector)
+/** The least of the values, NULLs left out (1.1, WP22, G1). */
+def least[V](first: Expr[V], more: (Expr[V] | Expr[Option[V]])*): Expr[V]    = Expr.Extreme(greatest = false, first +: more.toVector)
+
+// ---- text similarity (1.1, WP22, G9) -------------------------------------------------------------------------------
+
+/** How alike two texts are, 0 to 1, by trigrams (1.1, WP22, G9): PostgreSQL's `pg_trgm`, which the database must have;
+  * SQLite refuses it. `where(u => similarity(lower(u.nickName.col), name) >= 0.3)`.
+  */
+def similarity(a: Expr[String], b: String): Expr[Double] = Expr.Similarity(a, Expr.Value(b))
+/** `similarity` of two expressions (1.1, WP22, G9). */
+def similarity(a: Expr[String], b: Expr[String]): Expr[Double] = Expr.Similarity(a, b)
 
 // ---- window functions (7.3, 1.1, D3) -------------------------------------------------------------------------------
 

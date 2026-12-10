@@ -1,0 +1,35 @@
+PostgreSQL, existsIn, a self-correlation:
+  select json_build_array(r."id", r."version", r."session", r."number", r."path", r."started_at", r."ended_at", r."day", r."at", r."amount")::text from "wp22_visit" r where not (exists (select 1 from "wp22_visit" j1 where (j1."session" = r."session" and j1."number" > r."number")))
+
+PostgreSQL, existsIn over another root, or:
+  select json_build_array(r."id", r."version", r."session", r."number", r."path", r."started_at", r."ended_at", r."day", r."at", r."amount")::text from "wp22_visit" r where (r."path" = $1::text or exists (select 1 from "wp22_report" j1 where (j1."visit_id" = r."id" and j1."resolved" = $2::bool)))
+
+PostgreSQL, elements in a projection:
+  select json_build_array(r."slug", j2."slug", j3."label")::text from "wp22_post" r join "wp22_post_tags" j1 on j1."w22_post_id" = r."id" join "wp22_tag" j2 on j2."id" = j1."tags_id" join "wp22_line" j3 on j3."w22_post_id" = r."id"
+
+PostgreSQL, languages:
+  select json_build_array(array(select jsonb_object_keys(r."title") order by 1), r."title")::text from "wp22_post" r
+
+PostgreSQL, inSomeLocale and includesText:
+  select json_build_array(r."id", r."version", r."slug", coalesce(r."title" ->> __ORM_LOCALE__, r."title" ->> 'en', r."title" ->> 'de', (select e.value from jsonb_each_text(r."title") e order by e.key limit 1)), coalesce(r."teaser" ->> __ORM_LOCALE__, r."teaser" ->> 'en', r."teaser" ->> 'de', (select e.value from jsonb_each_text(r."teaser") e order by e.key limit 1)))::text from "wp22_post" r where exists (select 1 from jsonb_each_text(r."title") j1 where j1.value like $1::text escape '\')
+
+PostgreSQL, dates:
+  select json_build_array(extract(year from (r."started_at" at time zone 'UTC'))::int4, extract(month from r."day")::int4, extract(hour from r."at")::int4, (floor(extract(epoch from greatest(r."started_at", r."ended_at")))::int8 - floor(extract(epoch from r."started_at"))::int8))::text from "wp22_visit" r
+
+SQLite, existsIn, a self-correlation:
+  select json_array(r."id", r."version", r."session", r."number", r."path", r."started_at", r."ended_at", r."day", r."at", r."amount") from "wp22_visit" r where not (exists (select 1 from "wp22_visit" j1 where (j1."session" = r."session" and j1."number" > r."number")))
+
+SQLite, existsIn over another root, or:
+  select json_array(r."id", r."version", r."session", r."number", r."path", r."started_at", r."ended_at", r."day", r."at", r."amount") from "wp22_visit" r where (r."path" = ?1 or exists (select 1 from "wp22_report" j1 where (j1."visit_id" = r."id" and j1."resolved" = cast(?2 as integer))))
+
+SQLite, elements in a projection:
+  select json_array(r."slug", j2."slug", j3."label") from "wp22_post" r join "wp22_post_tags" j1 on j1."w22_post_id" = r."id" join "wp22_tag" j2 on j2."id" = j1."tags_id" join "wp22_line" j3 on j3."w22_post_id" = r."id"
+
+SQLite, languages:
+  select json_array(json((select json_group_array(k.key) from (select key from json_each(r."title") order by key) k)), json(r."title")) from "wp22_post" r
+
+SQLite, inSomeLocale and includesText:
+  select json_array(r."id", r."version", r."slug", coalesce((r."title" ->> ('$."' || __ORM_LOCALE__ || '"')), (r."title" ->> '$."en"'), (r."title" ->> '$."de"'), (select j.value from json_each(r."title") j order by j.key limit 1)), coalesce((r."teaser" ->> ('$."' || __ORM_LOCALE__ || '"')), (r."teaser" ->> '$."en"'), (r."teaser" ->> '$."de"'), (select j.value from json_each(r."teaser") j order by j.key limit 1))) from "wp22_post" r where exists (select 1 from json_each(r."title") j1 where j1.value like ?1 escape '\')
+
+SQLite, dates:
+  select json_array(cast(strftime('%Y', r."started_at") as integer), cast(strftime('%m', r."day") as integer), cast(strftime('%H', r."at") as integer), (cast(strftime('%s', max(coalesce(r."started_at", r."ended_at"), coalesce(r."ended_at", r."started_at"))) as integer) - cast(strftime('%s', r."started_at") as integer))) from "wp22_visit" r

@@ -111,6 +111,11 @@ trait QueryCompiler:
   /** A bulk delete of the matching elements of an owned set, the versions of their roots raised (1.1, WP15, D-S5). */
   def elementDelete(collection: CollectionMapping, preds: Seq[Pred]): Vector[Compiled] =
     throw new UnsupportedOperationException(s"${getClass.getName} has no element statements (1.1)")
+  /** `select 1` of a row of `table` whose `column` names `id`, with the tenant's condition where `tenant` (1.1, WP22,
+    * G10): `Session.isReferenced`. New in 1.1, so concrete here.
+    */
+  def probe(table: String, column: String, tenant: Boolean, id: String): Compiled =
+    throw new UnsupportedOperationException(s"${getClass.getName} has no probe (1.1)")
   /** The row of a joined query (`Query2`): the two sources' rows as one JSON array, in the dialect's function (1.1). */
   def pairRow(a: String, b: String): String = s"json_build_array($a, $b)"
   /** The roots a locking query locks (1.1, WP15): `<id>:<version>` per row in the query's order, the root rows locked by
