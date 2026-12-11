@@ -49,10 +49,12 @@ object Sqlite:
 
   /** A localized column read in the session's exact locale, then in `languages` in turn, then in the first language
     * the value has in key order (8.2, D-I3). */
-  def localizedRead(column: String, languages: Seq[String]): String =
+  def localizedRead(column: String, languages: Seq[String], required: Boolean = false): String =
     ((s"($column ->> ('$$.\"' || ${Statements.Locale} || '\"'))" +:
       languages.map(l => s"($column ->> '$$.${SqliteStatements.label(l)}')")) :+
-      s"(select j.value from json_each($column) j order by j.key limit 1)").mkString("coalesce(", ", ", ")")
+      s"(select j.value from json_each($column) j order by j.key limit 1)")
+      .++(if required then Seq("''") else Nil)
+      .mkString("coalesce(", ", ", ")")
 
   /** The statements that create `schema` in an empty database: each table with its keys, its foreign keys (SQLite adds
     * none later) and its checks, then the indexes. Left out, and so stated: the deferrable unique key of a list's

@@ -20,7 +20,8 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
 
   /** A column's value in a row: a localized one in the session's locale, falling back through the database's (8.2). */
   private def value(alias: String, c: ColumnMapping): String =
-    if c.localized then Statements.localizedRead(s"$alias.${c.quoted}", Statements.languages(c, locales)) else s"$alias.${c.quoted}"
+    if c.localized then Statements.localizedRead(s"$alias.${c.quoted}", Statements.languages(c, locales), !c.codec.nullable)
+    else s"$alias.${c.quoted}"
 
   /** A column's new value from a recordset `x`, for an insert. A localized column's field is `jsonb`: a string is the
     * session's locale's value, an object every locale's (the editor, WP2). */
@@ -329,9 +330,16 @@ object Statements:
 
   /** A localized column read in the session's exact locale, then in `languages` in turn, then in the first language
     * the value has in key order (8.2, D-I3). */
-  def localizedRead(column: String, languages: Seq[String]): String =
+  def localizedRead(column: String, languages: Seq[String]): String = localizedRead(column, languages, required = false)
+
+  /** The same; for a member that is `required` (not optional) the empty text where no language has a value, as a row
+    * of `I18nMigration.emptyObjects` holds (`{}`, F-W18-6), so that its codec never meets null.
+    */
+  def localizedRead(column: String, languages: Seq[String], required: Boolean): String =
     ((s"$column ->> $Locale" +: languages.map(l => s"$column ->> '${l.replace("'", "''")}'")) :+
-      s"(select e.value from jsonb_each_text($column) e order by e.key limit 1)").mkString("coalesce(", ", ", ")")
+      s"(select e.value from jsonb_each_text($column) e order by e.key limit 1)")
+      .++(if required then Seq("''") else Nil)
+      .mkString("coalesce(", ", ", ")")
 
   /** The languages a localized column is read in after the session's exact locale (D-I3). */
   def languages(c: ColumnMapping, locales: Seq[String]): Seq[String] = (c.localeChain ++ locales).distinct

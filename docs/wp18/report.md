@@ -59,3 +59,8 @@ The pilot's media stand-in now uses the application's table `Core#Media` with it
   table references (`Blog#Post#Translation_Media`). `DdlBackend.releases` drops such foreign keys first on PostgreSQL
   (the tables stay for the hooks); the planner orders every foreign key's drop before the other drops of keys and
   indexes. `DdlPostgresSuite` checks it, with a hook and without.
+* **F-W18-6** (fixed, the same backup) A required localized member whose row has no language (`{}`, as
+  `I18nMigration.emptyObjects` leaves a row Hibernate had no translation for, 3,076 on the backup) read as
+  null, and its codec refused it, so every page with such a section failed. The chain of D-I3 now ends in the empty
+  text for a member that is not optional (`Statements.localizedRead(…, required)`, SQLite's too), in loads and in
+  queries; an optional one still reads `None`. `Wp2Suite` checks both databases.

@@ -45,6 +45,18 @@ class Wp2Suite extends LabSuite:
     val p = on.sessionIn(locale("de")) { val x = Poster(); x.text.set("Plakat"); Session.current.save(x); x.id.get }
     on.sessionIn(locale("it")) { val s = Session.current; val x = s.get[Poster](p); x.text.set("Manifesto"); s.save(x) }
     on.sessionIn(locale("es"))(assertEquals(Session.current.get[Poster](p).text.get, "Manifesto"))
+    // F-W18-6: no language at all, as I18nMigration.emptyObjects leaves a row Hibernate had no translation for: the
+    // required member reads as the empty text, the optional one as None, in a load and in a query
+    val none = notice(on, Seq("de" -> "leer"))
+    val emptied = on.sessionIn(locale("de")) { Session.current.query[Notice].where(x => x.text === "leer").list.size }
+    assertEquals(emptied, 1)
+    locally:
+      val c = on.source.lease()
+      try c.query(s"update \"notice\" set \"text\" = '{}'${if on.dialect.name == "postgresql" then "::jsonb" else ""} " +
+        s"where \"text\" ${if on.dialect.name == "postgresql" then "->> 'de'" else "->> '$.de'"} = 'leer'", Nil)
+      finally c.release(false)
+    assertEquals(read(on, none, "fr"), ("", None))
+    on.sessionIn(locale("fr"))(assertEquals(Session.current.query[Notice].where(x => x.text === "").list.map(_.id.get), Vector(none)))
     // queries read with the same chain
     on.sessionIn(locale("de-AT")):
       val s = Session.current

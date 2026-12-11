@@ -28,7 +28,7 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
 
   /** A column's value in a JSON row: a localized one in the session's locale (8.2), JSON text as JSON. */
   private def value(alias: String, c: ColumnMapping): String =
-    if c.localized then Sqlite.localizedRead(s"$alias.${c.quoted}", Statements.languages(c, locales))
+    if c.localized then Sqlite.localizedRead(s"$alias.${c.quoted}", Statements.languages(c, locales), !c.codec.nullable)
     else if isJson(c.codec) then s"json($alias.${c.quoted})"
     else s"$alias.${c.quoted}"
 

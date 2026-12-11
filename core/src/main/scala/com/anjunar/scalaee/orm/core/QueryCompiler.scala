@@ -67,7 +67,8 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
   /** An expression answered as text. */
   protected def asText(e: String): String = e + "::text"
   /** A localized column read in the session's locale (8.2). */
-  protected def localized(column: String, c: ColumnMapping): String = Statements.localizedRead(column, Statements.languages(c, locales))
+  protected def localized(column: String, c: ColumnMapping): String =
+    Statements.localizedRead(column, Statements.languages(c, locales), !c.codec.nullable)
   /** A localized column in exactly the locale `locale` (an SQL text expression), no fallback (WP2). */
   protected def inLocale(column: String, locale: String): String = column + " ->> " + locale
   /** A column of a row, as queries compare, order and select it. */
