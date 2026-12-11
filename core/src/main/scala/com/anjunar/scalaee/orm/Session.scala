@@ -983,7 +983,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   // ---- the exact-locale editor (WP2) ------------------------------------------------------------------------------------
 
-  private val editors = new java.util.IdentityHashMap[Entity, Translations]()
+  private val editors = new java.util.IdentityHashMap[Entity, Translations[?]]()
 
   /** The locale this session reads and writes localized members in: its scope's, else the database's first (8.2). */
   def activeLocale: String = scope.locale.orElse(db.locales.headOption).getOrElse(throw new IllegalStateException(
@@ -992,14 +992,14 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   /** The exact-locale editor of `entity`'s localized members (WP2): every language, not only the session's; written by
     * the next save of its aggregate, in the same statement. One per entity in this session.
     */
-  def translations(entity: Entity): Translations =
+  def translations[E <: Entity](entity: E): Translations[E] =
     checkOpen("translations")
     editors.get(entity) match
       case null =>
-        val t = new Translations(this, entity, mappingOf(entity), snapshotOf(entity) != null)
+        val t = new Translations[E](this, entity, mappingOf(entity), snapshotOf(entity) != null)
         editors.put(entity, t)
         t
-      case t => t
+      case t => t.asInstanceOf[Translations[E]]
 
   /** Every stored language of `entity`'s localized `columns`, by member name (one statement). */
   private[orm] def storedTranslations(m: EntityMapping, entity: Entity, columns: Vector[ColumnMapping]): Map[String, Map[String, Json]] =

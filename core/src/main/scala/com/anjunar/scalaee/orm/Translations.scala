@@ -4,6 +4,9 @@ import scala.collection.mutable
 
 import com.anjunar.scalaee.json.Json
 import com.anjunar.scalaee.orm.core.{Codec, ColumnMapping, EntityMapping}
+import com.anjunar.scalaee.property.Property
+import com.anjunar.scalaee.property.path.{PathStep, PropertyPath}
+import com.anjunar.scalaee.reflection.TypeToken
 
 /** The exact-locale editor of one entity's localized members (WP2, after `hibernate-i18n`'s editor): every language of
   * a member, not only the session's. `session.translations(entity)` answers it, one per entity and session.
@@ -13,8 +16,11 @@ import com.anjunar.scalaee.orm.core.{Codec, ColumnMapping, EntityMapping}
   * save of the entity's aggregate, which writes the member's every language in the same statement, under the
   * aggregate's version (D-I1, D-I2). Values are of the member's type (for an `Option` member its element). The stored
   * languages are read with one statement the first time they are asked for; a new entity has none.
+  *
+  * A member is named by a selector of the entity's class, `translations.get(_.title, "en")`, typed by the member (WP23);
+  * by its name, `get("title", "en")`, where the name comes from outside the program.
   */
-final class Translations private[orm] (session: Session, val entity: Entity, mapping: EntityMapping, loaded0: Boolean):
+final class Translations[E <: Entity] private[orm] (session: Session, val entity: E, mapping: EntityMapping, loaded0: Boolean):
   private val columns: Vector[ColumnMapping] = mapping.columns.filter(_.localized)
   private var stored: Map[String, Map[String, Json]] | Null = if loaded0 then null else Map.empty
   private val edits = mutable.LinkedHashMap.empty[String, mutable.LinkedHashMap[String, Option[Json]]]
@@ -36,6 +42,24 @@ final class Translations private[orm] (session: Session, val entity: Entity, map
         case o: Option[?] => o
         case v            => Option(v)
     else written(c).asInstanceOf[Json.Obj].fields.collectFirst { case (`locale`, j) => base(c).decode(j, null) }
+
+  /** As `get`, the member named by a selector (WP23): `get(_.title, "en")` is an `Option[String]` for a member
+    * `Property[Option[String]]` or `Property[String]`.
+    */
+  inline def get[V](inline select: E => Property[V], locale: String)(using token: TypeToken[E]): Option[Translations.Value[V]] =
+    get(Translations.nameOf(PropertyPath[E](select)), locale).asInstanceOf[Option[Translations.Value[V]]]
+
+  /** As `set`, the member named by a selector (WP23); the value is of the member's type, for an `Option` its element. */
+  inline def set[V](inline select: E => Property[V], locale: String, value: Translations.Value[V])(using token: TypeToken[E]): Unit =
+    set(Translations.nameOf(PropertyPath[E](select)), locale, value)
+
+  /** As `remove`, the member named by a selector (WP23). */
+  inline def remove[V](inline select: E => Property[V], locale: String)(using token: TypeToken[E]): Unit =
+    remove(Translations.nameOf(PropertyPath[E](select)), locale)
+
+  /** As `texts`, the member named by a selector (WP23). */
+  inline def texts[V](inline select: E => Property[V])(using token: TypeToken[E]): Map[String, String] =
+    texts(Translations.nameOf(PropertyPath[E](select)))
 
   /** Every value of `member`, by locale, as text. */
   def texts(member: String): Map[String, String] =
@@ -65,7 +89,7 @@ final class Translations private[orm] (session: Session, val entity: Entity, map
     * an entity of the same class takes its other languages, as `hibernate-i18n`'s `copyInactive`). Values this entity
     * has in locales `from` has none in stay.
     */
-  def copyInactive(from: Translations): Unit =
+  def copyInactive(from: Translations[?]): Unit =
     for c <- columns do
       val source = from.values(c.name)
       for (l, j) <- source if l != activeLocale do edit(c, l, Some(j))
@@ -126,3 +150,14 @@ final class Translations private[orm] (session: Session, val entity: Entity, map
   private def values(member: String): Map[String, Json] =
     val c = column(member)
     written(c).asInstanceOf[Json.Obj].fields.toMap
+
+object Translations:
+  /** The type of a localized member's values: the member's, for an `Option` its element. */
+  type Value[V] = V match
+    case Option[a] => a
+    case _         => V
+
+  /** The name of the member a selector names; a localized member is one of the entity itself. */
+  def nameOf(path: PropertyPath[?, ?]): String = path.steps match
+    case Seq(PathStep.Member(name)) => name
+    case _ => throw new IllegalArgumentException(s"$path: the translations name a member of the entity itself")

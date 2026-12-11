@@ -61,6 +61,10 @@ Binary compatible with 1.0 for every module 1.0 published (`sbt apiCheck`). The 
   `translations` and `inSomeLocale`; `each` in a projection's expressions; `similarity` (PostgreSQL's `pg_trgm`);
   `startsWith`, `endsWith`, `includesText` taken literally; `Database.referencesTo` and `Session.isReferenced`;
   `Database.ping` and `DdlManager.tables`, so that a server's readiness and start checks send no SQL text of their own.
+* Conditions, orders and paths from selectors outside a query (WP23): `Pred.of[T](t => …)`, `Sort.of`, `Sort.all`,
+  `Paths.of[T](_.member)` (typed by the member) and `Paths.at(path)`, so that code which builds a query's parts
+  beforehand, a search provider, names no member by a string. The translation editor takes selectors too:
+  `session.translations(post).get(_.title, "en")`, typed by the member (`Translations[E]`).
 * A read-only session's lazy load takes the current rows; a writing one reports `StaleAggregate`.
 * A client's stale version: `OrmJson.checkVersion`, 409 and 428.
 * Validation: `PropertyPath` of the violations, unique keys as violations, an empty `Ref` read as absent.

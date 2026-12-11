@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.71 · 11 December 2026 · the 1.1 release candidate (14.8)**
+**Draft 0.72 · 11 December 2026 · the 1.1 release candidate (14.8)**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -869,6 +869,14 @@ text matches (`startsWith`, `endsWith`, `includesText`, with `escape`), and the 
 and `DdlManager.tables`. Every form compiles for PostgreSQL and
 SQLite (`Wp22Suite`); `union all` and date truncation are not built.
 
+**WP23 (1.1, draft 0.72, `docs/wp23/report.md`).** Code that builds a query's parts before the query, as a search
+provider does, writes them as the query's lambdas would, and names no member by a string: `Pred.of[T](t => …)` and
+`Sort.of[T](t => …)` are a condition and an order key of a lambda of their own (one clause each), `Sort.all` several
+keys of one lambda, `Paths.of[T](_.member)` a member's path at the root, typed by the member, and `Paths.at` a
+selector's `PropertyPath` at the root; paths at the root may share a clause. `Paths.named` stays for names that arrive
+at run time. The translation editor (WP2) is a `Translations[E]` and names a localized member by a selector too,
+`translations.get(_.title, "en")` (`Wp23Suite`, PostgreSQL and SQLite).
+
 ---
 
 ## 8. Tenant, locale, validation, events
@@ -1590,7 +1598,7 @@ the reports under `docs/`), WP18 on the laboratory only. In short (`CHANGELOG.md
 Node.js and in the browser (14.4, 14.5); the DDL manager with the move from Hibernate (14.6); queries, i18n, link
 tables, codecs, deferred values, keys and columns, callbacks, locks (WP1, WP2, WP11 to WP15, WP19); `@Owner` and JSON
 references (WP6, WP7, 14.3); transactions and the unit of work with the servlet, CDI and JAX-RS (WP10, A-O14, WP21);
-validation paths (WP8, F-C4-8); G2 through the web stack (WP5); the query language's coverage of the stack's SQL (WP22, draft 0.71). The modules of 1.0 are binary compatible with 1.0
+validation paths (WP8, F-C4-8); G2 through the web stack (WP5); the query language's coverage of the stack's SQL (WP22, draft 0.71) and its parts from selectors (WP23, draft 0.72). The modules of 1.0 are binary compatible with 1.0
 (`apiCheck`). The release is the owner's: `docs/release-1.1.md` lists the gates as passed, what must come first (ORM
 1.0.0, the siblings at 1.1.0) and the steps.
 
@@ -1747,6 +1755,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
 | 0.70 | 2026-12-09 | F-C4-12: `StaleProblemsMapper`'s `@Inject` constructor without parameters; the ORM's beans checked by the CDI validator (`docs/ao14/report.md`) |
+| 0.72 | 2026-12-11 | WP23: conditions, orders and paths from selectors outside a query, `Pred.of`, `Sort.of`, `Sort.all`, `Paths.of`, `Paths.at`; the translation editor by selectors (7.3, 14.8, `docs/wp23/report.md`); header |
 | 0.71 | 2026-12-11 | WP22: the query language covers the stack's SQL, G1 to G11 but G8 (7.3, 14.8, `docs/wp22/report.md`); header |
 | 0.69 | 2026-12-09 | F-C4-13: `includesAnyId`, `includesAllIds`; the `@Owner` pointer checked right after `add` in every case, a new root no session met needs `track` (`docs/wp11/report.md`, `docs/wp6/report.md`) |
 | 0.68 | 2026-12-09 | F-C4-12a: the tenant's filtering CTEs of `rows(sql"…".from[T])` as `not materialized` (`docs/wp1/report.md`) |

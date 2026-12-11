@@ -119,6 +119,12 @@ sealed trait Pred:
   def unary_! : Pred        = Pred.Not(this)
 
 object Pred:
+  /** A condition written outside a query as its `where` lambda would be (1.1, WP23): a search provider's
+    * `Pred.of[Ticket](_.status === status)`, added later with `withPred` or `deleteMatching`. The lambda is one clause
+    * with a scope of its own; its paths start at the root of the query the condition is added to.
+    */
+  inline def of[T](inline body: T => Pred): Pred = PathCapture.rooted1[T, Pred](body)
+
   final case class Cmp(left: Expr[?], op: String, right: Expr[?]) extends Pred
   final case class Like(e: Expr[String], pattern: String, caseInsensitive: Boolean) extends Pred
   final case class IsNull(e: Expr[?], negated: Boolean) extends Pred
@@ -155,6 +161,20 @@ object Pred:
 /** An order key. */
 final case class Sort(e: Expr[?], ascending: Boolean)
 
+object Sort:
+  /** An order key written outside a query as its `orderBy` lambda would be (1.1, WP23): `Sort.of[Post](_.created.desc)`,
+    * added later with `withSort`.
+    */
+  inline def of[T](inline body: T => Sort): Sort = PathCapture.rooted1[T, Sort](body)
+
+  /** Several order keys of one lambda (1.1, WP23), a search's default order: `Sort.all[Post](p => Seq(p.created.desc,
+    * p.id.asc))`.
+    */
+  inline def all[T](inline body: T => Seq[Sort]): Seq[Sort] = PathCapture.rooted1[T, Seq[Sort]](body)
+
+  /** As the companion the compiler wrote for 1.0, which TASTy-MiMa holds 1.1 to. */
+  override def toString: String = "Sort"
+
 /** One assignment of a bulk update (7.3): a value, or since 1.1 (WP15, D-S5) an expression over the row's columns,
   * `set(o => o.stock := o.stock.col - 1)`.
   */
@@ -167,14 +187,29 @@ final case class Assign(target: Expr.Path[?], value: Any)
 final class SubQuery[V] private[orm] (private[orm] val root: com.anjunar.scalaee.reflection.ClassDescriptor[?],
                                       private[orm] val preds: Vector[Pred])
 
-/** Paths from members' names (1.1, WP15, D-S5), for code that builds conditions at run time, as the stack's search
-  * providers do: `query.withPred(Paths.named[User, String]("nickName").like("%a%"))`. The names are members of the
-  * root, then of embedded classes or owned to-one entities on the way; an unknown name fails when the query compiles.
-  * A named path may sit beside the lambda's paths of one clause.
+/** Paths at a query's root that no lambda of the query names (1.1, WP15, D-S5; WP23): from a selector, `Paths.of[User](_.nickName)`,
+  * whose members the compiler checks, or from a name that arrives at run time, `Paths.named[User, String]("nickName")`,
+  * which only the query's compilation checks. The members are members of the root, then of embedded classes or owned
+  * to-one entities on the way. Such a path may sit beside the lambda's paths of one clause.
   */
 object Paths:
   /** The scope of every named path: no lambda's, so the compiler takes it at the query's root. */
   val scope: PathScope = new PathScope
+
+  /** The path a selector names, at the query's root (1.1, WP23): `Paths.of[Post](_.publishedAt)` is an
+    * `Expr[Instant]`. The capture protocol names the members as a query's lambda does, so a misspelt member does not
+    * compile. Selectors whose members a request names at run time, a search's sortable members, are
+    * `PropertyPath.all` given to `at`.
+    */
+  inline def of[T]: Of[T] = new Of[T]
+
+  /** `Paths.of[T]` waiting for its selector, so that the member's type is inferred. */
+  final class Of[T]:
+    inline def apply[V](inline select: T => Property[V]): Expr[V] =
+      at(PathCapture.rooted1[T, Captured[V]](t => PathCapture.path[V](select(t))).path)
+
+  /** A path at the query's root (1.1, WP23): a selector's, `Paths.at(PropertyPath[Post](_.slug))`. */
+  def at[V](path: PropertyPath[?, V]): Expr[V] = Expr.Path(Captured(scope, 0, path))
   def named[T, V](members: String*)(using t: com.anjunar.scalaee.reflection.TypeToken[T]): Expr[V] =
     if members.isEmpty then throw new IllegalArgumentException("a named path needs at least one member")
     Expr.Path(Captured(scope, 0, PropertyPath.fromSteps[T](t, members.map(PathStep.Member(_))*).asInstanceOf[PropertyPath[?, V]]))
