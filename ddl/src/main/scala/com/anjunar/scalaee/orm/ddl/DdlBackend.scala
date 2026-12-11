@@ -59,18 +59,20 @@ object PostgresDdl extends DdlBackend:
     SchemaDef(model.tables.map(t => t.copy(columns = t.columns.map(col => col.copy(sqlType = Schema.canonical(col.sqlType))))))
 
   /** A table dropped after the hooks keeps its foreign keys until then; PostgreSQL refuses to drop a key or an index one
-    * of them stands on (2BP01), as Hibernate's translation tables stand on their entity's `(id, tenant)` key
-    * (F-W18-5). Such a foreign key goes first; the table itself stays for the hooks to read.
+    * of them stands on (2BP01), as Hibernate's translation tables stand on their entity's `(id, tenant)` key, and a
+    * table another dropped table still references (F-W18-5). Such a foreign key goes first; the table itself stays for
+    * the hooks to read.
     */
   override def releases(early: Vector[Op], late: Vector[Op], previous: SchemaDef): Vector[String] =
     def key(t: String, name: String) =
       previous.table(t).exists(_.constraints.exists(k => k.name == name && k.kind != ConstraintKind.ForeignKey))
+    val dropped = late.collect { case Op.DropTable(t) => t }
     val keyed = early.collect {
       case Op.DropConstraint(t, k) if key(t, k) => t
       case Op.DropIndex(t, _)                   => t
-    }.toSet
+    }.toSet ++ dropped
     for
-      table <- late.collect { case Op.DropTable(t) => t }
+      table <- dropped
       t     <- previous.table(table).toVector
       k     <- t.constraints if k.kind == ConstraintKind.ForeignKey && k.references.exists(keyed)
     yield s"alter table ${quote(table)} drop constraint ${quote(k.name)}"

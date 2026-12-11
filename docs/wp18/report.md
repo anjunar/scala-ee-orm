@@ -55,6 +55,7 @@ The pilot's media stand-in now uses the application's table `Core#Media` with it
   move, and every table it leaves needs `drop:`. Rehearse the full schema on a copy with data (E2) before production.
 * **F-W18-5** (fixed, found on the stack's backup of 2026-12-11) A key the move drops before the hooks can carry a
   foreign key of a table it drops after them: `hibernate-i18n`'s translation tables reference their entity's
-  `(id, tenant)` key, and PostgreSQL refuses the key's drop (2BP01). `DdlBackend.releases` drops such foreign keys
-  first on PostgreSQL (the table stays for the hooks); the planner orders every foreign key's drop before the other
-  drops of keys and indexes. `DdlPostgresSuite` checks both, with a hook and without.
+  `(id, tenant)` key, and PostgreSQL refuses the key's drop (2BP01); so it refuses a dropped table that another dropped
+  table references (`Blog#Post#Translation_Media`). `DdlBackend.releases` drops such foreign keys first on PostgreSQL
+  (the tables stay for the hooks); the planner orders every foreign key's drop before the other drops of keys and
+  indexes. `DdlPostgresSuite` checks it, with a hook and without.

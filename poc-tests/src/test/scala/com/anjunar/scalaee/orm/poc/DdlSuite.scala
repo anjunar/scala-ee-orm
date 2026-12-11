@@ -156,7 +156,7 @@ class DdlPostgresSuite extends DdlCases:
   override def beforeAll(): Unit = { src = new JdbcSource(url); database = new Database(src) }
   override def afterAll(): Unit = src.close()
 
-  test("F-W18-5: a key a dropped table's foreign key stands on goes after that foreign key"):
+  test("F-W18-5: a key or a table a dropped table's foreign key stands on goes after that foreign key"):
     // a schema of its own, so that adoptLive sees only these tables
     sql("drop schema if exists ddl_release cascade"); sql("create schema ddl_release")
     val scoped = new JdbcSource(url + "&currentSchema=ddl_release")
@@ -165,21 +165,25 @@ class DdlPostgresSuite extends DdlCases:
       def run(text: String): Vector[String | Null] = { val c = scoped.lease(); try c.query(text, Nil) finally c.release(false) }
       val v1 = Reflection.of[NoteV1]
       val m  = new DdlManager(db2, backend)
-      val approved = MigrationOptions(approvals = Set("drop:ddl_note_tr"))
+      val approved = MigrationOptions(approvals = Set("drop:ddl_note_tr", "drop:ddl_note_tr_media"))
       // with a hook (the drops after it) and without (one sequence of statements)
       for hooks <- Seq(Seq(Hook("read-tr", "1", ctx => ctx.execute("select count(*) from ddl_note_tr"))), Nil) do
-        run("drop table if exists ddl_note_tr"); run("drop table if exists ddl_note"); run(s"drop table if exists ${DdlManager.History}")
+        run("drop table if exists ddl_note_tr_media"); run("drop table if exists ddl_note_tr"); run("drop table if exists ddl_note"); run(s"drop table if exists ${DdlManager.History}")
         assertEquals(m.migrate(v1).status, MigrationStatus.Created)
         run(s"drop table ${DdlManager.History}")
         // Hibernate's shape: a translation table whose key stands on its entity's (id, stamp), a key the model has not
         run("alter table ddl_note add constraint ddl_note_id_stamp_key unique (id, stamp)")
         run("create table ddl_note_tr (note_id uuid not null, stamp integer not null, title text, " +
           "constraint ddl_note_tr_fkey foreign key (note_id, stamp) references ddl_note (id, stamp))")
+        // and a table that references it, dropped after it in the plan's order of names
+        run("alter table ddl_note_tr add column id uuid primary key")
+        run("create table ddl_note_tr_media (tr_id uuid not null constraint ddl_note_tr_media_fkey references ddl_note_tr (id))")
         m.adoptLive()
         val options = approved.copy(hooks = hooks)
         val text    = m.preview(options, v1).statements.mkString("\n")
         val release = text.indexOf("drop constraint \"ddl_note_tr_fkey\"")
         assert(release >= 0 && release < text.indexOf("drop constraint \"ddl_note_id_stamp_key\""), text)
+        assert(text.indexOf("drop constraint \"ddl_note_tr_media_fkey\"") >= 0, text)
         assertEquals(m.migrate(options, v1).status, MigrationStatus.Migrated)
         assertEquals(run("select count(*)::text from information_schema.tables where table_schema = 'ddl_release' and table_name = 'ddl_note_tr'"), Vector("0"))
         assertEquals(m.migrate(v1).status, MigrationStatus.NoChange)
