@@ -172,6 +172,14 @@ final class DdlManager(db: Database, backend: DdlBackend = DdlBackend.postgresql
     try readHistory(c).map(r => (r.revision, r.fingerprint, Model.decode(r.model)))
     finally c.release(false)
 
+  /** The tables of the database's schema, the history's included (1.1, WP22): whether a database without a history is
+    * empty, before a start refuses to adopt a schema another tool left.
+    */
+  def tables(): Set[String] =
+    val c = db.source.lease()
+    try backend.tables(c)
+    finally c.release(false)
+
   /** The backfills and hooks the history records, oldest first: (revision, `backfill <id>` or `hook <id>`, checksum,
     * whether it ran; a hook in a created, adopted or discarded schema is recorded as not run).
     */

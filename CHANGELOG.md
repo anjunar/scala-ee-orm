@@ -59,7 +59,8 @@ Binary compatible with 1.0 for every module 1.0 published (`sbt apiCheck`). The 
   `root.ref`; `year`, `month`, `day`, `hour`, `minute`, `epochSeconds`, `secondsBetween`, `greatest`, `least`;
   `tuple` up to twelve items; `coalesce` of a non-optional expression; a localized member's `locales`,
   `translations` and `inSomeLocale`; `each` in a projection's expressions; `similarity` (PostgreSQL's `pg_trgm`);
-  `startsWith`, `endsWith`, `includesText` taken literally; `Database.referencesTo` and `Session.isReferenced`.
+  `startsWith`, `endsWith`, `includesText` taken literally; `Database.referencesTo` and `Session.isReferenced`;
+  `Database.ping` and `DdlManager.tables`, so that a server's readiness and start checks send no SQL text of their own.
 * A read-only session's lazy load takes the current rows; a writing one reports `StaleAggregate`.
 * A client's stale version: `OrmJson.checkVersion`, 409 and 428.
 * Validation: `PropertyPath` of the violations, unique keys as violations, an empty `Ref` read as absent.

@@ -22,6 +22,8 @@ trait Dialect:
   def bind(sql: String, params: Int): (String, Boolean, Boolean)
   /** The placeholder of the `i`th parameter (from 1) in a `sql"…"` fragment's text. */
   def placeholder(i: Int): String
+  /** The smallest statement the database answers, for `Database.ping` (1.1, WP22). */
+  def ping: String = "select 1"
   /** A select that answers each row of `select` as one JSON object of text, keyed by column name (`Session.rows`). */
   def rowsAsJson(select: String): String
   /** Ids as the one parameter of `loadRoots` and of a load step (4.2). */

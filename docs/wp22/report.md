@@ -20,6 +20,7 @@ ones the stack needs, in the query language (7.3), on PostgreSQL and SQLite.
 | G8 `union all` | not built: the stack's moderation queue is two queries merged in memory | | |
 | G9 similarity | `similarity(a, b)`, 0 to 1 | `pg_trgm`'s `similarity`; the database needs the extension | refused with a `MappingException` naming `pg_trgm` |
 | G10 references to a root | `Database.referencesTo(target, model*)`: the `ForeignKey`s of the model's aggregates that name `target`'s table (table, column, root, cascade, tenant), from the mapping; `Session.isReferenced(key, id)` | `select 1 … limit 1` | same |
+| G12 probes a server makes | `Database.ping()` (the dialect's `ping`, a failure thrown, the connection given back as broken) for a readiness check; `DdlManager.tables()`, the tables of the schema, for a start that refuses a schema another tool left | `select 1`; the catalogue | `select 1`; `sqlite_schema` |
 | G11 literal text matches | `startsWith`, `istartsWith`, `endsWith`, `includesText`, `iincludesText` on a text path or expression: `%`, `_` and `\` match themselves | `like … escape '\'`, `ilike` | `like … escape '\'`, `lower` both sides |
 
 ### `existsIn`: how the subquery tells its paths from the outer query's
@@ -60,10 +61,11 @@ the comparison inside, so no `Query.values` was added.
 
 ## Evidence
 
-* `Wp22Suite` (10 tests, PostgreSQL 19 on the laboratory and SQLite files under `target/sqlite`): correlated
+* `Wp22Suite` (11 tests, PostgreSQL 19 on the laboratory and SQLite files under `target/sqlite`): correlated
   subqueries both ways, in a projection, a self-join, literal matches with `_` and `%`; date parts of three types,
   durations with an optional end, a month report with sums of `case` and `coalesce` (G5), ten columns; languages,
   translations, `inSomeLocale`, elements of a link table and of an owned list in projections, and `each` refused in
-  `where`; similarity on PostgreSQL and its refusal on SQLite; `referencesTo` and `isReferenced`.
+  `where`; similarity on PostgreSQL and its refusal on SQLite; `referencesTo` and `isReferenced`; `ping` and
+  `DdlManager.tables` on both, and a ping that cannot reach a server throws.
 * `docs/wp22/evidence/statements.txt`: the statements of six queries on both databases, written by the suite's last test.
 * `sbt apiCheck`: the 1.0 modules stay compatible with 1.0 (new cases of `Expr` and `Pred`, new methods only).

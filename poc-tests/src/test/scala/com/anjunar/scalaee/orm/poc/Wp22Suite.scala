@@ -225,6 +225,19 @@ class Wp22Suite extends LabSuite:
   test("the same on SQLite"):
     sqlite("references")(references)
 
+  /** The probes a server needs without SQL text of its own: the database answers, and which tables it has. */
+  private def probes(d: Database, backend: com.anjunar.scalaee.orm.ddl.DdlBackend): Unit =
+    d.ping()
+    d.recreateSchema(model*)
+    val tables = new com.anjunar.scalaee.orm.ddl.DdlManager(d, backend).tables()
+    assert(model.map(r => d.mappingOf(r).table).forall(tables), tables)
+
+  test("ping and the tables, on PostgreSQL and SQLite"):
+    probes(db, com.anjunar.scalaee.orm.ddl.DdlBackend.postgresql)
+    sqlite("probes")(probes(_, Sqlite.ddl))
+    // a database that cannot answer: the ping throws
+    intercept[Throwable](new Database(new com.anjunar.scalaee.orm.jdbc.JdbcSource("jdbc:postgresql://127.0.0.1:1/none")).ping())
+
   test("the statements, for the report (docs/wp22/evidence/statements.txt)"):
     def statements(d: Database): Vector[(String, String)] =
       d.recreateSchema(model*)

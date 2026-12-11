@@ -134,6 +134,17 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
     yield ForeignKey(r.descriptor, t, c.columns.last, table, c.cascade, td.columns.exists(_.name == Statements.TenantColumn), c.source)
     keys.distinctBy(k => (k.table, k.column)).toVector
 
+  /** Whether the database answers (1.1, WP22): a connection of the source runs the dialect's `ping`; a failure is
+    * thrown and the connection given back as broken. For a readiness check, so that an application sends no SQL text.
+    */
+  def ping(): Unit =
+    val c      = source.lease()
+    var broken = true
+    try
+      c.query(dialect.ping, Nil)
+      broken = false
+    finally c.release(broken)
+
   /** Creates the schema of `roots` afresh, for laboratories and tests: drops their tables first, with their data. */
   def recreateSchema(roots: ClassDescriptor[?]*): Unit =
     val s = schema(roots*)

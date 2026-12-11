@@ -865,7 +865,8 @@ witness path captured with the condition; `c.ref`), dates and times (`year` to `
 expression (an aggregate over no rows), the languages of a localized member (`locales`, `translations`,
 `inSomeLocale`), `each` in a projection's expressions as joins, `similarity` (`pg_trgm`; SQLite refuses it), literal
 text matches (`startsWith`, `endsWith`, `includesText`, with `escape`), and the mapping's foreign keys into a table
-(`Database.referencesTo`, `Session.isReferenced`) instead of the catalogue. Every form compiles for PostgreSQL and
+(`Database.referencesTo`, `Session.isReferenced`) instead of the catalogue; a server's probes are `Database.ping`
+and `DdlManager.tables`. Every form compiles for PostgreSQL and
 SQLite (`Wp22Suite`); `union all` and date truncation are not built.
 
 ---
