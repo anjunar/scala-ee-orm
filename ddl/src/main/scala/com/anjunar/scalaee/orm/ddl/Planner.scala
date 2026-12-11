@@ -110,7 +110,7 @@ object Planner:
     val tableRename = (for (k, t) <- after; p <- before.get(k) if p.name != t.name yield p.name -> t.name).toMap
     def renamedTable(n: String): String = tableRename.getOrElse(n, n)
 
-    val dropsK, renames, creates, adds, types, nulls, defaults, addK, addFk, idx, dropsC, dropsT =
+    val dropsFk, dropsK, renames, creates, adds, types, nulls, defaults, addK, addFk, idx, dropsC, dropsT =
       Vector.newBuilder[Op]
 
     for (k, t) <- after.toVector.sortBy(_._2.name) do
@@ -148,6 +148,7 @@ object Planner:
               val same = t.constraints.exists(k => k.kind == ConstraintKind.PrimaryKey && k.columns.sorted == x.columns.map(col).sorted)
               if same then dropsK += Op.DropConstraint(t.name, x.name)
               else refusals += Refusal(s"${t.name}.${x.name}", "the primary key changes (14.6)")
+            else if x.kind == ConstraintKind.ForeignKey then dropsFk += Op.DropConstraint(t.name, x.name)
             else dropsK += Op.DropConstraint(t.name, x.name)
           for i <- t.indexes do
             p.indexes.find(x => x.columns.map(col) == i.columns) match
@@ -156,7 +157,8 @@ object Planner:
           for x <- p.indexes if !t.indexes.exists(i => x.columns.map(col) == i.columns) do dropsK += Op.DropIndex(t.name, x.name)
     for (k, p) <- before.toVector.sortBy(_._2.name) if !after.contains(k) do dropsT += Op.DropTable(p.name)
 
-    ops ++= dropsK.result() ++= renames.result() ++= creates.result() ++= adds.result() ++= types.result() ++=
+    // foreign keys first: a key or an index another table's reference stands on goes only after the reference (F-W18-5)
+    ops ++= dropsFk.result() ++= dropsK.result() ++= renames.result() ++= creates.result() ++= adds.result() ++= types.result() ++=
       nulls.result() ++= defaults.result() ++= addK.result() ++= addFk.result() ++= idx.result() ++= dropsC.result() ++=
       dropsT.result()
     Plan(ops.result(), refusals.result())

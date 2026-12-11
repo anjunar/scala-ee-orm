@@ -271,7 +271,7 @@ final class DdlManager(db: Database, backend: DdlBackend = DdlBackend.postgresql
       Vector(s"alter table ${quote(t)} drop column ${quote(DdlManager.oldColumn(col))}") ++
         (if required(t, col) then backend.render(Vector(Op.SetNotNull(t, col)), previous, target) else Vector.empty)
     }
-    (backend.render(early, previous, target, fills) ++ convertBefore,
+    (backend.releases(early, lateOps, previous) ++ backend.render(early, previous, target, fills) ++ convertBefore,
       backend.render(filledRequired, previous, target) ++ convertAfter ++ backend.render(lateOps, previous, target))
 
   /** A plan and what carries it out: the previous model, the backfills' values, the hooks to run, the steps to record. */
@@ -386,7 +386,8 @@ final class DdlManager(db: Database, backend: DdlBackend = DdlBackend.postgresql
           val (hs, hookRecs) = hooks(ran = true)
           val backfills      = used.values.toVector.sortBy(_.id)
           val (before, after) =
-            if pending.isEmpty then (backend.render(plan.ops, previous, target, fills), Vector.empty)
+            if pending.isEmpty then
+              (backend.releases(plan.ops, plan.ops, previous) ++ backend.render(plan.ops, previous, target, fills), Vector.empty)
             else phased(plan.ops, previous, target, fills, hookFills, hookConverts)
           Decision(
             MigrationPlan(MigrationStatus.Migrated, next, fp, plan.ops, before, blockers, backfills.map(b => s"backfill ${b.id}") ++ hs,

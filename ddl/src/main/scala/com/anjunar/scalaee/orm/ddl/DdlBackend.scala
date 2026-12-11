@@ -27,6 +27,10 @@ trait DdlBackend:
   def live(c: DbConnection): SchemaDef
   /** The model as this database can show it, to compare with `live`. */
   def comparable(model: SchemaDef): SchemaDef = model
+  /** Statements before a revision's first ones (`early`, made before the hooks) for what its last ones (`late`, the
+    * drops after the hooks) would leave standing in their way: none by default (F-W18-5).
+    */
+  def releases(early: Vector[Op], late: Vector[Op], previous: SchemaDef): Vector[String] = Vector.empty
   /** Before `BEGIN`, on the migration's connection. */
   def beforeTransaction(c: DbConnection): Unit = ()
   /** Before `COMMIT`: a check that throws to roll back. */
@@ -53,6 +57,23 @@ object PostgresDdl extends DdlBackend:
 
   override def comparable(model: SchemaDef): SchemaDef =
     SchemaDef(model.tables.map(t => t.copy(columns = t.columns.map(col => col.copy(sqlType = Schema.canonical(col.sqlType))))))
+
+  /** A table dropped after the hooks keeps its foreign keys until then; PostgreSQL refuses to drop a key or an index one
+    * of them stands on (2BP01), as Hibernate's translation tables stand on their entity's `(id, tenant)` key
+    * (F-W18-5). Such a foreign key goes first; the table itself stays for the hooks to read.
+    */
+  override def releases(early: Vector[Op], late: Vector[Op], previous: SchemaDef): Vector[String] =
+    def key(t: String, name: String) =
+      previous.table(t).exists(_.constraints.exists(k => k.name == name && k.kind != ConstraintKind.ForeignKey))
+    val keyed = early.collect {
+      case Op.DropConstraint(t, k) if key(t, k) => t
+      case Op.DropIndex(t, _)                   => t
+    }.toSet
+    for
+      table <- late.collect { case Op.DropTable(t) => t }
+      t     <- previous.table(table).toVector
+      k     <- t.constraints if k.kind == ConstraintKind.ForeignKey && k.references.exists(keyed)
+    yield s"alter table ${quote(table)} drop constraint ${quote(k.name)}"
 
   /** One lock per database for the ORM's migrations (the text `ORMDDL01` as a number). */
   val lock: Option[String] = Some("select pg_advisory_xact_lock(5786352661744717873)::text")
