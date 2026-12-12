@@ -252,6 +252,11 @@ class Wp2Suite extends LabSuite:
       assertEquals(ids(n => n.text.missing("en") && n.text.defined("fr")), Set(fr))
       assertEquals(s.query[Notice].where(n => n.text.defined("de")).orderBy(n => n.text.in("de").desc).list.map(_.id.get), Vector(de, both))
       intercept[MappingException](s.query[Notice].where(n => n.version.in("de") === 1L).list)
+      // a named locale is a literal in the statement, so only a name is one (the security review's OR-1)
+      for l <- Seq("", "de' or '1'='1", "de\\", "de\"", "de ch", "dé", "de;") do
+        intercept[IllegalArgumentException](s.query[Notice].where(n => n.text.in(l) === "x").list)
+      for l <- Seq("de-CH", "de_CH", "zh-Hant-TW", "es-419") do
+        assertEquals(s.query[Notice].where(n => n.text.in(l) === "x").count, 0L)
     on.sessionIn(locale("de")):
       assertEquals(Session.current.query[Notice].where(n => n.text.exact === "Nur deutsch").count, 1L)
 

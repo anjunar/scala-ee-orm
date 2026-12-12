@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.72 · 11 December 2026 · the 1.1 release candidate (14.8)**
+**Draft 0.73 · 12 December 2026 · the 1.1 release candidate (14.8)**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -847,7 +847,7 @@ remain a baseline. AP0 G4 must establish the new implementation's behaviour and 
 | Whole aggregates | `query[T].where(…).orderBy(…).limit(…).list`, also `one`, `option`, `count`, `exists`; collections load on access (4.2) |
 | Rows | `select` of properties and expressions, into tuples or a case class |
 | Joins | Explicit, along references, or on any predicate; `exists` over an owned collection |
-| Paging | Keyset on a total order by default; offset where a page number is asked for; `count` as a second statement |
+| Paging | Keyset on a total order by default; offset where a page number is asked for; `count` as a second statement. The cursor comes back from a client, so its values are parameters, and text that no page of the query gave is an `IllegalArgumentException`, a web application's 400, not a failed cast or a database error (E-O45) |
 | PostgreSQL itself | Functions and operators as typed expressions (`similarity`, `ilike`, array and `jsonb` operators, `distinct on`, window functions, CTEs) |
 | Anything else | `sql"…"` with bound parameters and a typed result, composable with DSL expressions |
 | Bulk change | `update[T].set(…).where(…)`, `delete[T].where(…)`: on a root table the version is bumped; loaded instances are not touched and say so by a stale save |
@@ -905,6 +905,9 @@ locale with a fallback (`coalesce(title ->> $l, title ->> $default)`); a save wr
 expression index per locale serves search. An administrative view of all translations is `MapProperty[Locale,
 String]` over the same column. The existing table per entity stays possible as a mapping, at the price of one more
 part in each statement (Q-O8).
+
+A locale a query names itself, `n.text.in("de")`, is a literal in the statement, as the index per locale needs it. It
+may come from a request, so only letters, digits, `-` and `_` are taken, else an `IllegalArgumentException` (E-O45).
 
 **[V]** (E-O30, `docs/phase5/report.md` 2) Built as described for `String` and `Option[String]` members; the database
 names its locales in order (`Database(locales = Seq("de", "en"))`), the session its own (`SessionScope(locale = …)`, by
@@ -1702,6 +1705,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O42 | code, test | The DDL manager's remaining items (14.6): one more test in `DdlPostgresSuite` and `DdlSqliteSuite` (a backfill for nulls set not null, one for a required column, a hook with its context, a recorded hook not run again, a changed checksum blocked, a hook alone as a revision, a failing hook rolled back, hooks skipped in a new schema, the live check with a stray column); the live check found a wrong manual migration in the existing test; `ormMigrationPreview` on PostgreSQL and SQLite; 99 tests in `pocTests` and the pilot's, `ormValidate` OK, `conformanceCheck` PASS, the browser page PASS in Chromium and Firefox with the live check in the adoption | `docs/ddl/report.md` |
 | E-O43 | decision | The 1.1 plan (14.7): the owner's decisions of 2026-12-08, twelve points as recommended except D-I3, changed to "the exact locale, then `en`" | `ORM-1.1-PLAN.md` beside the repositories |
 | E-O44 | exp | An update's JSON with changed columns only against all columns (WP12b): G3's save, three alternating pairs pinned under LOADRUN.lock; the statement texts are the same, the ORM/Hibernate p50 ratio 1.42 against 1.37, so the full form stays | `wp12b/evidence/E-O44-update-shape-ab.txt` |
+| E-O45 | review, code, test | The family's security review of 2026-12-12, OR-1 and OR-2: 16 cursors no page gave, on PostgreSQL and SQLite (`Phase2Suite`); seven texts that are no locale's name (`Wp2Suite`). No way to change a statement's text was found: every value is a parameter, every name comes from the mapping | `poc-tests/src/test/`, `core/.../Queries.scala` (`Cursor`), `core/.../core/QueryCompiler.scala` (`localeLiteral`) |
 | E-O34 | decision | The owner's answer to Q-O15 on a decision card, 2026-12-08: "@Owner-Feld im Kind, in 1.1" ("Das Kind bekommt ein Besitzer-Feld, das beim Hinzufügen/Entfernen sofort gesetzt wird; braucht einen Hook in Property 1.1"), passed on by the coordinator | This document, 3.1, 14, 14.1, 14.3 |
 | E-O33 | measurement | G3-F3: the ORM page's allocation profile after the changes, by first ORM frame and by class (JFR) | `perf-alloc/report.md`, `perf-alloc/evidence/E-O33-alloc-profile-after.txt` |
 | E-O32 | measurement | G3-F3: `g3Bench` before (`9f83a7c`) and after, alternating, four runs pinned under `LOADRUN.lock`: 1.93 to 1.18 MiB per page, page median 1.19–1.24 to 1.07–1.10 of Hibernate's | `perf-alloc/report.md`, `perf-alloc/evidence/E-O32-alloc-before-after.txt` |
@@ -1756,6 +1760,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
 | 0.70 | 2026-12-09 | F-C4-12: `StaleProblemsMapper`'s `@Inject` constructor without parameters; the ORM's beans checked by the CDI validator (`docs/ao14/report.md`) |
 | 0.72 | 2026-12-11 | WP23: conditions, orders and paths from selectors outside a query, `Pred.of`, `Sort.of`, `Sort.all`, `Paths.of`, `Paths.at`; the translation editor by selectors (7.3, 14.8, `docs/wp23/report.md`); header |
+| 0.73 | 2026-12-12 | The family's security review: a cursor no page gave is an `IllegalArgumentException` (7.3), a named locale is letters, digits, `-` and `_` (8.2; E-O45); header |
 | 0.71 | 2026-12-11 | WP22: the query language covers the stack's SQL, G1 to G11 but G8 (7.3, 14.8, `docs/wp22/report.md`); header |
 | 0.69 | 2026-12-09 | F-C4-13: `includesAnyId`, `includesAllIds`; the `@Owner` pointer checked right after `add` in every case, a new root no session met needs `track` (`docs/wp11/report.md`, `docs/wp6/report.md`) |
 | 0.68 | 2026-12-09 | F-C4-12a: the tenant's filtering CTEs of `rows(sql"…".from[T])` as `not materialized` (`docs/wp1/report.md`) |

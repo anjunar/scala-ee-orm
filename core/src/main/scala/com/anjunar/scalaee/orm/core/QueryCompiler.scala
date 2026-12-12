@@ -21,6 +21,15 @@ case class Compiled(sql: String, params: Vector[String | Null])
 private[orm] final class CountingCompiled(sql: String, params: Vector[String | Null]) extends Compiled(sql, params)
 
 private[orm] object SqlQueryCompiler:
+  /** A locale a query names, as it stands in the statement: letters, digits, `-` and `_`, as in `de`, `de-CH` and
+    * `de_CH`, else an `IllegalArgumentException`. It may come from a request, and a literal is safe only as far as the
+    * database reads it as this compiler does (PostgreSQL's `standard_conforming_strings`).
+    */
+  def localeLiteral(locale: String): String =
+    def plain(c: Char): Boolean = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
+    if locale.isEmpty || !locale.forall(plain) then throw new IllegalArgumentException("not a locale's name: letters, digits, '-' and '_'")
+    locale
+
   /** The codec of a bound value where no column types it (1.1, WP15: a `case` branch, `coalesce`'s fallback, `concat`). */
   def codecOfValue(v: Any): Option[Codec] = v match
     case _: String                  => Some(Codec.Text)
@@ -306,7 +315,7 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       val q = s"${col.alias}.${col.column.quoted}"
       // a named locale is a literal, the same text on both databases, so that the index per locale (WP2) serves it
       // under generic plans; the session's own is its token
-      val sql = locale.fold(inLocale(q, Statements.Locale))(l => s"($q ->> '${l.replace("'", "''")}')")
+      val sql = locale.fold(inLocale(q, Statements.Locale))(l => s"($q ->> '${SqlQueryCompiler.localeLiteral(l)}')")
       (sql, Some(col.column.codec))
     case Expr.Value(v) =>
       val codec = typeOf.orElse(SqlQueryCompiler.codecOfValue(v))

@@ -185,6 +185,21 @@ class Phase2Suite extends LabSuite:
       assertEquals(all, q.list.map(_.id.get), "pages in the same order as the whole list")
       intercept[MappingException](s.query[Order].orderBy(o => o.note.asc).page(5))
 
+  test("a cursor is the client's text: what no page gave is an IllegalArgumentException (the security review's OR-2)"):
+    val (c, ids) = world("Q6b", 3)
+    val id       = ids.head
+    val bad = Seq(
+      "", "{", "null", "\"x\"", "{\"a\":1}", "[]", "[\"NEW\"]", s"[\"2026-01-01T00:00:00Z\",\"$id\",1]", s"[null,\"$id\"]",
+      s"[[\"2026-01-01T00:00:00Z\"],\"$id\"]", s"[{\"a\":1},\"$id\"]", s"[\"yesterday's\",\"$id\"]", s"[true,\"$id\"]",
+      s"[\"294277-01-01T00:00:00Z\",\"$id\"]", "[\"2026-01-01T00:00:00Z\",\"1' or '1'='1\"]", "[\"2026-01-01T00:00:00Z\",7]"
+    )
+    for cursor <- bad do
+      val e = intercept[IllegalArgumentException](db.session(Session.current.query[Order].where(o => o.customer.is(c)).orderBy(o => o.createdAt.asc).page(2, Some(cursor))))
+      assert(e.getMessage.contains("cursor"), s"$cursor: ${e.getMessage}")
+    db.session:
+      val q = Session.current.query[Order].where(o => o.customer.is(c)).orderBy(o => o.createdAt.asc)
+      assertEquals(q.page(2, q.page(2).next).items.size, 1)
+
   test("bulk update bumps the version: an instance loaded before is stale; bulk delete cascades"):
     val (c, ids) = world("Q7", 4)
     db.session:

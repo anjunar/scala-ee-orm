@@ -1,6 +1,6 @@
 package com.anjunar.scalaee.orm
 
-import com.anjunar.scalaee.json.Json
+import com.anjunar.scalaee.json.{Json, JsonSyntaxException}
 import com.anjunar.scalaee.orm.core.{Compiled, EntityMapping}
 import com.anjunar.scalaee.property.Property
 import com.anjunar.scalaee.property.path.PathCapture
@@ -128,17 +128,39 @@ final class Query[T <: Root] private[orm] (private[orm] val base: QueryBase):
   def exists: Boolean = limit(1).list.nonEmpty
 
   /** A page by keyset (7.3): `size` roots after the cursor, in the query's order with the id as the last key. The next
-    * page's cursor is `None` on the last page. A cursor is opaque text, valid for the same order.
+    * page's cursor is `None` on the last page. A cursor is opaque text, valid for the same order; one that no page of
+    * this query gave is an `IllegalArgumentException`, which a web application answers with 400.
     */
   def page(size: Int, after: Option[String] = None): Page[T] =
     if base.lock.isDefined then throw new UnsupportedOperationException("page of a locking query: use limit and orderBy")
     if base.distinct.nonEmpty then throw new UnsupportedOperationException("page of a distinctOn query: its order starts with the distinct expressions, which keyset paging does not take")
-    val keys  = after.map(c => Json.parse(c).asInstanceOf[Json.Arr].elements)
+    val keys  = after.map(Cursor.keys)
     val c     = base.compiler.page(base.session.rootRow(base.mapping, "r"), base.preds, base.sorts, size + 1, keys)
-    val rows  = base.session.queryPage(base.mapping, c)
+    val rows  =
+      try base.session.queryPage(base.mapping, c)
+      catch
+        // a key that is no value of its column's type: text, a date or a number the database cannot read
+        case e: DatabaseError if after.isDefined && Cursor.notAValue(e.sqlState) =>
+          throw new IllegalArgumentException("the cursor belongs to another order", e)
     val items = rows.take(size).map(_._1.asInstanceOf[T])
     val next  = if rows.size > size then Some(Json.Arr(rows(size - 1)._2).render) else None
     new Page(items, next)
+
+/** A page's cursor as the client sends it back: anything, until it is looked at. */
+private[orm] object Cursor:
+  /** The order's values in it: an array of plain values, no nulls, as the keys of a keyset page are. */
+  def keys(text: String): Vector[Json] =
+    val json =
+      try Json.parse(text)
+      catch case e: JsonSyntaxException => throw new IllegalArgumentException("not a page's cursor", e)
+    json match
+      case Json.Arr(es) if es.forall { case _: Json.Str | _: Json.Num | _: Json.Bool => true; case _ => false } => es
+      case _ => throw new IllegalArgumentException("not a page's cursor")
+
+  /** SQLSTATE: text that is no value of the type, a date's format, a date or a number out of its range. */
+  private val NotAValue = Set("22P02", "22007", "22008", "22003")
+
+  def notAValue(sqlState: String): Boolean = NotAValue(sqlState)
 
 /** One page of a keyset query; `next` is the cursor of the following page. */
 final class Page[T](val items: Vector[T], val next: Option[String])

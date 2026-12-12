@@ -69,6 +69,14 @@ Binary compatible with 1.0 for every module 1.0 published (`sbt apiCheck`). The 
 * A client's stale version: `OrmJson.checkVersion`, 409 and 428.
 * Validation: `PropertyPath` of the violations, unique keys as violations, an empty `Ref` read as absent.
 
+### From the family's security review of 2026-12-12
+
+* `page(size, after)`: a cursor that no page of the query gave is an `IllegalArgumentException`, which a web
+  application answers with 400; it was a `ClassCastException`, a syntax error of the JSON parser or the database's
+  error, so a 500.
+* A locale a query names (`in("de")`) is letters, digits, `-` and `_`, else an `IllegalArgumentException`: it stands in
+  the statement as a literal and may come from a request.
+
 ### Tooling
 
 * Findings of `ormValidate` with source positions; `ormMigrationSettings`; the sbt plug-in tested by `scripted`.
