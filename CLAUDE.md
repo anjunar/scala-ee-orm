@@ -53,7 +53,7 @@ Everything starts from `docs/ARCHITECTURE.md`; cite its sections and ids (Q-On, 
 
 * Run sbt only from PowerShell (`sbt --server "a; b"`), never through Git Bash's `powershell.exe`.
 * A clean-build check ends every work package, before `publishLocal`: `git worktree add --detach <scratch dir outside the repo> HEAD`, there `sbt --server -batch "compile; Test/compile; g3Bench/compile; sbtScalaEeOrm/compile"` (every row, JVM and JS; its own `target`), then `sbt shutdown` there and `git worktree remove`. Never `sbt clean` here instead; the incremental build once hid a missing `override` (0ba84a8). Respect `LOADRUN.lock` for it.
-* Siblings come from `~/.ivy2/local` (master: every sibling and Reflection at 1.1.0-SNAPSHOT; the 1.0.x branch keeps its 1.0 pins). Never change their repositories.
+* Siblings come from Maven Central, every sibling and Reflection at 1.1.0 (the 1.0.x branch keeps its 1.0 pins). Never change their repositories.
 * No `lazy val` in library code; no run-time reflection (Reflection's registry only).
 * Documents and code in English; the owner writes German, answer him in German.
 * Local commits only; never push, tag, add a remote or publish without the owner. Nothing goes to Maven Central before

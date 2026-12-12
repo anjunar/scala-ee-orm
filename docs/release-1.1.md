@@ -1,7 +1,6 @@
 # Releasing 1.1.0
 
-State 2026-12-09: **ready for the owner to release.** Nothing was released: the version is still `1.1.0-SNAPSHOT`,
-there is no tag and nothing was pushed. Signing and uploading are the owner's.
+Released on 2026-12-13 (the last section). Below is the state of 2026-12-09, before the release, as it was checked then.
 
 ## What was checked on `master`
 
@@ -43,3 +42,10 @@ there is no tag and nothing was pushed. Signing and uploading are the owner's.
 
 * E2: the stack's move rehearsed on a copy of production data (WP18 ran on the laboratory only), with the owner's yes.
 * D6: Safari and a network hop for G2; G3's network hop and a quiet repeat.
+
+## 1.1.0, released on 2026-12-13
+
+The twelve members of the family were published together, on the owner's word: in a release clone the branch `1.1.x`,
+the release commit and the tag `v1.1.0`, the signed bundle from that tag, the upload as `USER_MANAGED`, and the Portal's
+release of each member after the ones it depends on. Every sibling and plug-in is named at 1.1.0. `1.1.x` goes on as
+1.1.1-SNAPSHOT and `master` as 1.2.0-SNAPSHOT, both on the siblings' releases from Maven Central; the API is compared with 1.1.0 from here on.
