@@ -1,35 +1,87 @@
 # Scala EE ORM
 
-The ORM of the Scala EE family: aggregates of property-based Scala 3 classes (Scala EE Property, Reflection) on
-PostgreSQL and SQLite. An ordinary operation is one atomic SQL statement and one round trip; the same direct-style
-`Session` runs on the JVM, in a native image, on Node.js (WebAssembly with JSPI) and, over SQLite, in the browser.
+An ORM for Scala 3 that stores aggregates of property-based classes (Scala EE Property, Reflection) in PostgreSQL and
+SQLite. An ordinary operation is one atomic SQL statement and one round trip. The same direct-style `Session` runs on
+the JVM, in a GraalVM native image, on Node.js (WebAssembly with JSPI) and, over SQLite, in the browser.
 
-The design is [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); each work package has its report under `docs/`; what each
-release brings is in [CHANGELOG.md](CHANGELOG.md).
+* **The aggregate is the unit.** A root and everything it contains are saved, versioned and deleted together.
+* **Nothing is written unless you save.** Closing a session writes nothing; `save` sends the difference to what was
+  loaded, guarded by the root's version.
+* **Collections and references load when they are first used**, in chunks.
+* **Queries are typed Scala**, captured from lambdas over the model.
 
-## A model and a session
+The ORM is a member of the [Scala EE family](https://docs.anjunar.com/en/start/family), Jakarta EE's concepts in
+Scala 3, where it stands in for Jakarta Persistence and Hibernate ORM.
+
+**Documentation: [docs.anjunar.com/en/guides/orm](https://docs.anjunar.com/en/guides/orm)**
+
+## Adding it to a build
+
+```scala
+// project/plugins.sbt
+addSbtPlugin("com.anjunar" % "sbt-scala-ee-reflection" % "1.1.0-SNAPSHOT")
+addSbtPlugin("com.anjunar" % "sbt-scala-ee-orm"        % "1.1.0-SNAPSHOT")
+
+// build.sbt
+lazy val app = project
+  .enablePlugins(ScalaEeReflectionPlugin, ScalaEeOrmPlugin)
+  .settings(
+    reflectionScope := ReflectionScope.Annotated, // Root and Entity carry @reflect, so every entity is described
+    libraryDependencies ++= Seq(
+      "com.anjunar" %% "scala-ee-orm-core"        % "1.1.0-SNAPSHOT", // Database, Session, the mapping, the query language
+      "com.anjunar" %% "scala-ee-orm-sqlite-jdbc" % "1.1.0-SNAPSHOT", // SQLite on the JVM; PostgreSQL is scala-ee-orm-jdbc
+      "com.anjunar" %% "scala-ee-orm-ddl"         % "1.1.0-SNAPSHOT"  // the DDL manager: migrations with a history
+    )
+  )
+```
+
+The ORM's plug-in adds `ormValidate`, which checks the mapping at build time without a database, and `ormVerify` and
+`ormMigrationPreview`, which compare it with one. It needs sbt 2.1 and Scala 3.9.0 or later; the family is built and
+checked on JDK 25.
+
+The ORM has no release yet, so nothing of it is on Maven Central. The branch `master` builds 1.1.0-SNAPSHOT:
+`sbt --server "publishLocal; sbtScalaEeOrm/publishLocal"` puts it into the local Ivy repository, from where its build
+takes the other members' 1.1.0-SNAPSHOT as well.
+
+## A first example
 
 ```scala
 import com.anjunar.scalaee.orm.*
+import com.anjunar.scalaee.orm.ddl.{DdlManager, MigrationOptions}
+import com.anjunar.scalaee.orm.sqlite.Sqlite
+import com.anjunar.scalaee.orm.sqlite.jdbc.SqliteJdbcSource
 import com.anjunar.scalaee.property.{ListProperty, Property}
+import com.anjunar.scalaee.reflection.Reflection
 
 @Table("orders")
-final class Order extends Root:                       // a root: id, version, its own table
-  @Required val customer = Property(Ref.empty[Customer]) // a reference to another aggregate, NOT NULL
-  val status = Property(Status.Open)
-  val lines  = ListProperty[OrderLine]()              // owned: saved, loaded and deleted with the order
+final class Order extends Root:             // a root: id, version, its own table
+  val customer = Property("")
+  val lines    = ListProperty[OrderLine]()  // owned: saved, loaded and deleted with the order
 
 final class OrderLine extends Entity:
-  val product = Property("")
-  val qty     = Property(1)
+  val product  = Property("")
+  val quantity = Property(1)
 
-val db = new Database(new JdbcSource("jdbc:postgresql://localhost/shop"))
+// PostgreSQL: new Database(new JdbcSource("jdbc:postgresql://localhost/shop")) and new DdlManager(db)
+val db = new Database(SqliteJdbcSource.file(java.nio.file.Path.of("shop.db")), dialect = Sqlite.dialect)
+new DdlManager(db, Sqlite.ddl).migrate(MigrationOptions(), Reflection.of[Order]) // creates the tables, later migrates them
+
+val id = db.session:
+  val s     = Session.current
+  val order = Order()
+  order.customer.set("Ada")
+  val line = OrderLine()
+  line.product.set("Tea")
+  order.lines.add(line)
+  s.save(order)                             // one statement: the order and its line
+  order.id.get
+
 db.session:
   val s     = Session.current
-  val order = s.get[Order](id)                        // the root; its lines load on first access
-  order.lines.add(line)
-  s.save(order)                                       // one statement, checked against the loaded version
-  s.query[Order].where(o => o.status === Status.Open).orderBy(_.id.asc).limit(20).list
+  val order = s.get[Order](id)              // the root; its lines load on first access
+  order.lines(0).quantity.set(3)
+  s.save(order)                             // one statement, checked against the loaded version
+  s.query[Order].where(o => o.customer === "Ada").list
 ```
 
 Closing a session writes nothing: a change is saved by `save`. `db.developmentMode(println)` reports the roots a
@@ -37,25 +89,52 @@ session changed and never saved.
 
 ## Modules
 
-| Module | What |
+| Artifact | Contents |
 |---|---|
-| `scala-ee-orm-api` | `Entity`, `Root`, `Ref`, `Deferred`, the annotations, the query language's expressions, the errors (JVM, Scala.js) |
+| `sbt-scala-ee-orm` | the sbt 2 plug-in: `ormValidate`, `ormVerify`, `ormMigrationPreview` |
+| `scala-ee-orm-api` | `Root`, `Entity`, `Ref`, `Deferred`, the annotations, the query language's expressions, the errors (JVM, Scala.js) |
 | `scala-ee-orm-core` | `Database`, `Session`, the mapping, statements and query compiler, the dialect seam (`spi.Dialect`) |
-| `scala-ee-orm-jdbc` | `JdbcSource` for PostgreSQL over pgJDBC or any `javax.sql.DataSource` |
-| `scala-ee-orm-node` | PostgreSQL on Node.js over node-postgres |
+| `scala-ee-orm-jdbc`, `-node` | PostgreSQL on the JVM (pgJDBC or any `javax.sql.DataSource`) and on Node.js (node-postgres) |
 | `scala-ee-orm-sqlite`, `-sqlite-jdbc`, `-sqlite-node`, `-sqlite-browser` | SQLite: the dialect, on the JVM, on Node.js (`node:sqlite`), in a browser worker (OPFS) |
-| `scala-ee-orm-schema`, `-ddl`, `-validator` | the schema model and catalog diff, the DDL manager (migrations, backfills, hooks), `ormValidate`/`ormVerify` |
-| `sbt-scala-ee-orm` | the sbt plugin: model checks, migration preview |
+| `scala-ee-orm-schema`, `-ddl` | the schema model and its comparison; the DDL manager (migrations, backfills, hooks) |
 | `scala-ee-orm-validation` | Scala EE Validation before every save; unique keys as violations |
-| `scala-ee-orm-cdi`, `-servlet`, `-rs`, `-rs-json`, `-json-mapper`, `-policy` | integrations: CDI sessions and transactions, the request's unit of work, JAX-RS, JSON with versions, Property Policy |
+| `scala-ee-orm-cdi`, `-servlet`, `-rs`, `-rs-json` | CDI sessions and transactions; a unit of work per request, on a servlet or a REST application |
+| `scala-ee-orm-json-mapper`, `-policy` | the JSON mapper over a session, with versions; the Property Policy's facts from the database |
+| `scala-ee-orm-validator` | the program `ormValidate` runs in a forked JVM; resolved by the plug-in |
 
-## Building
+## Documentation
 
-sbt 2 from PowerShell, with a PostgreSQL 19 laboratory on 127.0.0.1:54329 (see `CLAUDE.md`):
+The family's documentation is one site, [docs.anjunar.com](https://docs.anjunar.com/en). It describes the 1.1 line.
 
-```
+* [ORM guide](https://docs.anjunar.com/en/guides/orm): the model, the database and the session, loading and saving,
+  versions, queries, validation, transactions, texts in several languages, schema migrations.
+* [Tutorial, chapter 2](https://docs.anjunar.com/en/tutorial/database): the database of a complete application.
+* Reference: [annotations](https://docs.anjunar.com/en/reference/annotations),
+  [the plug-in's keys](https://docs.anjunar.com/en/reference/build),
+  [diagnostic codes](https://docs.anjunar.com/en/reference/diagnostics),
+  [modules](https://docs.anjunar.com/en/reference/modules).
+
+In this repository:
+
+| Document | For |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | the design and its decisions; each work package has its report under `docs/` |
+| [Changelog](CHANGELOG.md), [release](docs/release-1.1.md) | what each release brings; the gates and the owner's steps to publish |
+
+## Building from source
+
+sbt 2.1 from PowerShell, Scala 3.9.0, JDK 25, Node.js for Scala.js, and a PostgreSQL 19 laboratory on
+127.0.0.1:54329 (`CLAUDE.md` says how to start it). The other members come from the local Ivy repository as
+1.1.0-SNAPSHOT (`sbt publishAllLocal` in their repositories).
+
+```text
 sbt --server "pocTests/testFull; pilotGallery/testFull; pilotUser/testFull; apiCheck; conformanceCheck"
 ```
 
 `apiCheck` holds the modules of 1.0 binary compatible; `conformanceCheck` runs the same scenarios on every runtime and
-compares them with `conformance/golden.txt`.
+compares them with `conformance/golden.txt`. The laboratory's cluster lives in `target/pg19lab`, so never run
+`sbt clean` here.
+
+## Licence
+
+MIT ([LICENSE](LICENSE)).
