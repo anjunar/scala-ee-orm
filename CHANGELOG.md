@@ -2,7 +2,7 @@
 
 ## 1.1.0 (not released)
 
-Binary compatible with 1.0 for every module 1.0 published (`sbt apiCheck`). The design is `docs/ARCHITECTURE.md`
+The first release on Maven Central; 1.0, below, was never published on its own. The design is `docs/ARCHITECTURE.md`
 (14.8 lists what 1.1 contains); each work package has its report under `docs/`.
 
 ### Databases and platforms
@@ -82,6 +82,6 @@ Binary compatible with 1.0 for every module 1.0 published (`sbt apiCheck`). The 
 * Findings of `ormValidate` with source positions; `ormMigrationSettings`; the sbt plug-in tested by `scripted`.
 * `db.developmentMode` reports roots a session changed and never saved.
 
-## 1.0.0 (not released)
+## 1.0.0 (not released; part of 1.1.0)
 
-The first release, on the branch `1.0.x`: PostgreSQL 19, the JVM, native images and Node.js.
+The first version, on the branch `1.0.x`: PostgreSQL 19, the JVM, native images and Node.js.

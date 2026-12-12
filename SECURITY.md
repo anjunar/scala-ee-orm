@@ -18,4 +18,7 @@ project has one maintainer, so an answer can take some days.
 
 ## Supported versions
 
-Scala EE ORM has no release yet. Fixes go to `master` and, where 1.0 has the fault too, to `1.0.x`.
+| Version | Security fixes |
+|---|---|
+| 1.1.x | yes, in the next patch release; please use the latest one |
+| `master` (1.2.0-SNAPSHOT) | yes, first of all |

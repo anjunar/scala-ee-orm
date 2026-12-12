@@ -13,9 +13,9 @@ import sbt.util.Logger
   *      TASTy compatibility; each tool must report at least one problem.
   *   2. The JVM row of every module published in 1.0 against itself: no problem, which shows that both tools read the
   *      class files and the TASTy of this Scala version.
-  *   3. The same rows against 1.0 (resolved by MiMa's plug-in, `mimaPreviousArtifacts`): no problem allowed. 1.0 is
-  *      `1.0.0-SNAPSHOT`, the `publishLocal` of the branch `1.0.x`, until the owner releases 1.0.0; then
-  *      `SCALA_EE_API_BASELINE=1.0.0`, or this default changed. Only on the Scala version releases are built with
+  *   3. The same rows against 1.0 (resolved by MiMa's plug-in, `mimaPreviousArtifacts`): no problem allowed. 1.0
+  *      was never published: 1.1.0 is the first release, and `SCALA_EE_API_BASELINE` names the version to compare with
+  *      (`1.0.0-SNAPSHOT`, the `publishLocal` of the branch `1.0.x`). Only on the Scala version releases are built with
   *      (`releaseScalaVersion`): another compiler writes other Java generic signatures for the same declarations, which
   *      MiMa reports although linking is unaffected (Property's phase 5 review, F4). `SCALA_EE_API_BASELINE` is read when
   *      sbt starts: a running sbt server keeps the value it started with.
@@ -23,8 +23,8 @@ import sbt.util.Logger
 object ApiCheck {
   @transient val apiCheck = taskKey[Unit]("1.1 (WP0, D1): MiMa and TASTy-MiMa (self-test, the published modules against themselves, against the 1.0 baseline)")
 
-  /** The 1.0 the API is compared with: `SCALA_EE_API_BASELINE`, by default the `1.0.x` branch's `publishLocal`. */
-  val baseline: Option[String] = Some(sys.env.get("SCALA_EE_API_BASELINE").map(_.trim).filter(_.nonEmpty).getOrElse("1.0.0-SNAPSHOT"))
+  /** The version the API is compared with, from `SCALA_EE_API_BASELINE`; none before the first release. */
+  val baseline: Option[String] = sys.env.get("SCALA_EE_API_BASELINE").map(_.trim).filter(_.nonEmpty)
 
   /** The Scala version releases are built with: the LTS, the build's default (build.sbt). */
   val releaseScalaVersion = "3.9.0"

@@ -9,8 +9,7 @@
 //   poc-tests/ AP0 on PostgreSQL 19 (docs/ap0/report.md); not published.
 //   node/   scala-ee-orm-node: the same direct Session over node-postgres on WebAssembly with JSPI (Q-O5). Phase 4.
 //
-// The siblings come from the local Ivy repository (master, the 1.1 line: every sibling at 1.1.0-SNAPSHOT, Reflection
-// included) until the family is on Maven Central. PostgreSQL 19 is the baseline (Q-O4).
+// The siblings come from Maven Central. PostgreSQL 19 is the baseline (Q-O4).
 //
 // The Scala Next axis: SCALA_EE_SCALA_VERSION, read when the build is loaded, sets the Scala version of the whole
 // build, as in the siblings. Default: 3.9.0 (LTS).
@@ -54,23 +53,23 @@ ThisBuild / scalaVersion  := scalaV
 ThisBuild / scalacOptions ++= Seq("-deprecation", "-feature", "-unchecked")
 
 // 1.1 (14.7, D1; WP0): the JVM row of every module published in 1.0 is compared with 1.0 (MiMa's plug-in resolves it;
-// `apiCheck` runs MiMa and TASTy-MiMa on it), as in the JSON mapper and Property. 1.0 is the `1.0.x` branch's
-// publishLocal (1.0.0-SNAPSHOT) until the owner releases 1.0.0 (project/ApiCheck.scala). Only on the Scala version
+// `apiCheck` runs MiMa and TASTy-MiMa on it), as in the JSON mapper and Property. 1.0 was never
+// published, so `SCALA_EE_API_BASELINE` names the version to compare with (project/ApiCheck.scala). Only on the Scala version
 // releases are built with: another compiler writes other generic signatures. The modules new in 1.1 have no baseline.
 ThisBuild / mimaFailOnNoPrevious := false
 lazy val apiBaselineSettings = Seq(
   mimaPreviousArtifacts := ApiCheck.releaseFor(scalaVersion.value).map(v => organization.value %% moduleName.value % v).toSet
 )
 
-lazy val propertyV   = "1.1.0-SNAPSHOT"
+lazy val propertyV   = "1.1.0"
 // Reflection 1.1 on master since 2026-12-08, in line with the siblings: annotations built by a secondary constructor get
 // an instance (WP13's widened @Column keeps 1.0's @Column(name) as one). The 1.0.x branch stays on Reflection 1.0.1.
-lazy val reflectionV = "1.1.0-SNAPSHOT"
-lazy val jsonV       = "1.1.0-SNAPSHOT"
+lazy val reflectionV = "1.1.0"
+lazy val jsonV       = "1.1.0"
 lazy val munitV      = "1.2.0"
 lazy val pgJdbcV     = "42.7.13"
 lazy val sqliteJdbcV = "3.54.1.0"
-lazy val validationV = "1.1.0-SNAPSHOT"
+lazy val validationV = "1.1.0"
 
 // The API: Entity, Root, Ref, annotations, exceptions. Reflection's plugin describes what carries @reflect, and
 // @reflect is inherited: every entity class of an application is described through Entity.
@@ -202,9 +201,9 @@ lazy val validation = projectMatrix
   .jvmPlatform(scalaVersions = Seq(scalaV), settings = apiBaselineSettings)
   .jsPlatform(scalaVersions = Seq(scalaV))
 
-// The CDI integration (8.3, 10.4): the request's session, @Transactional, save events; master (1.1) on Scala EE CDI 1.1.0-SNAPSHOT for its TransactionServices SPI (WP10)
-// from the local Ivy repository until the family is published together.
-lazy val cdiV = "1.1.0-SNAPSHOT"
+// The CDI integration (8.3, 10.4): the request's session, @Transactional, save events; on Scala EE CDI 1.1
+// for its TransactionServices SPI (WP10).
+lazy val cdiV = "1.1.0"
 
 lazy val cdi = projectMatrix
   .in(file("cdi"))
@@ -222,8 +221,8 @@ lazy val cdi = projectMatrix
   .jsPlatform(scalaVersions = Seq(scalaV))
 
 // The JSON mapper adapter (4.3.1): identities, a resolver over the session, references as ids. The mapper stays
-// independent of the ORM; 1.1.0-SNAPSHOT (references and owner pointers, WP7) from the local Ivy repository until the family is published together.
-lazy val jsonMapperV = "1.1.0-SNAPSHOT"
+// independent of the ORM; 1.1 at least, for references and owner pointers (WP7).
+lazy val jsonMapperV = "1.1.0"
 
 lazy val jsonMapper = projectMatrix
   .in(file("json-mapper"))
@@ -237,8 +236,8 @@ lazy val jsonMapper = projectMatrix
   .jsPlatform(scalaVersions = Seq(scalaV))
 
 // The servlet integration (8.3, Servlet XR-S7): a session per request in a filter. The container stays independent of
-// the ORM; Servlet 1.1.0-SNAPSHOT from the local Ivy repository until the family is published together.
-lazy val servletV = "1.1.0-SNAPSHOT"
+// the ORM.
+lazy val servletV = "1.1.0"
 
 lazy val servlet = projectMatrix
   .in(file("servlet"))
@@ -252,9 +251,8 @@ lazy val servlet = projectMatrix
   .jsPlatform(scalaVersions = Seq(scalaV))
 
 // The REST unit of work (docs/uow/design.md 5, A-RS2; 1.1): a provider on the stages of Scala EE JAX-RS 1.1 that opens a
-// UnitOfWork per request and commits a write before the response is written. New in 1.1, so it has no 1.0 baseline;
-// JAX-RS 1.1.0-SNAPSHOT from the local Ivy repository until the family is published together.
-lazy val jaxRsV = "1.1.0-SNAPSHOT"
+// UnitOfWork per request and commits a write before the response is written. New in 1.1.
+lazy val jaxRsV = "1.1.0"
 
 lazy val rs = projectMatrix
   .in(file("rs"))
@@ -286,8 +284,7 @@ lazy val rsJson = projectMatrix
   .jsPlatform(scalaVersions = Seq(scalaV))
 
 // The adapter for Property Policy (policy 9.4, 11.3, XR-PP2; its phase PP4): a store of sharings, conditions as query
-// predicates, `Ref` as a reference wrapper. The policy stays independent of the ORM; 1.0.0-SNAPSHOT from the local Ivy
-// repository (Property's own module; when it is published is the policy's Q-PP6).
+// predicates, `Ref` as a reference wrapper. The policy stays independent of the ORM.
 lazy val policy = projectMatrix
   .in(file("policy"))
   .withId("policy")

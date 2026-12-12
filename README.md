@@ -19,8 +19,8 @@ Scala 3, where it stands in for Jakarta Persistence and Hibernate ORM.
 
 ```scala
 // project/plugins.sbt
-addSbtPlugin("com.anjunar" % "sbt-scala-ee-reflection" % "1.1.0-SNAPSHOT")
-addSbtPlugin("com.anjunar" % "sbt-scala-ee-orm"        % "1.1.0-SNAPSHOT")
+addSbtPlugin("com.anjunar" % "sbt-scala-ee-reflection" % "1.1.0")
+addSbtPlugin("com.anjunar" % "sbt-scala-ee-orm"        % "1.1.0")
 
 // build.sbt
 lazy val app = project
@@ -28,9 +28,9 @@ lazy val app = project
   .settings(
     reflectionScope := ReflectionScope.Annotated, // Root and Entity carry @reflect, so every entity is described
     libraryDependencies ++= Seq(
-      "com.anjunar" %% "scala-ee-orm-core"        % "1.1.0-SNAPSHOT", // Database, Session, the mapping, the query language
-      "com.anjunar" %% "scala-ee-orm-sqlite-jdbc" % "1.1.0-SNAPSHOT", // SQLite on the JVM; PostgreSQL is scala-ee-orm-jdbc
-      "com.anjunar" %% "scala-ee-orm-ddl"         % "1.1.0-SNAPSHOT"  // the DDL manager: migrations with a history
+      "com.anjunar" %% "scala-ee-orm-core"        % "1.1.0", // Database, Session, the mapping, the query language
+      "com.anjunar" %% "scala-ee-orm-sqlite-jdbc" % "1.1.0", // SQLite on the JVM; PostgreSQL is scala-ee-orm-jdbc
+      "com.anjunar" %% "scala-ee-orm-ddl"         % "1.1.0"  // the DDL manager: migrations with a history
     )
   )
 ```
@@ -39,9 +39,9 @@ The ORM's plug-in adds `ormValidate`, which checks the mapping at build time wit
 `ormMigrationPreview`, which compare it with one. It needs sbt 2.1 and Scala 3.9.0 or later; the family is built and
 checked on JDK 25.
 
-The ORM has no release yet, so nothing of it is on Maven Central. The branch `master` builds 1.1.0-SNAPSHOT:
-`sbt --server "publishLocal; sbtScalaEeOrm/publishLocal"` puts it into the local Ivy repository, from where its build
-takes the other members' 1.1.0-SNAPSHOT as well.
+1.1.0 is the current release, on Maven Central under `com.anjunar`. The branch `master` builds the next version's
+snapshot, which is not published:
+`sbt --server "publishLocal; sbtScalaEeOrm/publishLocal"` puts it into the local Ivy repository.
 
 ## A first example
 
@@ -124,14 +124,13 @@ In this repository:
 ## Building from source
 
 sbt 2.1 from PowerShell, Scala 3.9.0, JDK 25, Node.js for Scala.js, and a PostgreSQL 19 laboratory on
-127.0.0.1:54329 (`CLAUDE.md` says how to start it). The other members come from the local Ivy repository as
-1.1.0-SNAPSHOT (`sbt publishAllLocal` in their repositories).
+127.0.0.1:54329 (`CLAUDE.md` says how to start it). The other members come from Maven Central.
 
 ```text
 sbt --server "pocTests/testFull; pilotGallery/testFull; pilotUser/testFull; apiCheck; conformanceCheck"
 ```
 
-`apiCheck` holds the modules of 1.0 binary compatible; `conformanceCheck` runs the same scenarios on every runtime and
+`apiCheck` compares the API with the published version that `SCALA_EE_API_BASELINE` names; `conformanceCheck` runs the same scenarios on every runtime and
 compares them with `conformance/golden.txt`. The laboratory's cluster lives in `target/pg19lab`, so never run
 `sbt clean` here.
 
