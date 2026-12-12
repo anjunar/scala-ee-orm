@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.1.0 (not released)
+## 1.1.0 (2026-12-13)
 
 The first release on Maven Central; 1.0, below, was never published on its own. The design is `docs/ARCHITECTURE.md`
 (14.8 lists what 1.1 contains); each work package has its report under `docs/`.
