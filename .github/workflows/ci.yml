@@ -26,11 +26,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     services:
-      # The laboratory of the suites: PostgreSQL 19 on 127.0.0.1:54329, the user postgres without a password.
+      # The laboratory of the suites (docs/evidence/README.md): PostgreSQL 19 on 127.0.0.1:54329, the user postgres
+      # without a password, sorting by code point. orm_conf is the conformance program's database.
       postgres:
         image: postgres:19
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8
+          POSTGRES_DB: orm_conf
         ports: ['54329:5432']
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
