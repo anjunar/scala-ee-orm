@@ -31,6 +31,13 @@ final class NodePgSource(config: js.Dictionary[js.Any]) extends ConnectionSource
   private val pool  = js.Dynamic.newInstance(Pg.Pool)(config)
   private val names = mutable.HashMap.empty[String, String]
 
+  // node-postgres tells of a lost connection (the database's restart, a closed socket) by an 'error' event, and Node ends
+  // a process in which nobody hears it. The pool has dropped an idle connection by then and opens a new one for the next
+  // lease; a leased one's next statement fails as 08006. So there is nothing left to do here but to hear the event.
+  private val lost: js.Function1[js.Any, Unit] = _ => ()
+  pool.on("error", lost)
+  pool.on("connect", ((client: js.Dynamic) => { client.on("error", lost); () }): js.Function1[js.Dynamic, Unit])
+
   /** No type parsing: every value as PostgreSQL's text. */
   private val rawTypes = js.Dynamic.literal(getTypeParser = ((_: js.Any, _: js.Any) => ((v: js.Any) => v): js.Function1[js.Any, js.Any]): js.Function2[js.Any, js.Any, js.Function1[js.Any, js.Any]])
 

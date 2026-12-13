@@ -689,6 +689,10 @@ lazy val conformanceCheckImpl = Def.task {
     if (label == "wasm" && !lines.exists(_ == "wasm: two interleaved requests through Servlet's direct style, JAX-RS's servlet and the ORM's REST provider without the filter and CDI's CurrentSession: results equal true, read-only true unit true same true, the second started before the first ended true, every request suspended true, registered once true after none true")) {
       failures += 1; summary += "wasm: the interleaved requests through the REST entry alone failed"
     }
+    // a database's restart: node-postgres tells of a lost connection by an event that ends the process if nobody hears it
+    if (label == "wasm" && !lines.exists(_ == "wasm: connections the database ended: after an idle one the next works true, a leased one's statement fails with 08006, then the next works true")) {
+      failures += 1; summary += "wasm: the program did not outlive connections that the database ended"
+    }
   }
   summary += (if (failures == 0) "result: PASS" else s"result: FAIL ($failures)")
   IO.writeLines(out / "summary.txt", summary.toSeq)

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+* Fixed on Node.js: a connection that the database ended, as at its restart, ended the server's process with an
+  unhandled `error` event. The pool now opens a new connection; a statement on a connection that was in use fails with
+  `SqlFailure` (08006).
+
 ## 1.1.0 (2026-12-13)
 
 The first release on Maven Central; 1.0, below, was never published on its own. The design is `docs/ARCHITECTURE.md`
