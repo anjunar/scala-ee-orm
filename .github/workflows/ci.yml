@@ -1,0 +1,123 @@
+# Continuous integration on Linux: the suites and the conformance program against PostgreSQL 19 and SQLite, on
+# HotSpot, Node.js (WebAssembly) and as a native image.
+# The other members of the family come from Maven Central, in the versions the build names. Each step is an sbt of its
+# own (`sbt --server -batch`, no thin client), and runs even if an earlier one failed, so that one run names every
+# failing check.
+name: CI
+
+on:
+  push:
+    # Branches only: a release's tag names a commit that its branch has checked already.
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch ends the older run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: checks (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    services:
+      # The laboratory of the suites (docs/evidence/README.md): PostgreSQL 19 on 127.0.0.1:54329, the user postgres
+      # without a password, sorting by code point. orm_conf is the conformance program's database.
+      postgres:
+        image: postgres:19
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8
+          POSTGRES_DB: orm_conf
+        ports: ['54329:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: GraalVM for JDK 25 with native-image
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Node.js 26
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: sbt launcher
+        uses: sbt/setup-sbt@v1
+        with:
+          sbt-runner-version: 2.1.2
+          disk-cache: false
+
+      - name: node-postgres and sqlite-wasm
+        run: npm ci --no-audit --no-fund
+
+      # What sbt downloads, kept between the runs. The key leaves version.sbt out, and an older cache is better than none:
+      # Maven Central answers with HTTP 429 when many jobs fetch everything at once.
+      - name: Cache of the downloads
+        id: cache
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.sbt/boot
+            ~/.cache/coursier
+          key: sbt-${{ runner.os }}-${{ hashFiles('build.sbt', 'project/*.sbt', 'project/build.properties') }}
+          restore-keys: sbt-${{ runner.os }}-
+
+      # The tries after a 429 get what the earlier ones did not.
+      - name: Dependencies
+        id: dependencies
+        run: |
+          for pause in 60 120 240 0; do
+            sbt --server -batch update && exit 0
+            sleep $pause
+          done
+          exit 1
+
+      - name: The suites
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: sbt --server -batch "pocTests/testFull"
+
+      # Wp18Suite, the rehearsal of a move from Hibernate, needs a schema that only the owner's machine has.
+      - name: The pilots
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: sbt --server -batch "pilotGallery/testFull; pilotUser/testOnly *UserPilotSuite"
+
+      - name: The conformance program on every runtime
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: sbt --server -batch "conformanceCheck"
+
+      - name: API check against 1.1.0, the release on Maven Central (MiMa, TASTy-MiMa)
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        env:
+          SCALA_EE_API_BASELINE: '1.1.0'
+        run: sbt --server -batch "apiCheck"
+
+      - name: Keep the downloads
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && steps.cache.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.sbt/boot
+            ~/.cache/coursier
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+
+      - name: Logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs
+          path: |
+            target/conformance/**/*.txt
+            target/api-check/**/*.txt
+          if-no-files-found: ignore
