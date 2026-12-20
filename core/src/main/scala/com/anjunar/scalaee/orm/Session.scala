@@ -1022,11 +1022,13 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
           }.toMap
 
 
-  /** Whether `entity`'s column `c` differs from what it was loaded or last saved with (a new entity: always). */
+  /** Whether `entity`'s column `c` differs from what it was loaded or last saved with (a new entity: always; one loaded
+    * read-only: never, it keeps no columns to compare with and no save writes it).
+    */
   private[orm] def memberChanged(c: ColumnMapping, entity: Entity): Boolean =
     snapshotOf(entity) match
       case null => true
-      case snap => !snap.nn.columns.same(c, entity)
+      case snap => !snap.nn.readOnly && !snap.nn.columns.same(c, entity)
 
   /** The columns an insert or update sends: every one, the same JSON shape each time (a G3 comparison found a save
     * with only the changed columns slower, WP12b report), except a deferred column the save does not write, which is

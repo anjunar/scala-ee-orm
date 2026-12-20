@@ -5,6 +5,10 @@
 * Fixed on Node.js: a connection that the database ended, as at its restart, ended the server's process with an
   unhandled `error` event. The pool now opens a new connection; a statement on a connection that was in use fails with
   `SqlFailure` (08006).
+* Fixed: in a read-only session the translation editor took the fallback in a member for a value of the session's own
+  locale; `get` and `locales` now answer the stored languages only.
+* Fixed: `translations.set` in the session's own locale stored nothing where the value equalled the fallback the member
+  was loaded with; the language now has it after the save.
 
 ## 1.1.0 (2026-12-13)
 

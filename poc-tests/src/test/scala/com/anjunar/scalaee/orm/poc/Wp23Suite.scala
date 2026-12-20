@@ -111,6 +111,51 @@ class Wp23Suite extends LabSuite:
   test("the same on SQLite"):
     sqlite("translations")(d => translations(new Database(d.source, dialect = Sqlite.dialect, locales = Seq("de", "en"))))
 
+  private def ownLocale(d: Database): Unit =
+    d.recreateSchema(Reflection.of[Notice])
+    def in(l: String) = SessionScope(locale = Some(l))
+    val id = d.sessionIn(in("de")):
+      val n = Notice(); n.text.set("Hallo"); n.motto.set(Some("Motto")); Session.current.save(n); n.id.get
+    def stored: (Vector[String], Option[String], Option[String]) =
+      val s = d.openSession(readOnly = true, in("en"))
+      try
+        val n = s.get[Notice](id)
+        assertEquals((n.text.get, n.motto.get), ("Hallo", Some("Motto"))) // the member shows the fallback
+        val t = s.translations(n)
+        (t.locales, t.get(_.text, "en"), t.get(_.motto, "en"))
+      finally s.close()
+    assertEquals(stored, (Vector("de"), None, None))
+    d.sessionIn(in("en")):
+      val s = Session.current
+      val n = s.get[Notice](id)
+      n.text.set("Hallo") // through the member: no change
+      assert(!s.save(n))
+      val t = s.translations(n)
+      t.set(_.text, "en", "Hallo")
+      t.set(_.motto, "en", "Motto")
+      t.remove(_.motto, "en")
+      n.motto.set(Some("Motto")) // the removal is taken back, nothing was set
+      assertEquals((t.locales, t.get(_.text, "en")), (Vector("de", "en"), Some("Hallo")))
+      assert(s.save(n))
+      t.set(_.text, "en", "Hallo")
+      assert(!s.save(n)) // stored already
+    assertEquals(stored, (Vector("de", "en"), Some("Hallo"), None))
+    d.sessionIn(in("en")):
+      val s = Session.current
+      val n = s.get[Notice](id)
+      s.translations(n).set(_.motto, "en", "Motto")
+      n.motto.set(Some("Other")) // the member, set later, wins
+      assert(s.save(n))
+    d.sessionIn(in("en")):
+      val t = Session.current.translations(Session.current.get[Notice](id))
+      assertEquals((t.texts(_.motto), t.texts(_.text)), (Map("de" -> "Motto", "en" -> "Other"), Map("de" -> "Hallo", "en" -> "Hallo")))
+
+  test("the session's own locale: the fallback is not its value, also read-only; set to the same text it is, on PostgreSQL"):
+    ownLocale(new Database(source, locales = Seq("de", "en")))
+
+  test("the same on SQLite, the own locale"):
+    sqlite("ownlocale")(d => ownLocale(new Database(d.source, dialect = Sqlite.dialect, locales = Seq("de", "en"))))
+
   test("a member a selector misspells, or a value of another type, does not compile"):
     assert(compileErrors("Paths.of[W22Visit](_.numbr)").nonEmpty)
     assert(compileErrors("Pred.of[W22Visit](_.sessio === \"a\")").nonEmpty)

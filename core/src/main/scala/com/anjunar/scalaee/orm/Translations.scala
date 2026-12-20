@@ -65,14 +65,18 @@ final class Translations[E <: Entity] private[orm] (session: Session, val entity
   def texts(member: String): Map[String, String] =
     values(member).collect { case (l, Json.Str(s)) => l -> s }
 
-  /** Sets `member` in `locale` to `value`; in the session's own locale through the member. */
+  /** Sets `member` in `locale` to `value`; in the session's own locale through the member. A value equal to the
+    * fallback the member was loaded with is stored too: the language has it from the next save on.
+    */
   def set(member: String, locale: String, value: Any): Unit =
     val c = column(member)
     if value == null then throw new IllegalArgumentException(s"$member in $locale: no value; remove it instead")
     val inner = value match
       case o: Option[?] => o.getOrElse(throw new IllegalArgumentException(s"$member in $locale: None; remove it instead"))
       case v            => v
-    if locale == activeLocale then c.write(entity, if c.codec.isInstanceOf[Codec.Optional] then Some(inner) else inner)
+    if locale == activeLocale then
+      c.write(entity, if c.codec.isInstanceOf[Codec.Optional] then Some(inner) else inner)
+      keepOwn(c, base(c).encode(inner))
     else edit(c, locale, Some(base(c).encode(inner)))
 
   /** Removes `member`'s value in `locale`. In the session's own locale an optional member becomes `None`; a member that
@@ -81,7 +85,9 @@ final class Translations[E <: Entity] private[orm] (session: Session, val entity
   def remove(member: String, locale: String): Unit =
     val c = column(member)
     if locale == activeLocale then
-      if c.codec.isInstanceOf[Codec.Optional] then c.write(entity, None)
+      if c.codec.isInstanceOf[Codec.Optional] then
+        c.write(entity, None)
+        edits.get(c.name).foreach(_.remove(locale))
       else throw new IllegalArgumentException(s"$member is not optional: in the session's locale $locale it is set, not removed")
     else edit(c, locale, None)
 
@@ -131,6 +137,14 @@ final class Translations[E <: Entity] private[orm] (session: Session, val entity
     if locale.isEmpty then throw new IllegalArgumentException("a locale is not empty")
     session.checkWritable("translations")
     edits.getOrElseUpdate(c.name, mutable.LinkedHashMap.empty)(locale) = value
+
+  /** Keeps a value set in the session's own locale as an edit where the member alone would not say that it was set: it
+    * equals the fallback the member was loaded with, and the locale has none of its own.
+    */
+  private def keepOwn(c: ColumnMapping, value: Json): Unit =
+    edits.get(c.name).foreach(_.remove(activeLocale))
+    if !session.readOnly && !session.memberChanged(c, entity) && !storedOf(c).get(activeLocale).contains(value) then
+      edit(c, activeLocale, Some(value))
 
   private def storedOf(c: ColumnMapping): Map[String, Json] =
     if stored == null then stored = session.storedTranslations(mapping, entity, columns)
