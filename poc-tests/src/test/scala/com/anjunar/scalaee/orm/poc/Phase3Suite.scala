@@ -85,6 +85,16 @@ class Phase3Suite extends LabSuite:
     assert(found.map(Positions.render(_, positions)).forall(_.matches("""\[ORM\d+\] .* \(.*BadModel\.scala:\d+:\d+\)""")),
       found.map(Positions.render(_, positions)).mkString("\n"))
 
+  test("1.2: a finding of the schema names the class of the key, not every root, and its position; a mapping error its member"):
+    import com.anjunar.scalaee.orm.validator.{OrmValidator, Positions}
+    val positions = Positions.load(getClass.getClassLoader)
+    def lines(found: Vector[com.anjunar.scalaee.orm.validator.Diagnostic]) =
+      found.map(d => (d.code, d.subject, Positions.of(d, positions).map(p => p.file.split('/').last -> p.line)))
+    // `final class BadW13Member` is on line 36 of Wp13Model.scala, `val when` of BadType on line 22 of BadModel.scala
+    assertEquals(lines(OrmValidator.validate(Reflection.of[BadW13Member] +: roots)),
+      Vector(("ORM005", "BadW13Member", Some("Wp13Model.scala" -> 36))))
+    assertEquals(lines(OrmValidator.validate(Seq(Reflection.of[BadType]))), Vector(("ORM001", "BadType", Some("BadModel.scala" -> 22))))
+
   test("WP4: ormMigrationPreview with the application's MigrationSettings"):
     import com.anjunar.scalaee.orm.validator.MigrationPreview
     val file = java.nio.file.Paths.get("target", "sqlite", "orm_wp4_preview.db")

@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.74 · 22 December 2026 · 1.1.0 is released (14.8); `master` is 1.2 in development**
+**Draft 0.75 · 22 December 2026 · 1.1.0 is released (14.8); `master` is 1.2 in development**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 15 or later. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -1093,6 +1093,11 @@ sbt plugin `sbt-scala-ee-orm` (`ormValidate`, `ormVerify`, a forked JVM as in CD
 `SourcePositions`). `ormVerify` also prepares every load step. The plugin's scripted test (`sbt-scala-ee-orm/src/sbt-test`)
 runs the published plugin against the published ORM.
 
+**[V]** (E-O47, 1.2) `ormValidate` runs before the module's tests, `run` and `package` without a setting, on the JVM and on
+Scala.js; `ormValidateOn` names them, and `Set.empty` switches it off. `test` stands for all of sbt 2's test tasks, since
+its `test` runs only what changed and CI calls `testFull`. A task starts only after the validation has passed. The
+validation is cached on the content of its class path, as `cdiValidate` is (`docs/orm-validate/report.md`).
+
 **[P]** Also resolve the applied `Ref[T].get` member and verify its result type for each mapped reference.
 Validate `@BatchSize` values and named queries at build time where available. Resolve dynamically
 constructed queries before the first statement is sent. A mapping error identifies the root type, rendered
@@ -1717,6 +1722,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O44 | exp | An update's JSON with changed columns only against all columns (WP12b): G3's save, three alternating pairs pinned under LOADRUN.lock; the statement texts are the same, the ORM/Hibernate p50 ratio 1.42 against 1.37, so the full form stays | `wp12b/evidence/E-O44-update-shape-ab.txt` |
 | E-O45 | review, code, test | The family's security review of 2026-12-12, OR-1 and OR-2: 16 cursors no page gave, on PostgreSQL and SQLite (`Phase2Suite`); seven texts that are no locale's name (`Wp2Suite`). No way to change a statement's text was found: every value is a parameter, every name comes from the mapping | `poc-tests/src/test/`, `core/.../Queries.scala` (`Cursor`), `core/.../core/QueryCompiler.scala` (`localeLiteral`) |
 | E-O46 | code, test, measurement | PostgreSQL 15 to 19 (1.2): the suites, the pilots, the conformance program on the JVM and Node.js and the Scala EE Blog on 15.20, 16.16, 17.12, 18.7 and 19.0; the native image on 15.20; the old and the new save statement on 19.0 | `pg15/report.md`, `poc-tests/…/PostgresVersionsSuite.scala` |
+| E-O47 | code, test | `ormValidate` by default (1.2): the scripted test `orm/validate-first` (a wrong `@Unique` ends each test task, `run`, `runMain`, `bgRun`, `bgRunMain` and `package` before a test or the program runs, on the JVM and Scala.js; one JVM for two runs over the same classes), `Phase3Suite`, `pocTests`; the Scala EE Blog with 1.1.0 and with this version | `docs/orm-validate/report.md` |
 | E-O34 | decision | The owner's answer to Q-O15 on a decision card, 2026-12-08: "@Owner-Feld im Kind, in 1.1" ("Das Kind bekommt ein Besitzer-Feld, das beim Hinzufügen/Entfernen sofort gesetzt wird; braucht einen Hook in Property 1.1"), passed on by the coordinator | This document, 3.1, 14, 14.1, 14.3 |
 | E-O33 | measurement | G3-F3: the ORM page's allocation profile after the changes, by first ORM frame and by class (JFR) | `perf-alloc/report.md`, `perf-alloc/evidence/E-O33-alloc-profile-after.txt` |
 | E-O32 | measurement | G3-F3: `g3Bench` before (`9f83a7c`) and after, alternating, four runs pinned under `LOADRUN.lock`: 1.93 to 1.18 MiB per page, page median 1.19–1.24 to 1.07–1.10 of Hibernate's | `perf-alloc/report.md`, `perf-alloc/evidence/E-O32-alloc-before-after.txt` |
@@ -1770,6 +1776,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
 | 0.70 | 2026-12-09 | F-C4-12: `StaleProblemsMapper`'s `@Inject` constructor without parameters; the ORM's beans checked by the CDI validator (`docs/ao14/report.md`) |
+| 0.75 | 2026-12-22 | `ormValidate` before the tests, `run` and `package` by default, cached, on Scala.js too (10.4, `docs/orm-validate/report.md`, E-O47); header |
 | 0.74 | 2026-12-22 | PostgreSQL 15 to 19 instead of 19 alone (`docs/pg15/report.md`, E-O46): the assertion without `error_on_null` (5.4), the time-out before 17, the check of the server's version, the baseline (11, Q-O4); header |
 | 0.72 | 2026-12-11 | WP23: conditions, orders and paths from selectors outside a query, `Pred.of`, `Sort.of`, `Sort.all`, `Paths.of`, `Paths.at`; the translation editor by selectors (7.3, 14.8, `docs/wp23/report.md`); header |
 | 0.73 | 2026-12-12 | The family's security review: a cursor no page gave is an `IllegalArgumentException` (7.3), a named locale is letters, digits, `-` and `_` (8.2; E-O45); header |

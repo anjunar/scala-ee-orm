@@ -1,0 +1,37 @@
+# A mapping without a finding: the tests and the program run.
+> app/testFull
+$ exists test-ran
+$ delete test-ran
+> app/run
+$ exists program-ran
+$ delete program-ran
+> app/package
+> appJS/run
+$ exists program-ran
+$ delete program-ran
+# A finding (ORM005, a key over a member that does not exist) ends each of them before a test or the program runs.
+$ copy-file changes/Tag.scala app/src/main/scala/app/Tag.scala
+> app/Test/compile
+-> app/test
+-> app/testFull
+-> app/testOnly *TagSuite
+-> app/testQuick
+-> app/run
+-> app/runMain app.Main
+-> app/bgRun
+-> app/bgRunMain app.Main
+-> app/package
+-> appJS/ormValidate
+-> appJS/testFull
+-> appJS/run
+$ absent test-ran program-ran
+# ormValidateOn switches it off: nothing but the validation was in the way.
+> set app.jvm(sys.props("scala.version")) / ormValidateOn := Set.empty
+> app/testFull
+$ exists test-ran
+> app/run
+$ exists program-ran
+# The same class path is validated once.
+> counted/ormValidate
+> counted/ormValidate
+> checkOneRun

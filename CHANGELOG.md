@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+* `ormValidate` runs before a module's tests, `run` and `package` without a setting, so that a mapping that cannot work
+  stops the build and not the application's start. `ormValidateOn := Set.empty` switches it off. A build that enables
+  the plug-in and has findings fails now where it passed with 1.1 (`docs/orm-validate/report.md`).
+* `ormValidateOn` takes `run` too, and `test` stands for `testFull`, `testOnly` and `testQuick` as well; in 1.1 only
+  sbt's `test` was meant, and `testFull` passed over a broken mapping.
+* The result of `ormValidate` is cached on the content of the class path: a second run over the same classes starts no
+  JVM.
+* `ormValidate` on a Scala.js module, which ended with "No ReflectionProvider found".
+* A finding of the schema (ORM005) names the class of the wrong key or column and its source position, not every root;
+  the position of a mapping error is its member's.
 * PostgreSQL 15, 16, 17 and 18 beside 19. 1.1.0 needs 19, for the function `error_on_null` in every save; the statement
   now uses `jsonb_set_lax`, with the same meaning and the same SQLSTATE. An older server is refused at the first
   connection: "Scala EE ORM needs PostgreSQL 15 or later; this server is PostgreSQL 14" (`docs/pg15/report.md`).

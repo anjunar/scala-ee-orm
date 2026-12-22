@@ -40,8 +40,9 @@ lazy val app = project
 On PostgreSQL the ORM needs version 15 or later from 1.2 on; 1.1.0 needs PostgreSQL 19.
 
 The ORM's plug-in adds `ormValidate`, which checks the mapping at build time without a database, and `ormVerify` and
-`ormMigrationPreview`, which compare it with one. It needs sbt 2.1 and Scala 3.9.0 or later; the family is built and
-checked on JDK 25.
+`ormMigrationPreview`, which compare it with one. From 1.2 on `ormValidate` runs before the module's tests, `run` and
+`package`; with 1.1.0 a build asks for it with `ormValidateOn := Set("test", "package")`. The plug-in needs sbt 2.1 and
+Scala 3.9.0 or later; the family is built and checked on JDK 25.
 
 1.1.0 is the current release, on Maven Central under `com.anjunar`. The branch `master` builds the next version's
 snapshot, which is not published:

@@ -55,7 +55,9 @@ object OrmValidator:
     val ok = good.result()
     if ok.nonEmpty then
       try Schema.derive(mapping, ok)
-      catch case NonFatal(e) => out += Diagnostic("ORM005", ok.map(_.name).mkString(", "), e.getMessage)
+      catch case NonFatal(e) =>
+        // the class or member the error names; the schema's classes where it names none (two of one table)
+        out += Diagnostic("ORM005", Positions.named(e.getMessage).getOrElse(ok.map(_.name).mkString(", ")), e.getMessage)
     out.toVector
 
   /** The code of a mapping error: ORM009, ORM007, ORM008 by what it names, else ORM001. */
@@ -132,13 +134,20 @@ object Positions:
       }
     }.foldLeft(Map.empty[SymbolId, SourcePosition])(_ ++ _)
 
+  /** The class or `Class.member` before the message's first colon, after the prefix of the ORM's own exceptions (1.2). */
+  private[validator] def named(message: String): Option[String] =
+    Option(message).map(_.stripPrefix("[scala-ee-orm] ").takeWhile(_ != ':')).filter(_.matches("[\\w$]+(\\.[\\w$]+)*"))
+
   /** The position of what `d` names: the `Class.member` before the message's first colon if it has that form (a
-    * mapping error names the member it refuses), else the subject's first word; a member by its class's properties, the
-    * class otherwise. For a deeper path (`Order.lines.discounts`) the class of the first segment.
+    * mapping error names the member it refuses) and the class is described, else the subject's first word; a member by its
+    * class's properties, the class otherwise. For a deeper path (`Order.lines.discounts`) the class of the first segment.
     */
   def of(d: Diagnostic, positions: Map[SymbolId, SourcePosition]): Option[SourcePosition] =
-    val named = Option(d.message).map(_.takeWhile(_ != ':')).filter(_.matches("[\\w$]+(\\.[\\w$]+)*"))
-    val path  = named.getOrElse(d.subject.takeWhile(_ != ' ')).split('.').toVector
+    (named(d.message).toVector :+ d.subject.takeWhile(_ != ' ')).iterator.flatMap(position(_, positions)).nextOption()
+
+  /** The position of `name`, a class or a path that begins with one. */
+  private def position(name: String, positions: Map[SymbolId, SourcePosition]): Option[SourcePosition] =
+    val path    = name.split('.').toVector
     val classes = Reflection.registry.classes.iterator.filter(c => c.name == path.head || c.fullName == path.head).toVector
     classes.sortBy(c => if c.kind == ClassKind.Class then 0 else 1).headOption.flatMap { c =>
       val member =
