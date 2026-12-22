@@ -33,7 +33,7 @@ members it builds on come from Maven Central.
 - A fix brings a test that fails without it. A new feature brings tests for every platform its module is built for.
 - What 1.1 published stays binary and TASTy compatible: `sbt apiCheck` (MiMa and TASTy-MiMa) has to pass.
 - Library code uses no run-time reflection and no class loading by name: what the code has to know about classes comes
-  from Scala EE Reflection at build time.
+  from Scala EE Reflection at build time. `sbt reflectionCheck` reads the published JARs for it.
 - A change that a user notices gets an entry at the top of [CHANGELOG.md](CHANGELOG.md), under the version that is not
   released yet.
 - Code, comments, commit messages and documents are in English. There is no formatter: keep to the style of the file

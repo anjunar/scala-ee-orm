@@ -98,6 +98,10 @@ jobs:
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         run: sbt --server -batch "conformanceCheck"
 
+      - name: No reflection at run time in the published JARs
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: sbt --server -batch "reflectionCheck"
+
       - name: API check against 1.1.0, the release on Maven Central (MiMa, TASTy-MiMa)
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
         env:
@@ -121,6 +125,7 @@ jobs:
           path: |
             target/conformance/**/*.txt
             target/api-check/**/*.txt
+            target/reflection-scan.txt
           if-no-files-found: ignore
 
   versions:

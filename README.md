@@ -133,9 +133,10 @@ sbt 2.1 from PowerShell, Scala 3.9.0, JDK 25, Node.js for Scala.js, and a Postgr
 runs the suites on PostgreSQL 15, 16, 17 and 18 too; keep new SQL to what 15 has, or ask the server's version.
 
 ```text
-sbt --server "pocTests/testFull; pilotGallery/testFull; pilotUser/testFull; apiCheck; conformanceCheck"
+sbt --server "pocTests/testFull; pilotGallery/testFull; pilotUser/testFull; reflectionCheck; apiCheck; conformanceCheck"
 ```
 
+`reflectionCheck` reads the class files of the published JARs and fails where one uses reflection at run time;
 `apiCheck` compares the API with the published version that `SCALA_EE_API_BASELINE` names; `conformanceCheck` runs the same scenarios on every runtime and
 compares them with `conformance/golden.txt`. The laboratory's cluster lives in `target/pg19lab`, so never run
 `sbt clean` here.

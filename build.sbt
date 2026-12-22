@@ -547,10 +547,26 @@ lazy val apiCheckTool = project
 lazy val apiFixtureV1 = project.in(file("api-check/fixtures/v1")).settings(name := "api-fixture-v1", publish / skip := true)
 lazy val apiFixtureV2 = project.in(file("api-check/fixtures/v2")).settings(name := "api-fixture-v2", publish / skip := true)
 
+// The published libraries, every row of each. The sbt plug-in is published beside them; it runs in the build.
+lazy val libraries = Seq(api, core, jdbc, ddl, sqlite, sqliteJdbc, sqliteNode, sqliteBrowser, schema, validator,
+  validation, cdi, jsonMapper, servlet, policy, rs, rsJson, node)
+
+// No run-time reflection: the published JARs, scanned (project/ReflectionScan.scala).
+// JDBC has no other way to the driver of a URL whose driver the application chooses.
+lazy val reflectionAllowed = Seq(
+  ReflectionScan.Allowed("com/anjunar/scalaee/orm/jdbc/JdbcSource$", "java/util/ServiceLoader", "JDBC's own way to its drivers, for a class loader that DriverManager does not see")
+)
+lazy val reflectionCheck = taskKey[Unit]("Reads the class files of the published JARs, both rows, and fails where one uses reflection at run time.")
+
 lazy val root = project
   .in(file("."))
-  .aggregate(api.projectRefs ++ core.projectRefs ++ jdbc.projectRefs ++ ddl.projectRefs ++ sqlite.projectRefs ++ sqliteJdbc.projectRefs ++ sqliteNode.projectRefs ++ sqliteBrowser.projectRefs ++ schema.projectRefs ++ validator.projectRefs ++ validation.projectRefs ++ cdi.projectRefs ++ jsonMapper.projectRefs ++ servlet.projectRefs ++ policy.projectRefs ++ rs.projectRefs ++ rsJson.projectRefs ++ node.projectRefs ++ pocTests.projectRefs*)
+  .aggregate(libraries.flatMap(_.projectRefs) ++ pocTests.projectRefs*)
   .settings(name := "scala-ee-orm-root", publish / skip := true, conformanceCheck := Def.uncached(conformanceCheckImpl.value),
+    reflectionCheck := Def.uncached {
+      val conv = fileConverter.value
+      val jars = (Compile / packageBin).all(ScopeFilter(inProjects(libraries.flatMap(_.projectRefs)*))).value
+      ReflectionScan.run(jars.map(j => conv.toPath(j).toFile), reflectionAllowed, (ThisBuild / baseDirectory).value / "target" / "reflection-scan.txt", streams.value.log)
+    },
     // 1.1 (14.7, D1): MiMa and TASTy-MiMa: the self-test, each module of 1.0 against itself and against 1.0.
     ApiCheck.apiCheck := Def.uncached {
       val conv = fileConverter.value
