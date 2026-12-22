@@ -24,6 +24,9 @@
   locale; `get` and `locales` now answer the stored languages only.
 * Fixed: `translations.set` in the session's own locale stored nothing where the value equalled the fallback the member
   was loaded with; the language now has it after the save.
+* Fixed: SQLite's first connection in a second class loader of one JVM, as with two modules' suites in one sbt or two
+  applications in one server, failed with "No suitable driver found for jdbc:sqlite:…". `SqliteJdbcSource` no longer
+  asks `DriverManager` for a SQLite URL (`docs/sqlite/report.md`).
 
 ## 1.1.0 (2026-12-13)
 

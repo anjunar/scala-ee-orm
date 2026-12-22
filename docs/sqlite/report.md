@@ -63,3 +63,18 @@ Central into the Coursier cache). Node.js (`node:sqlite`), G2's SQLite row, the 
   PostgreSQL's only in the statement counts of the two saves: 4 and 10 steps where PostgreSQL sends 1.
 * Result: PASS for all six runs (PostgreSQL on the JVM, WebAssembly and the native image; SQLite on the JVM, the native
   image and Node.js).
+
+## A second class loader (draft 0.76)
+
+Two modules with suites on SQLite in one sbt JVM (the examples of Scala EE Docs): the first test of the second suite
+failed with "No suitable driver found for jdbc:sqlite:…", and the tests after it passed. `DriverManager` looks for
+drivers once per JVM, for the first class loader that asks. For a caller from another class loader it tries each known
+driver's class there, which loads and so registers that loader's own driver, but too late for the call that did it. Two
+applications in one server have the same arrangement. pgJDBC had it in 1.1 (`docs/wp17/report.md`).
+
+* `SqliteJdbcSource` gives a `jdbc:sqlite:` URL to `org.sqlite.JDBC`, which the module is compiled against, and does not
+  ask `DriverManager`. `JdbcSource`'s way, `DriverManager` first and `ServiceLoader` after it, is not needed: there is
+  one driver, and its class is known.
+* A URL of another kind, such as a wrapping driver's, is `DriverManager`'s as before, and so is its failure.
+* `SqliteDriverSuite` (`pocTests`, no server): the source and the driver loaded once more in a class loader of their own;
+  its first connection failed before the change. A URL that no driver takes still fails with `DriverManager`'s words.

@@ -5,7 +5,7 @@ import java.util.Properties
 
 import scala.collection.mutable
 
-import org.sqlite.SQLiteException
+import org.sqlite.{JDBC, SQLiteException}
 
 import com.anjunar.scalaee.json.Json
 import com.anjunar.scalaee.orm.sqlite.Sqlite
@@ -19,6 +19,10 @@ import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, SqlFailure}
   * The statements' parameters are `?n`; every parameter up to the statement's highest is bound, the rest are left out
   * (a step of a save names some of the save's parameters, 14.4). A failure's `sqlState` is SQLite's extended result
   * code by name (`SQLITE_CONSTRAINT_FOREIGNKEY`).
+  *
+  * A `jdbc:sqlite:` URL goes to the driver this module is built on, without `DriverManager`: that one looks for drivers
+  * once per JVM and offers none to a second class loader's first connection (two modules' suites in one sbt JVM, two
+  * applications in one server). A URL of another kind, such as a wrapping driver's, is `DriverManager`'s.
   */
 final class SqliteJdbcSource(url: String, properties: Properties = new Properties, maxIdle: Int = 4) extends ConnectionSource:
   private val idle = mutable.ArrayDeque.empty[Connection]
@@ -35,7 +39,7 @@ final class SqliteJdbcSource(url: String, properties: Properties = new Propertie
     p.putIfAbsent("busy_timeout", "5000")
     p.putIfAbsent("transaction_mode", "IMMEDIATE")
     try
-      val c = DriverManager.getConnection(url, p)
+      val c = if JDBC.isValidURL(url) then JDBC.createConnection(url, p) else DriverManager.getConnection(url, p)
       c.setAutoCommit(true)
       val st = c.createStatement()
       try st.execute("pragma case_sensitive_like = on")
