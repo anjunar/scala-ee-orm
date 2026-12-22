@@ -94,7 +94,7 @@ def transaction[A](options: TransactionOptions)(body: Session ?=> A): A
 | Option | PostgreSQL | SQLite |
 |---|---|---|
 | `readOnly` | `begin; set transaction read only`; the session is read-only too (`save` refuses, no snapshots, 4.2) | `begin deferred` instead of `immediate` (7) and `pragma query_only = on` for the transaction |
-| `timeout` | `set local transaction_timeout = '<ms>'` (PostgreSQL 17 and later), and the ORM's own deadline | the ORM's deadline; `busy_timeout` capped to what remains |
+| `timeout` | `set local transaction_timeout = '<ms>'` from PostgreSQL 17 on; on 15 and 16 `statement_timeout` and `idle_in_transaction_session_timeout` for the transaction, unless the application's own are stricter (1.2); and the ORM's own deadline | the ORM's deadline; `busy_timeout` capped to what remains |
 | `isolation` | `set transaction isolation level …` | always serialisable: `ReadCommitted` and `RepeatableRead` are met by it and accepted |
 
 **The ORM's deadline.** `TransactionTimedOut` (a new `OrmException`) is thrown and the transaction rolled back:
@@ -104,7 +104,8 @@ def transaction[A](options: TransactionOptions)(body: Session ?=> A): A
 It holds on every runtime, also where the database cannot interrupt the transaction itself.
 
 **SPI.** The statements after `BEGIN` come from the dialect: `Dialect.begin(options): Vector[String]`. It is a new
-concrete member with an empty default, so dialects of 1.0 keep working (14.4, `apiCheck`). The begin itself stays
+concrete member with an empty default, so dialects of 1.0 keep working (14.4, `apiCheck`). Since 1.2 the session calls
+`begin(options, server)`, whose second parameter is the server's major version, by name: only a time-out reads it. The begin itself stays
 `DbConnection.begin()`. A source that must begin differently for a read-only transaction overrides a new concrete
 `DbConnection.beginReadOnly(): Unit = begin()`; SQLite's sources do.
 

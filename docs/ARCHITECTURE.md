@@ -1,8 +1,8 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.73 · 12 December 2026 · the 1.1 release candidate (14.8)**
+**Draft 0.74 · 22 December 2026 · 1.1.0 is released (14.8); `master` is 1.2 in development**
 
-Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 19. An ordinary graph load, a
+Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 15 or later. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
 save takes none. A locking load or a locking query takes two statements (4.5). A web request can perform several operations (4.3).
 Transactions cover locks, consistent reads across statements and changes that must commit together.
@@ -681,9 +681,16 @@ all-or-nothing: no root is written unless every guard matched. Run on 19.0: `err
 `saveAll` wrote neither. A stale version answers NULL without an error, so `StaleAggregate` and `AggregateDamaged`
 stay apart. 22004 is a generic code: the mapper reads it as `AggregateDamaged` only for its own save statements.
 
+**[V]** (E-O46, 1.2) `error_on_null` is not needed for it. `jsonb_set_lax(…, null, true, 'raise_exception')` raises the
+same SQLSTATE for a null value and is as old as PostgreSQL 13, so the statement now ends with `case when <every count
+matches> then <the answer> else jsonb_set_lax(…) end`: one text for every supported version, with the same meaning. The
+path argument is `array[(select count(*) from guard)::text]`, not a constant, because PostgreSQL evaluates a call with
+constant arguments while it plans, inside a `case` too, and would raise in every save. Run on 15 to 19.
+
 **[V]** A form that works on PostgreSQL 18 exists for `saveAll`: lock the roots whose version matches, compare the
 count with the input, and let every update depend on that gate; with one stale version of two, neither was written
-(E-O2, T7). It needs more text and an extra scan, which is one reason to make 19 the baseline (Q-O4).
+(E-O2, T7). It needs more text and an extra scan, which was one reason to make 19 the baseline (Q-O4); it is not
+built, and since 1.2 not needed either.
 
 ### 5.5 What it costs
 
@@ -1098,7 +1105,8 @@ capture errors remain compiler diagnostics (7.1).
 
 | Feature | Use | State |
 |---|---|---|
-| `error_on_null()` (19) | The assertion inside a save; all-or-nothing `saveAll` (5.4) | **[V]** E-O16: SQLSTATE 22004 |
+| `error_on_null()` (19) | The assertion inside a save; all-or-nothing `saveAll` (5.4), until 1.1; since 1.2 `jsonb_set_lax` (13) in its place | **[V]** E-O16, E-O46: both SQLSTATE 22004 |
+| `transaction_timeout` (17) | The server's own end of a transaction with a `timeout` (`docs/uow/design.md` 2.3); on 15 and 16 `statement_timeout` and `idle_in_transaction_session_timeout` in its place | **[V]** E-O46 |
 | `INSERT … ON CONFLICT DO SELECT … RETURNING` (19) | `getOrCreate` for aggregates with a natural key (tags, lookup values): one statement, no dummy update. The arbiter must not be deferrable | **[A]** syntax read (E-O1) |
 | `WAIT FOR LSN` (19) | Reads from a standby that see the session's own writes: a save returns the WAL position, a later read on the standby waits for it first. It must be a top-level command before anything takes a snapshot or a lock (E-O1). After 1.0 | **[A]** |
 | `pg_plan_advice`, `pg_stash_advice` (19) | The mapper's statements have fixed texts and so fixed query ids; a plan can be pinned per id without touching the application, for example primary-key access in the child statements (5.6) | **[A]** |
@@ -1108,7 +1116,9 @@ capture errors remain compiler diagnostics (7.1).
 | `uuidv7()`, `RETURNING old/new`, virtual generated columns, temporal constraints (18) | Keys created in SQL; old values for the change record; `@Generated`; validity periods later | — |
 | Data-modifying CTEs, `jsonb_to_recordset`, `json_build_array`, deferrable constraints (long-standing) | The core (5) | **[V]** on 18.6 |
 
-**[P]** Baseline: PostgreSQL 19 (Q-O4). The core technique does not need it; the assertion does.
+**[D]** Baseline since 1.2: PostgreSQL 15, the oldest version its community still supports (Q-O4; `docs/pg15/report.md`,
+E-O46). 1.0 and 1.1 need 19, for the assertion alone. A source checks the server of its first connection and refuses an
+older one by name (`spi.PostgresVersion`). The suites run on every version from 15 to 19 in CI.
 
 ---
 
@@ -1173,7 +1183,7 @@ as Hibernate's `@BatchSize`. That reopens what Q-O2 and 3.1 decided; Q-O12 asks 
 | Q-O1 | Drop the third Property state? | **[D]** Yes. Ids at construction, `Ref.empty`, `Option` for nullable columns, `@Generated` for database values. It also removes a change request against Property 4.5 |
 | Q-O2 | Fetch plans and `Session.fetch` instead of `relation.load()`? | **Withdrawn** by Q-O12 (draft 0.5): loading on access. Draft 0.4 had: Yes. "Load more later" stays possible, in one statement, without a handle bound to a transaction |
 | Q-O3 | `save` on a carried snapshot instead of `merge`? And should an aggregate without a snapshot but with a version be saveable (state-based)? | **[D]** Yes to the first; no to the second in 1.0 |
-| Q-O4 | PostgreSQL 19 as the baseline? | **[D]** Yes. The 18 path (5.4) is not built |
+| Q-O4 | PostgreSQL 19 as the baseline? | **[D]** Yes for 1.0 and 1.1; the 18 path (5.4) is not built. **Changed** for 1.2 by the owner on 2026-12-22: PostgreSQL 15 to 19, first package of the roadmap's first phase (11, E-O46) |
 | Q-O5 | Must Node.js require WebAssembly with JSPI for direct style? | **[D]** Yes: one direct-style `Session` everywhere, no `AsyncSession` (10.1). The consequence for the JSON mapper is XR-O1 |
 | Q-O6 | Base traits `Entity` and `Root`, or annotations only with the snapshot in the session? | **[D]** Traits |
 | Q-O7 | Which owned collections of the existing model are large? | **[D]** Answered differently: no collection is loaded with its owner; it loads on access, in chunks set by an annotation (4.2) |
@@ -1342,7 +1352,7 @@ saves (4 and 10 steps instead of 1). The schema module (the ORM DDL manager, 14.
 | Used now | Where | SQLite (3.45 or later) | Consequence |
 |---|---|---|---|
 | One statement per save: data-modifying CTEs (`with i_root as (insert … returning …), d_0 as (delete …)`) | 5.2, 5.3 | `RETURNING` (3.35), but a CTE may only select | The save becomes one transaction of several statements (`BEGIN IMMEDIATE`, the statements of 5.2 in order, `COMMIT`). The rule "one round trip" loses its reason: the database is in the process, a statement costs microseconds, not a round trip |
-| The assertion `error_on_null`, SQLSTATE 22004 | 5.4 | No such function; `RAISE` only in triggers | The session compares each statement's `changes()` with the diff's count and rolls back on a difference: the same guarantee (`AggregateDamaged`, `StaleAggregate`), checked in the client between statements of one transaction |
+| The assertion, SQLSTATE 22004 | 5.4 | No such function; `RAISE` only in triggers | The session compares each statement's `changes()` with the diff's count and rolls back on a difference: the same guarantee (`AggregateDamaged`, `StaleAggregate`), checked in the client between statements of one transaction |
 | Optimistic versions | 3.3, 4.5 | `update … where version = ?` as everywhere | Unchanged |
 | Locking load `for no key update` | 4.5 | No row locks; one writer per database | `BEGIN IMMEDIATE` takes the database's write lock. `SQLITE_BUSY` becomes a retryable failure (`retrying`) |
 | Rows as JSON (`json_build_array`, `::text`) | 5.1, 6 | `json_array`, `json_object`, `json_group_array` (JSON1, built in) | Same row format: the codecs, the hydration and `RowReader` stay |
@@ -1706,6 +1716,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O43 | decision | The 1.1 plan (14.7): the owner's decisions of 2026-12-08, twelve points as recommended except D-I3, changed to "the exact locale, then `en`" | `ORM-1.1-PLAN.md` beside the repositories |
 | E-O44 | exp | An update's JSON with changed columns only against all columns (WP12b): G3's save, three alternating pairs pinned under LOADRUN.lock; the statement texts are the same, the ORM/Hibernate p50 ratio 1.42 against 1.37, so the full form stays | `wp12b/evidence/E-O44-update-shape-ab.txt` |
 | E-O45 | review, code, test | The family's security review of 2026-12-12, OR-1 and OR-2: 16 cursors no page gave, on PostgreSQL and SQLite (`Phase2Suite`); seven texts that are no locale's name (`Wp2Suite`). No way to change a statement's text was found: every value is a parameter, every name comes from the mapping | `poc-tests/src/test/`, `core/.../Queries.scala` (`Cursor`), `core/.../core/QueryCompiler.scala` (`localeLiteral`) |
+| E-O46 | code, test, measurement | PostgreSQL 15 to 19 (1.2): the suites, the pilots, the conformance program on the JVM and Node.js and the Scala EE Blog on 15.20, 16.16, 17.12, 18.7 and 19.0; the native image on 15.20; the old and the new save statement on 19.0 | `pg15/report.md`, `poc-tests/…/PostgresVersionsSuite.scala` |
 | E-O34 | decision | The owner's answer to Q-O15 on a decision card, 2026-12-08: "@Owner-Feld im Kind, in 1.1" ("Das Kind bekommt ein Besitzer-Feld, das beim Hinzufügen/Entfernen sofort gesetzt wird; braucht einen Hook in Property 1.1"), passed on by the coordinator | This document, 3.1, 14, 14.1, 14.3 |
 | E-O33 | measurement | G3-F3: the ORM page's allocation profile after the changes, by first ORM frame and by class (JFR) | `perf-alloc/report.md`, `perf-alloc/evidence/E-O33-alloc-profile-after.txt` |
 | E-O32 | measurement | G3-F3: `g3Bench` before (`9f83a7c`) and after, alternating, four runs pinned under `LOADRUN.lock`: 1.93 to 1.18 MiB per page, page median 1.19–1.24 to 1.07–1.10 of Hibernate's | `perf-alloc/report.md`, `perf-alloc/evidence/E-O32-alloc-before-after.txt` |
@@ -1759,6 +1770,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
 | 0.70 | 2026-12-09 | F-C4-12: `StaleProblemsMapper`'s `@Inject` constructor without parameters; the ORM's beans checked by the CDI validator (`docs/ao14/report.md`) |
+| 0.74 | 2026-12-22 | PostgreSQL 15 to 19 instead of 19 alone (`docs/pg15/report.md`, E-O46): the assertion without `error_on_null` (5.4), the time-out before 17, the check of the server's version, the baseline (11, Q-O4); header |
 | 0.72 | 2026-12-11 | WP23: conditions, orders and paths from selectors outside a query, `Pred.of`, `Sort.of`, `Sort.all`, `Paths.of`, `Paths.at`; the translation editor by selectors (7.3, 14.8, `docs/wp23/report.md`); header |
 | 0.73 | 2026-12-12 | The family's security review: a cursor no page gave is an `IllegalArgumentException` (7.3), a named locale is letters, digits, `-` and `_` (8.2; E-O45); header |
 | 0.71 | 2026-12-11 | WP22: the query language covers the stack's SQL, G1 to G11 but G8 (7.3, 14.8, `docs/wp22/report.md`); header |

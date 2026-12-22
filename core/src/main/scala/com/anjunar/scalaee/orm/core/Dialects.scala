@@ -125,8 +125,8 @@ trait QueryCompiler:
                 wait: com.anjunar.scalaee.orm.LockWait, shared: Boolean = false): Compiled =
     throw new UnsupportedOperationException(s"${getClass.getName} has no locking queries (1.1)")
 
-/** PostgreSQL 19, the ORM's dialect since draft 0.2 (11): one statement per save with its assertion inside (5.4),
-  * parameters as text cast in the statement (`$1::jsonb`), SQLSTATEs for failures.
+/** PostgreSQL 15 and later, the ORM's dialect since draft 0.2 (11): one statement per save with its assertion inside
+  * (5.4), parameters as text cast in the statement (`$1::jsonb`), SQLSTATEs for failures.
   */
 private[orm] object PostgresDialect extends Dialect:
   def name: String = "postgresql"
@@ -142,8 +142,10 @@ private[orm] object PostgresDialect extends Dialect:
   override def lockTimeout: Option[(String, String)] =
     Some(("select current_setting('lock_timeout')", "select set_config('lock_timeout', $1, true)"))
 
+  override def begin(options: com.anjunar.scalaee.orm.TransactionOptions): Vector[String] = begin(options, TransactionTimeout)
+
   // 1.1, WP10 (docs/uow/design.md 2.3): the isolation level first, then read-only, then PostgreSQL's own time-out
-  override def begin(options: com.anjunar.scalaee.orm.TransactionOptions): Vector[String] =
+  override def begin(options: com.anjunar.scalaee.orm.TransactionOptions, server: => Int): Vector[String] =
     import com.anjunar.scalaee.orm.Isolation
     options.isolation.map {
       case Isolation.ReadCommitted  => "set transaction isolation level read committed"
@@ -151,7 +153,18 @@ private[orm] object PostgresDialect extends Dialect:
       case Isolation.Serializable   => "set transaction isolation level serializable"
     }.toVector ++
       (if options.readOnly then Vector("set transaction read only") else Vector.empty) ++
-      options.timeout.map(t => s"set local transaction_timeout = '${math.max(1L, t.toMillis)}ms'").toVector
+      options.timeout.map { t =>
+        val ms = math.max(1L, t.toMillis)
+        if server >= TransactionTimeout then s"set local transaction_timeout = '${ms}ms'"
+        else
+          // before 17: no statement and no pause between two may take longer than the whole transaction; a stricter
+          // limit the application set already stays
+          "select set_config(s.name, '" + ms + "ms', true) from (values ('statement_timeout'), ('idle_in_transaction_session_timeout')) as s(name) " +
+            "where current_setting(s.name)::interval = interval '0' or current_setting(s.name)::interval > interval '" + ms + " ms'"
+      }.toVector
+
+  /** The first version with `transaction_timeout`. */
+  private final val TransactionTimeout = 17
 
   def statements(root: EntityMapping, locales: Seq[String]): AggregateStatements = new PostgresStatements(root, locales)
 
@@ -174,7 +187,7 @@ private[orm] object PostgresDialect extends Dialect:
     b.append('}').toString
 
   def failure(f: SqlFailure): FailureKind = f.sqlState match
-    case "22004" => FailureKind.AssertionFailed // error_on_null (5.4)
+    case "22004" => FailureKind.AssertionFailed // null_value_not_allowed, by the save's assertion (5.4)
     case "23503" => FailureKind.ForeignKey
     case "23505" => FailureKind.Unique
     case "55P03" => FailureKind.LockNotAvailable // lock_not_available: NOWAIT, lock_timeout

@@ -3,7 +3,7 @@
 ## What this project is
 
 The ORM of the Scala EE family: aggregates of property-based Scala 3 classes (Scala EE Property, Reflection) on
-PostgreSQL 19, one atomic SQL statement and one round trip per ordinary operation, on the JVM, in a native image and on
+PostgreSQL 15 to 19, one atomic SQL statement and one round trip per ordinary operation, on the JVM, in a native image and on
 Node.js (WebAssembly with JSPI).
 
 State (2026-12-08): architecture draft 0.45 (`docs/ARCHITECTURE.md`) with the owner's decisions of 2026-12-08: Q-O1,

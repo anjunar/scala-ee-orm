@@ -133,6 +133,7 @@ final class CountingSource(inner: ConnectionSource) extends ConnectionSource:
       override def beginReadOnly(): Unit   = c.beginReadOnly()
       def commit(): Unit                   = c.commit()
       def rollback(): Unit                 = c.rollback()
+      override def serverVersion: Int      = c.serverVersion
       def release(b: Boolean): Unit =
         released += 1
         if b then broken += 1

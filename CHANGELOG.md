@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* PostgreSQL 15, 16, 17 and 18 beside 19. 1.1.0 needs 19, for the function `error_on_null` in every save; the statement
+  now uses `jsonb_set_lax`, with the same meaning and the same SQLSTATE. An older server is refused at the first
+  connection: "Scala EE ORM needs PostgreSQL 15 or later; this server is PostgreSQL 14" (`docs/pg15/report.md`).
+* A transaction's `timeout` on PostgreSQL 15 and 16, which have no `transaction_timeout`: the server ends a statement or
+  a pause that takes longer than the whole transaction may.
 * Fixed on Node.js: a connection that the database ended, as at its restart, ended the server's process with an
   unhandled `error` event. The pool now opens a new connection; a statement on a connection that was in use fails with
   `SqlFailure` (08006).

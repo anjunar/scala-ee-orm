@@ -184,6 +184,16 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
     if elements.isEmpty then s"(select json_agg($row) from $cte g)"
     else s"(select json_agg(s.a) from (select $row as a from $cte g union all ${elements.mkString(" union all ")}) s)"
 
+  /** The assertion (5.4): `value` where every condition of `holds` does, else SQLSTATE 22004, which undoes the whole
+    * statement. `jsonb_set_lax` raises it for a null value in every version since 13, `error_on_null` (19) in the newest
+    * only. The count of `cte` stands in its path so that the planner cannot evaluate the call: with constants alone it
+    * would raise while the statement is planned, whatever the `case` says.
+    */
+  private def asserted(holds: Seq[String], value: String, cte: String): String =
+    s"""case when ${holds.mkString("\n    and ")}
+       |    then $value::text
+       |    else jsonb_set_lax('{}', array[(select count(*) from $cte)::text], null, true, 'raise_exception')::text end""".stripMargin
+
   /** The owners of `c`'s rows that existed before the statement, inside the guarded aggregates. */
   private def existingOwners(c: CollectionMapping): String = c.owner.parent match
     case None => s"select g.${root.id.quoted} from guard g"
@@ -236,12 +246,12 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
     val lp = 2 + tree.size
     for j <- links.indices do b.append(linkInsert(j, lp + j, insert = true))
     val linkCounts = links.indices.map(j => s"(select count(*) from li_$j) = jsonb_array_length($$${lp + j}::jsonb)")
-    b.append(s"\nselect error_on_null(case when ${(Seq("true") ++ counts ++ linkCounts).mkString(" and ")} then ${answer("i_root")} end)::text")
+    b.append(s"\nselect ${asserted(("exists (select 1 from i_root)" +: counts) ++ linkCounts, answer("i_root"), "i_root")}")
     b.toString
 
   /** A save of aggregates that exist (5.2 with the masks of 5.3 and the assertion of 5.4). The answer is NULL when the
     * guard found no row (stale). Parameters: the roots, then per collection of the tree the deleted, the updated and
-    * the inserted elements; `error_on_null` raises SQLSTATE 22004 and undoes everything when a root of `$1` was not
+    * the inserted elements; the assertion raises SQLSTATE 22004 and undoes everything when a root of `$1` was not
     * guarded or a child statement touched another number of rows than the diff named. The guard is also the tenant's
     * (8.1): the owned rows are reached through it.
     */
@@ -296,8 +306,7 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
     b.append(s"\nselect case when not exists (select 1 from guard) then null\n")
     // Every root guarded (saveAll: all or nothing, 5.4), every child statement as many rows as its array.
     val all = (s"(select count(*) from guard) = jsonb_array_length($$1::jsonb)" +: checks) ++ linkChecks
-    b.append(s"  else error_on_null(case when ${all.mkString("\n    and ")}\n")
-    b.append(s"    then ${answer("guard")} end)::text end")
+    b.append(s"  else ${asserted(all, answer("guard"), "guard")} end")
     b.toString
 
   /** A delete (4.4): the version guard; the elements at every level go by `ON DELETE CASCADE`. No row: stale or gone. */

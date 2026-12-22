@@ -25,8 +25,27 @@ trait DbConnection:
   def beginReadOnly(): Unit = begin()
   def commit(): Unit
   def rollback(): Unit
+  /** The major version of the PostgreSQL server (1.2), for the few statements that depend on it. A source that knows it
+    * without a statement overrides this one, which asks; a database without a server is never asked.
+    */
+  def serverVersion: Int = PostgresVersion.major(query("show server_version_num", Nil).head.nn)
   /** Back to the source; `broken` discards it. Called exactly once. */
   def release(broken: Boolean): Unit
+
+/** The versions of PostgreSQL the ORM runs on (11). The sources check a new connection's server, so that an older one is
+  * refused by name when the application starts, not by a missing function at its first save.
+  */
+object PostgresVersion:
+  /** The oldest supported major version: the suites run on each one from here to 19. */
+  final val Minimum = 15
+
+  /** The major version of `server_version_num`: 15 of `150020`. */
+  def major(number: String): Int = number.toInt / 10000
+
+  /** Refuses a server older than [[Minimum]] with SQLSTATE 0A000 (`feature_not_supported`). */
+  def check(major: Int): Unit =
+    if major < Minimum then
+      throw new SqlFailure("0A000", None, s"Scala EE ORM needs PostgreSQL $Minimum or later; this server is PostgreSQL $major", null)
 
 /** A database error as the driver reported it. `lostDuringCommit`: the connection broke while `COMMIT` was in flight. */
 final class SqlFailure(

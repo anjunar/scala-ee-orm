@@ -6,7 +6,7 @@ import scala.scalajs.js
 import scala.scalajs.js.annotation.JSImport
 import scala.scalajs.js.wasm.JSPI.allowOrphanJSAwait
 
-import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, SqlFailure, Waits}
+import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, PostgresVersion, SqlFailure, Waits}
 
 @js.native
 @JSImport("pg", JSImport.Default)
@@ -24,7 +24,8 @@ private object Pg extends js.Object:
   * (5.5 point 3, E-O19), statements prepared once per connection (a name per text), parameters sent as text and cast in
   * the statement, the first column of every row read as text (no type parsing: the ORM decodes the JSON itself).
   *
-  * `config` is node-postgres's pool configuration (`connectionString`, `max`, …).
+  * `config` is node-postgres's pool configuration (`connectionString`, `max`, …). A server older than PostgreSQL 15 is
+  * refused when the first connection is leased (`PostgresVersion`).
   */
 final class NodePgSource(config: js.Dictionary[js.Any]) extends ConnectionSource:
   if !config.contains("options") then config("options") = "-c plan_cache_mode=force_generic_plan"
@@ -41,7 +42,21 @@ final class NodePgSource(config: js.Dictionary[js.Any]) extends ConnectionSource
   /** No type parsing: every value as PostgreSQL's text. */
   private val rawTypes = js.Dynamic.literal(getTypeParser = ((_: js.Any, _: js.Any) => ((v: js.Any) => v): js.Function1[js.Any, js.Any]): js.Function2[js.Any, js.Any, js.Function1[js.Any, js.Any]])
 
-  def lease(): DbConnection = new Leased(NodePgSource.await(pool.connect().asInstanceOf[js.Promise[js.Dynamic]]))
+  // the server's major version, asked on the first connection (node-postgres does not keep what the server announces)
+  private var server = 0
+
+  def lease(): DbConnection =
+    val c = new Leased(NodePgSource.await(pool.connect().asInstanceOf[js.Promise[js.Dynamic]]))
+    if server == 0 then
+      try
+        val major = PostgresVersion.major(c.query("show server_version_num", Nil).head.nn)
+        PostgresVersion.check(major)
+        server = major
+      catch
+        case t: Throwable =>
+          c.release(true)
+          throw t
+    c
 
   override def close(): Unit = NodePgSource.await(pool.end().asInstanceOf[js.Promise[Unit]])
 
@@ -71,6 +86,8 @@ final class NodePgSource(config: js.Dictionary[js.Any]) extends ConnectionSource
       try run("commit", Nil)
       catch case f: SqlFailure if f.sqlState.startsWith("08") => throw new SqlFailure(f.sqlState, f.constraint, f.getMessage, f, lostDuringCommit = true)
     def rollback(): Unit = run("rollback", Nil)
+
+    override def serverVersion: Int = server
 
     def release(broken: Boolean): Unit =
       if released then throw new IllegalStateException("released twice")

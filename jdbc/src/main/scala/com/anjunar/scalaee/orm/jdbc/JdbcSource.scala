@@ -8,7 +8,7 @@ import scala.collection.mutable
 
 import org.postgresql.{PGConnection, PGStatement}
 
-import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, SqlFailure}
+import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, PostgresVersion, SqlFailure}
 
 /** The connection source over pgJDBC (10.2, `scala-ee-orm-jdbc`): connections that use the generic plan of every
   * statement from its first execution (`plan_cache_mode`, 5.5 point 3, E-O19). Statements are prepared on the server
@@ -31,12 +31,13 @@ import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, SqlFailure}
   *    discards it. The plan setting is sent once per physical connection the pool hands out.
   *
   * A data source must hand out pgJDBC's connections, or wrappers that unwrap to `PGConnection`. With `genericPlans`
-  * false no setting is sent, for a data source whose `options` set it already.
+  * false no setting is sent, for a data source whose `options` set it already. A server older than PostgreSQL 15 is
+  * refused when its first connection is leased (`PostgresVersion`).
   */
 final class JdbcSource private (connect: () => Connection, maxIdle: Int, pooled: Boolean, genericPlans: Boolean)
     extends ConnectionSource:
   private val idle = mutable.ArrayDeque.empty[Connection]
-  // the physical connections of a pool that have the plan setting already
+  // the physical connections of a pool that are checked and have the plan setting already
   private val configured = java.util.Collections.synchronizedMap(new java.util.WeakHashMap[AnyRef, java.lang.Boolean])
 
   /** Connections from pgJDBC's `url` with `properties`, up to `maxIdle` of them kept idle. */
@@ -48,15 +49,18 @@ final class JdbcSource private (connect: () => Connection, maxIdle: Int, pooled:
       val c = try connect() catch case e: SQLException => throw failure(e)
       try
         if !c.getAutoCommit then c.setAutoCommit(true)
-        if genericPlans then
-          val physical: AnyRef = if c.isWrapperFor(classOf[PGConnection]) then c.unwrap(classOf[PGConnection]) else c
-          if !configured.containsKey(physical) then
-            JdbcSource.generic(c)
-            configured.put(physical, java.lang.Boolean.TRUE)
+        val physical: AnyRef = if c.isWrapperFor(classOf[PGConnection]) then c.unwrap(classOf[PGConnection]) else c
+        if !configured.containsKey(physical) then
+          PostgresVersion.check(JdbcSource.serverVersion(c))
+          if genericPlans then JdbcSource.generic(c)
+          configured.put(physical, java.lang.Boolean.TRUE)
       catch
         case e: SQLException =>
           JdbcSource.discard(c)
           throw failure(e)
+        case e: SqlFailure =>
+          JdbcSource.discard(c)
+          throw e
       new Leased(c)
     else
       val c = synchronized(if idle.isEmpty then null else idle.removeHead())
@@ -65,11 +69,12 @@ final class JdbcSource private (connect: () => Connection, maxIdle: Int, pooled:
   private def open(): Connection =
     val c = connect()
     try
+      PostgresVersion.check(JdbcSource.serverVersion(c))
       if genericPlans then JdbcSource.generic(c)
       c.setAutoCommit(true)
       c
     catch
-      case e: SQLException =>
+      case e: (SQLException | SqlFailure) =>
         JdbcSource.discard(c)
         throw e
 
@@ -126,6 +131,10 @@ final class JdbcSource private (connect: () => Connection, maxIdle: Int, pooled:
       try
         c.rollback()
         c.setAutoCommit(true)
+      catch case e: SQLException => throw failed(e)
+
+    override def serverVersion: Int =
+      try JdbcSource.serverVersion(c)
       catch case e: SQLException => throw failed(e)
 
     def release(broken: Boolean): Unit =
@@ -212,6 +221,9 @@ object JdbcSource:
     else serviced(url) match
       case Some(d) => connectWith(d, url, p)
       case None    => DriverManager.getConnection(url, p) // its "No suitable driver"
+
+  /** The server's major version, which pgJDBC has from the connection's start, without a statement. */
+  private def serverVersion(c: Connection): Int = c.getMetaData.getDatabaseMajorVersion
 
   /** The generic plan from the first execution (E-O19) on a connection a data source opened. */
   private def generic(c: Connection): Unit =

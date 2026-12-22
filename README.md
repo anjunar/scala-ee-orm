@@ -37,6 +37,8 @@ lazy val app = project
   )
 ```
 
+On PostgreSQL the ORM needs version 15 or later from 1.2 on; 1.1.0 needs PostgreSQL 19.
+
 The ORM's plug-in adds `ormValidate`, which checks the mapping at build time without a database, and `ormVerify` and
 `ormMigrationPreview`, which compare it with one. It needs sbt 2.1 and Scala 3.9.0 or later; the family is built and
 checked on JDK 25.
@@ -126,7 +128,8 @@ In this repository:
 ## Building from source
 
 sbt 2.1 from PowerShell, Scala 3.9.0, JDK 25, Node.js for Scala.js, and a PostgreSQL 19 laboratory on
-127.0.0.1:54329 (`CLAUDE.md` says how to start it). The other members come from Maven Central.
+127.0.0.1:54329 (`CLAUDE.md` says how to start it). The other members come from Maven Central. Continuous integration
+runs the suites on PostgreSQL 15, 16, 17 and 18 too; keep new SQL to what 15 has, or ask the server's version.
 
 ```text
 sbt --server "pocTests/testFull; pilotGallery/testFull; pilotUser/testFull; apiCheck; conformanceCheck"

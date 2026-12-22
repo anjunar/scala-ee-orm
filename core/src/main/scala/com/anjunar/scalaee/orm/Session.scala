@@ -1736,7 +1736,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     committedChanges.clear()
     beforeHooks.clear()
     afterHooks.clear()
-    try for st <- db.dialect.begin(options) do c.query(st, Nil)
+    try for st <- db.dialect.begin(options, c.serverVersion) do c.query(st, Nil)
     catch
       case t: Throwable =>
         endTransaction(commit = false, t)

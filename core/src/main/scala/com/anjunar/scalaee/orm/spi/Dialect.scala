@@ -48,6 +48,10 @@ trait Dialect:
   def filterCte: String = "as"
   /** The statements after `BEGIN` that set a transaction's options (1.1, WP10; docs/uow/design.md 2.3); none by default. */
   def begin(options: com.anjunar.scalaee.orm.TransactionOptions): Vector[String] = Vector.empty
+  /** As `begin(options)`, for a database whose statements depend on the major version of its server
+    * (`DbConnection.serverVersion`), read only where they do (1.2).
+    */
+  def begin(options: com.anjunar.scalaee.orm.TransactionOptions, server: => Int): Vector[String] = begin(options)
   /** The statements after `COMMIT` or `ROLLBACK` that undo what `begin` set on the connection; none by default. */
   def end(options: com.anjunar.scalaee.orm.TransactionOptions): Vector[String] = Vector.empty
   /** Whether a `RequiresNew` transaction may begin while this session runs one (design 7): always on PostgreSQL; on a
@@ -72,7 +76,7 @@ trait Dialect:
   def lockTimeout: Option[(String, String)] = None
 
 object Dialect:
-  /** PostgreSQL 19 (11), the default. */
+  /** PostgreSQL 15 and later (11), the default. */
   val postgresql: Dialect = PostgresDialect
 
 /** What a database failure means to the ORM (4.6). */

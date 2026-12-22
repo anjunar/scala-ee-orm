@@ -9,7 +9,7 @@
 //   poc-tests/ AP0 on PostgreSQL 19 (docs/ap0/report.md); not published.
 //   node/   scala-ee-orm-node: the same direct Session over node-postgres on WebAssembly with JSPI (Q-O5). Phase 4.
 //
-// The siblings come from Maven Central. PostgreSQL 19 is the baseline (Q-O4).
+// The siblings come from Maven Central. PostgreSQL 15 is the baseline, 19 the laboratory (Q-O4).
 //
 // The Scala Next axis: SCALA_EE_SCALA_VERSION, read when the build is loaded, sets the Scala version of the whole
 // build, as in the siblings. Default: 3.9.0 (LTS).
@@ -692,6 +692,10 @@ lazy val conformanceCheckImpl = Def.task {
     // a database's restart: node-postgres tells of a lost connection by an event that ends the process if nobody hears it
     if (label == "wasm" && !lines.exists(_ == "wasm: connections the database ended: after an idle one the next works true, a leased one's statement fails with 08006, then the next works true")) {
       failures += 1; summary += "wasm: the program did not outlive connections that the database ended"
+    }
+    // the server's own time-out of a transaction, whose statements depend on its version (1.2)
+    if (label == "wasm" && !lines.exists(_ == "wasm: a statement past its transaction's time-out is ended by the server true, then the next works true")) {
+      failures += 1; summary += "wasm: the server did not end a statement past its transaction's time-out"
     }
   }
   summary += (if (failures == 0) "result: PASS" else s"result: FAIL ($failures)")

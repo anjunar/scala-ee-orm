@@ -1,5 +1,6 @@
 # Continuous integration on Linux: the suites and the conformance program against PostgreSQL 19 and SQLite, on
 # HotSpot, Node.js (WebAssembly) and as a native image.
+# A second job runs the suites, the pilots and the conformance program on the older versions of PostgreSQL (README).
 # The other members of the family come from Maven Central, in the versions the build names. Each step is an sbt of its
 # own (`sbt --server -batch`, no thin client), and runs even if an earlier one failed, so that one run names every
 # failing check.
@@ -120,4 +121,88 @@ jobs:
           path: |
             target/conformance/**/*.txt
             target/api-check/**/*.txt
+          if-no-files-found: ignore
+
+  versions:
+    name: PostgreSQL ${{ matrix.postgres }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['15', '16', '17', '18'] # from spi.PostgresVersion.Minimum on; 19 is the job above
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres }}
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8
+          POSTGRES_DB: orm_conf
+        ports: ['54329:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      SCALA_EE_ORM_NATIVE: '0' # the native image is the job above
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: GraalVM for JDK 25
+        uses: graalvm/setup-graalvm@v1
+        with:
+          java-version: '25'
+          distribution: 'graalvm'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Node.js 26
+        uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+
+      - name: sbt launcher
+        uses: sbt/setup-sbt@v1
+        with:
+          sbt-runner-version: 2.1.2
+          disk-cache: false
+
+      - name: node-postgres and sqlite-wasm
+        run: npm ci --no-audit --no-fund
+
+      # Read only: the job above keeps the downloads.
+      - name: Cache of the downloads
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.sbt/boot
+            ~/.cache/coursier
+          key: sbt-${{ runner.os }}-${{ hashFiles('build.sbt', 'project/*.sbt', 'project/build.properties') }}
+          restore-keys: sbt-${{ runner.os }}-
+
+      - name: Dependencies
+        id: dependencies
+        run: |
+          for pause in 60 120 240 0; do
+            sbt --server -batch update && exit 0
+            sleep $pause
+          done
+          exit 1
+
+      - name: The suites
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: sbt --server -batch "pocTests/testFull"
+
+      - name: The pilots
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: sbt --server -batch "pilotGallery/testFull; pilotUser/testOnly *UserPilotSuite"
+
+      - name: The conformance program on HotSpot and Node.js
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' }}
+        run: sbt --server -batch "conformanceCheck"
+
+      - name: Logs of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: logs-postgresql-${{ matrix.postgres }}
+          path: target/conformance/**/*.txt
           if-no-files-found: ignore

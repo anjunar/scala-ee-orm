@@ -3,7 +3,9 @@ package com.anjunar.scalaee.orm.conformance
 import scala.scalajs.js
 import scala.scalajs.js.wasm.JSPI.allowOrphanJSAwait
 
-import com.anjunar.scalaee.orm.Session
+import scala.concurrent.duration.*
+
+import com.anjunar.scalaee.orm.{Database, DatabaseError, Session, TransactionOptions, sql}
 import com.anjunar.scalaee.orm.node.NodePgSource
 import com.anjunar.scalaee.orm.spi.SqlFailure
 
@@ -22,6 +24,7 @@ object WasmMain:
         interleaved(source)
         WebStack.run(source).foreach(println)
         lostConnections(conn)
+        timedOut(source)
       finally source.close()
     }
     val failed: js.Function1[Any, Unit | js.Thenable[Unit]] = e =>
@@ -48,6 +51,21 @@ object WasmMain:
     val r    = js.await(both)
     val starts = trace.indexOf("b start") < trace.indexOf("a loaded")
     println(s"wasm: two interleaved turns, results equal ${r(0) == r(1)}, the second started before the first ended $starts")
+
+  /** A statement runs past its transaction's time-out: the server ends it, by the limits its version has
+    * (`Dialect.begin`), and the pool's next connection works.
+    */
+  private def timedOut(source: NodePgSource): Unit =
+    val db = new Database(source)
+    val t0 = System.nanoTime()
+    val ended =
+      try db.session:
+        Session.current.transactionWith(TransactionOptions(timeout = Some(300.millis))):
+          Session.current.rows(sql"select pg_sleep(20)::text as t")
+          false
+      catch case _: DatabaseError => (System.nanoTime() - t0).nanos < 10.seconds
+    val next = db.session(Session.current.rows(sql"select 1 as one")).size == 1
+    println(s"wasm: a statement past its transaction's time-out is ended by the server $ended, then the next works $next")
 
   /** The database ends the pool's connections, as its restart does: once while they are idle, once while one is leased
     * between two statements. Node ends a process whose 'error' event nobody hears, so this line shows that it lives on,

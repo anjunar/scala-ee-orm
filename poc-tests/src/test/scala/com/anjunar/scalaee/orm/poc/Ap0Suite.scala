@@ -148,7 +148,7 @@ class Ap0Suite extends LabSuite:
       lines.removeAt(0)
       order.status.set(OrderStatus.Cancelled)
       val e = intercept[AggregateDamaged](s.save(order))
-      assert(e.getCause.getMessage.contains("null value not allowed"), e.getCause.getMessage)
+      assertEquals(e.getCause.asInstanceOf[com.anjunar.scalaee.orm.spi.SqlFailure].sqlState, "22004")
       assertEquals(version("orders", ids.head), 0L)
       assertEquals(sql("select status from orders where id = $1::uuid", ids.head.toString).head, "Open")
 
