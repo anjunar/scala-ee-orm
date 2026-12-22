@@ -5,7 +5,7 @@ import java.util.UUID
 import scala.collection.mutable
 
 import com.anjunar.scalaee.json.Json
-import com.anjunar.scalaee.orm.core.{CollectionMapping, LinkMapping, Codec, ColumnMapping, Compiled, CountingCompiled, EntityMapping, Mapping, QueryCompiler, RefBinder, RowReader, Schema, SchemaDef, Statements, AggregateStatements, WriteCheck, WriteStep}
+import com.anjunar.scalaee.orm.core.{CollectionMapping, LinkMapping, LiveQueries, Codec, ColumnMapping, Compiled, CountingCompiled, EntityMapping, Mapping, QueryCompiler, Reads, RefBinder, RowReader, Schema, SchemaDef, Statements, AggregateStatements, WriteCheck, WriteStep, Writes}
 import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, Dialect, FailureKind, SqlFailure, Validator}
 import com.anjunar.scalaee.property.{Observable, Property, ReadOnlyListProperty, ReadOnlySetProperty}
 import com.anjunar.scalaee.property.path.{PathStep, PropertyPath}
@@ -100,6 +100,33 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
     val s = openSession(readOnly = true)
     try body(using s)
     finally s.close()
+
+  /** Runs `body` now and again whenever committed work changed something of what it read, until the answer is closed
+    * (1.2, 8.5): `db.live { show(Session.current.query[Task].list) }`. See [[LiveQuery]].
+    */
+  def live(body: Session ?=> Unit): LiveQuery = liveIn(SessionScope())(body)
+
+  /** [[live]] for a tenant and a locale (8.1, 8.2): another tenant's rows are not its. */
+  def liveIn(scope: SessionScope)(body: Session ?=> Unit): LiveQuery =
+    val query = new LiveQuery(this, scope, body)
+    liveQueries.add(query)
+    query
+
+  /** How this database's live queries run. */
+  @volatile var liveSettings: LiveSettings = LiveSettings()
+
+  private[orm] val liveQueries = new LiveQueries(this)
+
+  /** Hears what the sessions of this database commit, after each commit, on the session's thread (1.2, 8.5): to tell
+    * another process, or to drop what a cache keeps. Unlike a [[SaveObserver]] it hears of bulk statements too, and gets
+    * tables and ids, no values. Not of what `changed` tells. Until the answer is closed.
+    */
+  def onChange(listener: DataChange => Unit): AutoCloseable = liveQueries.listen(listener)
+
+  /** Tells the live queries of a change that no session of this database committed: another process did, or a program that
+    * is not on this ORM. `DataChange.everything` where it is not known what.
+    */
+  def changed(change: DataChange): Unit = liveQueries.heard(change)
 
   private val beforeSaves = mutable.HashMap.empty[String, Boolean]
   private val beforeSaveDescriptor = Reflection.of[BeforeSave]
@@ -294,6 +321,10 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   private val beforeHooks                  = mutable.ArrayBuffer.empty[() => Unit]
   private val afterHooks                   = mutable.ArrayBuffer.empty[Outcome => Unit]
 
+  /** What this session reads, for the live query it runs (8.5). */
+  private[orm] var reads: Reads | Null = null
+  private var writes: Writes | Null    = null // of the running transaction, for live queries
+
   /** Statements this session sent, for the tests of 4.2 (one per load step, none on a second access). */
   var statementCount: Int = 0
   /** Nanoseconds spent waiting for statements (lease, round trip, reading the text rows), for the report beside the
@@ -322,6 +353,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   private def run(sql: String, params: Seq[String], onError: SqlFailure => Throwable = defaultError): Vector[String | Null] =
     checkDeadline()
+    if reads != null then reads.nn.statement(sql)
     statementCount += 1
     log += sql.linesIterator.next()
     val (text, ps) = prepared(sql, params)
@@ -341,6 +373,36 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     finally
       if c == null then leased.release(broken)
       statementNanos += System.nanoTime() - t0
+
+  /** `run` for a statement that reads the aggregates `ids` of the root's table `table` and nothing else: a live query runs
+    * again for them, not for each change of the table (8.5).
+    */
+  private def runFor(table: String, ids: Iterable[UUID], sql: String, params: Seq[String]): Vector[String | Null] =
+    val all = reads
+    if all == null then run(sql, params)
+    else
+      all.nn.aggregates(table, ids)
+      reads = null
+      try run(sql, params)
+      finally reads = all
+
+  /** The row `id` of `m`'s table, as `select` answers it in JSON. */
+  private def readRow(m: EntityMapping, id: UUID, select: String, what: => String): Option[String | Null] =
+    checkOpen(what)
+    checkMayWait(what)
+    val text   = db.dialect.rowsAsJson(select)
+    val params = Seq(id.toString)
+    (if m.isRoot then runFor(m.base.table, Seq(id), text, params) else run(text, params)).headOption
+
+  /** Tells the live queries what was written: now, or with the running transaction's commit (8.5). */
+  private[orm] def wrote(what: Writes => Unit): Unit =
+    if pinned != null then
+      if writes == null then writes = new Writes(scope.tenant)
+      what(writes.nn)
+    else if db.liveQueries.listening then
+      val w = new Writes(scope.tenant)
+      what(w)
+      db.liveQueries.committed(w)
 
   private def defaultError(f: SqlFailure): Throwable = db.dialect.failure(f) match
     case FailureKind.Unique =>
@@ -407,7 +469,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     checkOpen(what)
     checkMayWait(what)
     val text = s"select ${Mapping.quote(column.column)} as \"v\" from ${m.quotedTable} where ${m.id.quoted} = ${db.dialect.placeholder(1)}"
-    runQuery(Compiled(db.dialect.rowsAsJson(text), Vector(id.toString)), "deferred").headOption match
+    readRow(m, id, text, "deferred") match
       case None      => throw new NotLoaded(what, "the row is gone")
       case Some(row) =>
         val v = Json.parse(row.nn).asInstanceOf[Json.Obj].fields.collectFirst { case ("v", j) => j }.getOrElse(Json.Null)
@@ -549,7 +611,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     (held.map(id => id -> identity((m.table, id))).filter(x => m.accepts(x._2)) ++ loaded.map(r => r.id.get -> r)).toMap
 
   private def loadRoots(m: EntityMapping, ids: Seq[UUID]): Vector[Root] =
-    val rows = run(db.statements(m).loadRoots, Seq(uuidArray(ids)))
+    val rows = runFor(m.base.table, ids, db.statements(m).loadRoots, Seq(uuidArray(ids)))
     rows.map(r => hydrateRoot(m, rowReader.elements(r.nn))).filter(m.accepts)
 
   /** A root from a row of `m`'s table; in a hierarchy the class the row names (3.5), whatever `m` is. */
@@ -653,7 +715,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val chunk = owner +: others
     val byId  = chunk.map(o => m.idOf(o) -> o).toMap
     val rm    = m.rootMapping
-    val rows  = run(db.statements(rm).loadCollection(c), Seq(uuidArray(byId.keys)))
+    val roots = state.root +: others.flatMap(o => Option(snapshotOf(o)).flatMap(_.collections.get(c.name)).map(_.root))
+    val rows  = runFor(rm.table, roots.map(_.id.get), db.statements(rm).loadCollection(c), Seq(uuidArray(byId.keys)))
     val e     = c.element
     var found = false
     // one row per element, grouped by owner; a null element for an owner without elements (Statements.loadCollection)
@@ -709,7 +772,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       .distinct.take(n - 1).toVector
     val byId  = (owner +: others).map(o => m.idOf(o) -> o).toMap
     val rm    = m.rootMapping
-    val rows  = run(db.statements(rm).loadLinks(l), Seq(uuidArray(byId.keys)))
+    val roots = state.root +: others.flatMap(o => Option(snapshotOf(o)).flatMap(_.collections.link(l.name)).map(_.root))
+    val rows  = runFor(rm.table, roots.map(_.id.get), db.statements(rm).loadLinks(l), Seq(uuidArray(byId.keys)))
     val grouped = mutable.LinkedHashMap.empty[UUID, (Long, mutable.ArrayBuffer[UUID])]
     for row <- rows do
       val values = rowReader.elements(row.nn)
@@ -759,7 +823,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     checkOpen(s"refresh ${root.id.get}")
     checkMayWait(s"refresh ${root.id.get}")
     val m    = mappingOf(root)
-    val rows = run(db.statements(m).loadRoots, Seq(uuidArray(Seq(root.id.get))))
+    val rows = runFor(m.base.table, Seq(root.id.get), db.statements(m).loadRoots, Seq(uuidArray(Seq(root.id.get))))
     if rows.isEmpty then throw new NotFound(m.descriptor.name, root.id.get)
     // one batch: a listener of a cleared collection hears of it after the collection was unloaded again (the caveat
     // of Q-O13: a listener that reads it then is in a delivery, and that load is refused with LoadInBatch)
@@ -843,7 +907,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     checkWritable(s"bulk write of $what")
     def body: Int =
       for c <- cs.init do run(c.sql, c.params.asInstanceOf[Seq[String]])
-      queryCount(cs.last).toInt
+      val changed = queryCount(cs.last).toInt
+      wrote(w => cs.foreach(c => w.statement(c.sql)))
+      changed
     if pinned == null then transaction(body) else body
 
   /** A bulk delete of the roots that match (7.3); their owned rows go by cascade. Answers how many. Instances loaded
@@ -858,6 +924,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     checkOpen(s"delete ${m.descriptor.name}")
     checkWritable("deleteWhere")
     val rows = run(c.sql, c.params.asInstanceOf[Seq[String]], deleteError)
+    wrote { w => w.table(m.base.table); w.deleted(m.base.table) }
     if c.isInstanceOf[CountingCompiled] then rows.size else rows.head.nn.toInt
 
   private[orm] def compilerOf(m: EntityMapping): QueryCompiler = db.compiler(m)
@@ -923,7 +990,10 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val (sql, params) = fragmentText(f)
     checkTenantTables(sql, Set.empty)
     val c = db.dialect.countedDml(sql, params)
-    queryCount(c).toInt
+    val changed = queryCount(c).toInt
+    wrote(_.statement(sql))
+    changed
+
   private def fragmentText(f: Fragment): (String, Vector[String | Null]) =
     val b      = new StringBuilder
     val params = Vector.newBuilder[String | Null]
@@ -1007,7 +1077,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     else
       val text = s"select ${columns.map(c => s"${c.quoted} as ${Mapping.quote(c.name)}").mkString(", ")} from ${m.quotedTable} " +
         s"where ${m.id.quoted} = ${db.dialect.placeholder(1)}"
-      runQuery(Compiled(db.dialect.rowsAsJson(text), Vector(entity.id.get.toString)), "translations").headOption match
+      readRow(m, entity.id.get, text, "translations") match
         case None => Map.empty
         case Some(row) =>
           val fields = Json.parse(row.nn).asInstanceOf[Json.Obj].fields.toMap
@@ -1423,10 +1493,17 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   /** Observers hear of the changes after the statement, or after the commit of the transaction they were made in (8.4). */
   private val committedChanges = mutable.ArrayBuffer.empty[Vector[EntityChange]]
 
-  private def announce(changes: Vector[EntityChange]): Unit =
-    if changes.nonEmpty && db.observers.nonEmpty then
-      if pinned != null then committedChanges += changes
-      else db.observers.foreach(_.saved(this, changes))
+  private def announce(m: EntityMapping, changes: Vector[EntityChange]): Unit =
+    if changes.nonEmpty then
+      wrote { w =>
+        val table = m.base.table
+        for c <- changes do
+          w.aggregate(table, c.root.id.get)
+          if c.kind == ChangeKind.Deleted then w.deleted(table)
+      }
+      if db.observers.nonEmpty then
+        if pinned != null then committedChanges += changes
+        else db.observers.foreach(_.saved(this, changes))
 
   private def write[T <: Root](roots: Seq[T], keep: Boolean = true): (Int, Vector[EntityChange]) =
     checkOpen("saveAll")
@@ -1465,8 +1542,8 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       val changes = (if inserts.nonEmpty then insertDiff.changes.toVector else Vector.empty) ++
         (if updates.nonEmpty then updateDiff.changes.toVector else Vector.empty)
       val n =
-        if inserts.nonEmpty && updates.nonEmpty && pinned == null then transaction { val k = both(); announce(changes); k }
-        else { val k = both(); announce(changes); k }
+        if inserts.nonEmpty && updates.nonEmpty && pinned == null then transaction { val k = both(); announce(m, changes); k }
+        else { val k = both(); announce(m, changes); k }
       (n, changes)
 
   private def execute(m: EntityMapping, plans: Vector[Planned], diff: Diff, insert: Boolean, keep: Boolean): Unit =
@@ -1634,7 +1711,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       root.ormSnapshot = before
       identity((m.table, root.id.get)) = root
     }
-    announce(Vector(EntityChange(ChangeKind.Deleted, m.descriptor.name, root.id.get, m.descriptor.name, root, Some(root), Vector.empty)))
+    announce(m, Vector(EntityChange(ChangeKind.Deleted, m.descriptor.name, root.id.get, m.descriptor.name, root, Some(root), Vector.empty)))
 
   /** Raises a loaded root's version by one now, without a change of its own (1.1, WP15, D-S5; JPA's
     * `OPTIMISTIC_FORCE_INCREMENT` and `PESSIMISTIC_FORCE_INCREMENT`): one guarded `update`, so that a writer that read
@@ -1653,6 +1730,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val was  = version(root)
     val rows = run(db.statements(m).forceIncrement, Seq(root.id.get.toString, was.toString))
     if rows.isEmpty then throw new StaleAggregate(m.descriptor.name, root.id.get, was, "another writer saved or deleted it")
+    wrote(_.aggregate(m.table, root.id.get))
     val now     = rows.head.nn.toLong
     val vcol    = mappingOf(root).version.get
     val before  = snap.nn
@@ -1691,6 +1769,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
               s"RequiresNew inside a write transaction on ${db.dialect.name}: the inner one would wait for the outer one's write lock (design 7)")
         val inner = new Session(db, readOnly, scope)
         inner.defaultBatchSize = defaultBatchSize
+        inner.reads = reads
         try inner.transactionWith(options.copy(propagation = Propagation.Required))(body)
         finally inner.close()
       case Propagation.Mandatory if pinned == null =>
@@ -1734,6 +1813,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     rollbackOnly = false
     provisional.clear()
     committedChanges.clear()
+    writes = null
     beforeHooks.clear()
     afterHooks.clear()
     try for st <- db.dialect.begin(options, c.serverVersion) do c.query(st, Nil)
@@ -1788,6 +1868,10 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       deadline = Long.MaxValue
       beforeHooks.clear()
       c.release(broken)
+    // the live queries first: they only take note, and a commit lost in flight may have happened (8.5)
+    val written = writes
+    writes = null
+    if written != null && outcome != Outcome.RolledBack then db.liveQueries.committed(written.nn)
     // committed: the observers hear of what it wrote, in order (8.4), then the hooks (design 2.4)
     if outcome == Outcome.Committed then
       val committed = committedChanges.toVector
@@ -1827,8 +1911,11 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       rollbackOnly = true
       throw new TransactionTimedOut(txOptions.nn.timeout.getOrElse(scala.concurrent.duration.Duration.Zero))
 
-  /** Saves and deletes are refused in a read-only transaction before any statement (design 2.3). */
+  /** Saves and deletes are refused in a read-only transaction before any statement (design 2.3), and in a live query,
+    * which would wake itself for ever (8.5).
+    */
   private[orm] def checkWritable(what: => String): Unit =
+    if reads != null then throw new IllegalStateException(s"$what in a live query, whose body only reads (8.5)")
     if pinned != null && txOptions.nn.readOnly then
       throw new IllegalStateException(s"$what in a read-only transaction (design 2.3)")
 

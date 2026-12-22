@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.77 · 22 December 2026 · 1.1.0 is released (14.8); `master` is 1.2 in development**
+**Draft 0.78 · 22 December 2026 · 1.1.0 is released (14.8); `master` is 1.2 in development**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 15 or later. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -957,6 +957,87 @@ interceptor around `Session.transaction`, and `CdiSaveEvents`, which fires `Save
 `scala-ee-orm-servlet` adds `OrmFilter`, a session per request, optionally transactional for the synchronous part,
 closed after the request or when its asynchronous context completes. The tenant and locale join in phase 5 (P4-F5).
 
+### 8.5 Live queries
+
+**[V]** (1.2, E-O50, `docs/live/report.md`) `db.live { … }` runs its body now, and again after each commit that changed
+something of what the body read, until its answer, a `LiveQuery`, is closed:
+
+```scala
+val open = db.live:
+  val tasks = Session.current.query[Task].where(_.done === false).list
+  board.show(tasks)
+```
+
+It is an effect over the database, not a kind of query: a body reads whatever it needs, several queries, references and
+collections on access, statements of the application's own, and nothing in it says what it depends on. It gives no
+difference between two results, for what follows it knows better how to compare: Scala EE WebSocket's live models send
+the pages what differs of a model.
+
+#### 8.5.1 What a commit tells
+
+A session notes what it writes, as root tables with the ids of the aggregates; an owned entity counts as its root's. In a
+transaction the notes wait for the commit and go with a rollback; outside one, each statement is told once it is over.
+Where the outcome is `Unknown` they are told: a run too many is better than one too few. It is the same place that
+serves `SaveObservers` (8.4), but those hear of saves only.
+
+| Written with | Told as |
+|---|---|
+| `save`, `saveAll`, `insert`, `delete`, `forceIncrement` | the ids of the roots; more than 1000 of one table are the whole table |
+| `update`, `deleteWhere`, `elements` | the whole table |
+| `execute` | the whole of every root's table the text names |
+| a delete whose foreign keys cascade to other roots | the whole of their tables |
+
+`Database.onChange` hears each of these as a `DataChange`, on the committing session's thread, and `Database.changed` puts
+one in that came from elsewhere. Where nobody listens and no live query is open, the notes are dropped.
+
+#### 8.5.2 What a run reads, and when it runs again
+
+The body gets a read-only session of its own, in the scope of `liveIn`, and that session notes its statements. A read by
+id (`get`, `find`, a `Ref`, a collection, a deferred column) is noted as the ids of its roots; every other statement as
+the tables of roots that its text names. A change concerns the query when it names one of those ids, or one of those
+tables, and is not another tenant's where the table has a tenant. So a page that shows one order sleeps through the
+changes of all others, and a list runs again for every change of its table, though it may show the same after it. To
+tell these apart, the database would have to evaluate each open query's condition for each change; what a run costs is
+one indexed query, and the live model behind it sends nothing where nothing differs.
+
+A table's name is searched in the text, not parsed: a name that only looks like a table's costs a run, none is missed.
+Views, functions and tables that belong to no described root are not known; `changed` tells of what they hide.
+
+* The body never runs on the caller's thread, and never at the same time as itself. A commit in the middle of a run that
+  concerns what the run read is one more run after it, so the last run always began after the last commit.
+* After a run the query rests for `LiveSettings.pause` (50 ms): a hundred commits in a row are a few runs. States in
+  between are not shown; a body is told how things are, not what happened.
+* At most `LiveSettings.atOnce` (4) live queries of a database run at a time, so that open pages do not take the
+  connections that requests need. The others wait in line.
+* A body that throws is reported (`LiveSettings.report`) and runs again after 1 s, 2 s, up to 30 s, or with the next
+  change of what it read before it threw.
+* The body only reads: `save` and the bulk statements are refused in it, for a live query that writes what it reads
+  would wake itself for ever.
+
+It runs on every target that has a session: on a virtual thread, and on Node.js in a turn that may suspend
+(`Waits.startWith`). Its timers do not keep a Node.js process alive.
+
+#### 8.5.3 Several servers
+
+One process hears only its own commits. `ChangeRelay(db, source)` tells the others through PostgreSQL's `LISTEN` and
+`NOTIFY`: after a commit it sends the `DataChange` as JSON, tables and ids and no values, and what the others send goes
+to `Database.changed`. `JdbcSource` and `NodePgSource` implement the SPI `Notifications` for it, each with one connection
+of its own.
+
+**[D]** The message goes after the commit, in a statement of its own, and not inside the transaction, where PostgreSQL would
+deliver it with the commit: transactions that `NOTIFY` commit one after the other, a save outside a transaction would
+need a second statement, and a commit must not fail for a message. What this costs: a server that
+dies between the two leaves the others behind until the next change of the same data, or until it is back, when it tells
+them that anything may have changed. A relay whose connection was away tells its own live queries the same.
+
+A message holds less than 8000 bytes: ids that do not fit are left out, and the whole table counts. What is committed
+while one is on its way goes out as one. PgBouncer's transaction mode does not carry a `LISTEN`; the source of the
+relay's connection has to reach the server. SQLite has one process that writes (14.4), and needs none of this; another
+message service takes `onChange`, `DataChange.render`, `DataChange.parse` and `changed`.
+
+With Scala EE Transaction a database that takes part in a global transaction tells its changes after the whole has
+committed. A transaction that recovery ends later is told by nobody: call `changed(DataChange.everything)` after it.
+
 ---
 
 ## 9. Schema
@@ -1731,6 +1812,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O47 | code, test | `ormValidate` by default (1.2): the scripted test `orm/validate-first` (a wrong `@Unique` ends each test task, `run`, `runMain`, `bgRun`, `bgRunMain` and `package` before a test or the program runs, on the JVM and Scala.js; one JVM for two runs over the same classes), `Phase3Suite`, `pocTests`; the Scala EE Blog with 1.1.0 and with this version | `docs/orm-validate/report.md` |
 | E-O48 | code, test | SQLite's driver in a second class loader of one JVM (1.2): the first connection failed with "No suitable driver" before the change; the conformance program in SQLite on the JVM and in the native image after it; the examples of Scala EE Docs, two suites on SQLite in one sbt JVM | `docs/sqlite/report.md`, `poc-tests/…/SqliteDriverSuite.scala` |
 | E-O49 | code | No reflection at run time (1.2): the class files of the published libraries' JARs, every row, scanned after a self-test that has to find every forbidden form; a `Class.forName` put into the core fails the scan | `build.sbt` (`reflectionCheck`), `project/ReflectionScan.scala` |
+| E-O50 | code, test | Live queries (1.2): what a commit tells and which queries run again, on PostgreSQL 19 and SQLite; two servers with a relay each, ended connections included; ten lines of the conformance program on every runtime; two Chrome windows at one server and at two | `docs/live/report.md`, `poc-tests/…/LiveQueriesSuite.scala`, `ChangeRelaySuite.scala`, `conformance/…/LiveConformance.scala` |
 | E-O34 | decision | The owner's answer to Q-O15 on a decision card, 2026-12-08: "@Owner-Feld im Kind, in 1.1" ("Das Kind bekommt ein Besitzer-Feld, das beim Hinzufügen/Entfernen sofort gesetzt wird; braucht einen Hook in Property 1.1"), passed on by the coordinator | This document, 3.1, 14, 14.1, 14.3 |
 | E-O33 | measurement | G3-F3: the ORM page's allocation profile after the changes, by first ORM frame and by class (JFR) | `perf-alloc/report.md`, `perf-alloc/evidence/E-O33-alloc-profile-after.txt` |
 | E-O32 | measurement | G3-F3: `g3Bench` before (`9f83a7c`) and after, alternating, four runs pinned under `LOADRUN.lock`: 1.93 to 1.18 MiB per page, page median 1.19–1.24 to 1.07–1.10 of Hibernate's | `perf-alloc/report.md`, `perf-alloc/evidence/E-O32-alloc-before-after.txt` |
@@ -1784,6 +1866,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.42 | 2026-12-08 | WP2 steps 1 to 4 (exact-locale terms), `OrmJson.configureClient`: the fallback chain D-I3, text types D-I4 (ORM008), the editor `Session.translations`; `UnitOfWork.current` and `OrmEntityLoader.onThread` (A-O14 without CDI) |
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
 | 0.70 | 2026-12-09 | F-C4-12: `StaleProblemsMapper`'s `@Inject` constructor without parameters; the ORM's beans checked by the CDI validator (`docs/ao14/report.md`) |
+| 0.78 | 2026-12-22 | Live queries: `Database.live`, `onChange`, `changed`, `ChangeRelay`, the SPI `Notifications` (8.5, E-O50, `docs/live/report.md`); header. From the owner's roadmap of that day, phase 3, package 3 |
 | 0.77 | 2026-12-22 | `reflectionCheck`, in the CI too: no published class file uses reflection at run time, `JdbcSource`'s `ServiceLoader` apart (10.4, E-O49); header. From the owner's roadmap of that day, phase 1, package 5 |
 | 0.76 | 2026-12-22 | `SqliteJdbcSource` opens a SQLite URL through the driver itself, not `DriverManager` (`docs/sqlite/report.md`, E-O48); header |
 | 0.75 | 2026-12-22 | `ormValidate` before the tests, `run` and `package` by default, cached, on Scala.js too (10.4, `docs/orm-validate/report.md`, E-O47); header |

@@ -33,9 +33,16 @@ object BrowserMain:
         val adopted = ddl.migrate(MigrationOptions(adoptExisting = true), Conformance.roots*)
         val again   = ddl.migrate(Conformance.roots*)
         post(s"ddl: ${adopted.status} at revision ${adopted.revision}, then ${again.status}; history ${ddl.history().map(_._1).mkString(",")}")
-        if !node then post("<done>")
-      catch case e: Throwable => failed(e)
-      finally source.close()
+        // the timers of a live query keep no process alive
+        val alive = js.timers.setInterval(1000.0)(())
+        LiveConformance.run(source, post, Sqlite.dialect) { () =>
+          js.timers.clearInterval(alive)
+          source.close()
+          if !node then post("<done>")
+        }
+      catch case e: Throwable =>
+        source.close()
+        failed(e)
     val refused: js.Function1[Any, Unit | js.Thenable[Unit]] = reason =>
       failed(reason match
         case e: Throwable => e

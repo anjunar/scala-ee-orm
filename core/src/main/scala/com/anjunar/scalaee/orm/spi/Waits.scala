@@ -44,6 +44,17 @@ object Waits:
   /** How many interceptors are registered. */
   def size: Int = interceptors.get.size
 
+  private val starter = new AtomicReference[(() => Unit) => Unit](task => task())
+
+  /** How work begins that belongs to no request, such as a live query's run (1.2, 8.5), where a wait suspends the
+    * running turn: a source that waits so says it when it is made, with `task => js.async(task())`. Elsewhere the work
+    * simply runs, on the JVM on a virtual thread of its own.
+    */
+  def startWith(start: (() => Unit) => Unit): Unit = starter.set(start)
+
+  /** Runs `task` as `startWith` says. */
+  private[orm] def start(task: () => Unit): Unit = starter.get()(task)
+
   /** Runs one wait inside the interceptors, the first added outermost. For connection sources that suspend. */
   def run[T](waiting: () => T): T =
     interceptors.get match

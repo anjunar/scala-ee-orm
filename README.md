@@ -9,6 +9,7 @@ the JVM, in a GraalVM native image, on Node.js (WebAssembly with JSPI) and, over
   loaded, guarded by the root's version.
 * **Collections and references load when they are first used**, in chunks.
 * **Queries are typed Scala**, captured from lambdas over the model.
+* **Queries can stay live** (from 1.2 on): `db.live` runs a piece of code again when a commit changed what it read.
 
 The ORM is a member of the [Scala EE family](https://docs.anjunar.com/en/start/family), Jakarta EE's concepts in
 Scala 3, where it stands in for Jakarta Persistence and Hibernate ORM.
@@ -92,13 +93,27 @@ db.session:
 Closing a session writes nothing: a change is saved by `save`. `db.developmentMode(println)` reports the roots a
 session changed and never saved.
 
+From 1.2 on a page, a cache or a log can follow the database:
+
+```scala
+val open = db.live:                         // runs now, and after each commit that changed what it read
+  val orders = Session.current.query[Order].where(o => o.customer === "Ada").list
+  println(s"Ada has ${orders.size} orders")
+
+open.close()
+```
+
+With several servers on one PostgreSQL database, `ChangeRelay(db, source)` on each tells it what the others commit. With
+the live models of [Scala EE WebSocket](https://github.com/anjunar/scala-ee-websocket) a page in the browser shows the
+result, and only what differs is sent.
+
 ## Modules
 
 | Artifact | Contents |
 |---|---|
 | `sbt-scala-ee-orm` | the sbt 2 plug-in: `ormValidate`, `ormVerify`, `ormMigrationPreview` |
 | `scala-ee-orm-api` | `Root`, `Entity`, `Ref`, `Deferred`, the annotations, the query language's expressions, the errors (JVM, Scala.js) |
-| `scala-ee-orm-core` | `Database`, `Session`, the mapping, statements and query compiler, the dialect seam (`spi.Dialect`) |
+| `scala-ee-orm-core` | `Database`, `Session`, live queries, the mapping, statements and query compiler, the dialect seam (`spi.Dialect`) |
 | `scala-ee-orm-jdbc`, `-node` | PostgreSQL on the JVM (pgJDBC or any `javax.sql.DataSource`) and on Node.js (node-postgres) |
 | `scala-ee-orm-sqlite`, `-sqlite-jdbc`, `-sqlite-node`, `-sqlite-browser` | SQLite: the dialect, on the JVM, on Node.js (`node:sqlite`), in a browser worker (OPFS) |
 | `scala-ee-orm-schema`, `-ddl` | the schema model and its comparison; the DDL manager (migrations, backfills, hooks) |

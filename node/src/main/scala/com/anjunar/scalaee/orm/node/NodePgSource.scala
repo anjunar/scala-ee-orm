@@ -1,17 +1,20 @@
 package com.anjunar.scalaee.orm.node
 
 import scala.collection.mutable
+import scala.concurrent.duration.*
 import scala.scalajs.LinkingInfo
 import scala.scalajs.js
 import scala.scalajs.js.annotation.JSImport
 import scala.scalajs.js.wasm.JSPI.allowOrphanJSAwait
 
-import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, PostgresVersion, SqlFailure, Waits}
+import com.anjunar.scalaee.orm.core.Background
+import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, NotificationListener, Notifications, PostgresVersion, SqlFailure, Waits}
 
 @js.native
 @JSImport("pg", JSImport.Default)
 private object Pg extends js.Object:
-  val Pool: js.Dynamic = js.native
+  val Pool: js.Dynamic   = js.native
+  val Client: js.Dynamic = js.native
 
 /** The connection source over node-postgres (docs/ARCHITECTURE.md 10.1, `scala-ee-orm-node`): the same direct-style
   * `Session` as on the JVM, on Node.js linked to WebAssembly with JSPI (Q-O5). Every call waits for the driver's promise
@@ -27,7 +30,7 @@ private object Pg extends js.Object:
   * `config` is node-postgres's pool configuration (`connectionString`, `max`, …). A server older than PostgreSQL 15 is
   * refused when the first connection is leased (`PostgresVersion`).
   */
-final class NodePgSource(config: js.Dictionary[js.Any]) extends ConnectionSource:
+final class NodePgSource(config: js.Dictionary[js.Any]) extends ConnectionSource, Notifications:
   if !config.contains("options") then config("options") = "-c plan_cache_mode=force_generic_plan"
   private val pool  = js.Dynamic.newInstance(Pg.Pool)(config)
   private val names = mutable.HashMap.empty[String, String]
@@ -41,6 +44,9 @@ final class NodePgSource(config: js.Dictionary[js.Any]) extends ConnectionSource
 
   /** No type parsing: every value as PostgreSQL's text. */
   private val rawTypes = js.Dynamic.literal(getTypeParser = ((_: js.Any, _: js.Any) => ((v: js.Any) => v): js.Function1[js.Any, js.Any]): js.Function2[js.Any, js.Any, js.Function1[js.Any, js.Any]])
+
+  // A live query's run belongs to no request, so it needs a turn of its own to wait in (8.5).
+  LinkingInfo.linkTimeIf(LinkingInfo.isWebAssembly)(Waits.startWith(NodePgSource.turn))(())
 
   // the server's major version, asked on the first connection (node-postgres does not keep what the server announces)
   private var server = 0
@@ -59,6 +65,62 @@ final class NodePgSource(config: js.Dictionary[js.Any]) extends ConnectionSource
     c
 
   override def close(): Unit = NodePgSource.await(pool.end().asInstanceOf[js.Promise[Unit]])
+
+  /** Listens with a client of its own beside the pool. It suspends nothing, so a program linked to JavaScript can too. */
+  def listen(channel: String, listener: NotificationListener): AutoCloseable = new Listening(channel, listener)
+
+  private final class Listening(channel: String, listener: NotificationListener) extends AutoCloseable:
+    private var closed                      = false
+    private var failures                    = 0
+    private var current: js.Dynamic | Null  = null
+    connect()
+
+    def close(): Unit =
+      closed = true
+      if current != null then end(current.nn)
+
+    private def end(client: js.Dynamic): Unit = NodePgSource.settled(client.end())((_, _) => ())
+
+    private def connect(): Unit =
+      val client = js.Dynamic.newInstance(Pg.Client)(js.Object.assign(js.Object(), config.asInstanceOf[js.Object], js.Dynamic.literal(keepAlive = true)))
+      var over   = false
+      current = client
+      def gone(why: js.Any): Unit =
+        if !over then
+          over = true
+          end(client)
+          if !closed then
+            failures += 1
+            listener.lost(NodePgSource.failure(js.JavaScriptException(why)))
+            Background.after(math.min(30, 1 << math.min(failures - 1, 5)).seconds)(() => if !closed then connect())
+      // a connection cut without a word looks like silence, so it is asked now and then whether it is still there
+      def watch(): Unit =
+        Background.after(NodePgSource.ListenSilence) { () =>
+          if !over && !closed then
+            var answered = false
+            Background.after(5.seconds)(() => if !answered then gone(js.Error("the connection that listens does not answer any more")))
+            NodePgSource.settled(client.query("select 1")) { (_, why) =>
+              answered = true
+              why match
+                case Some(w) => gone(w)
+                case None    => watch()
+            }
+        }
+      client.on("error", ((why: js.Any) => gone(why)): js.Function1[js.Any, Unit])
+      client.on("end", (() => gone(js.Error("the connection that listens was ended"))): js.Function0[Unit])
+      client.on("notification", ((n: js.Dynamic) => if !closed then listener.heard(n.payload.toString)): js.Function1[js.Dynamic, Unit])
+      NodePgSource.settled(client.connect()) {
+        case (_, Some(why)) => gone(why)
+        case _ =>
+          NodePgSource.settled(client.query("listen \"" + channel.replace("\"", "\"\"") + "\"")) {
+            case (_, Some(why)) => gone(why)
+            case _ =>
+              failures = 0
+              if !closed then
+                listener.began()
+                watch()
+          }
+      }
 
   private def nameOf(sql: String): js.UndefOr[String] =
     val head = sql.dropWhile(_.isWhitespace).take(6).toLowerCase
@@ -101,6 +163,22 @@ object NodePgSource:
 
   /** Whether this program can wait for the database: linked to WebAssembly with JSPI. */
   def available: Boolean = LinkingInfo.isWebAssembly
+
+  /** Runs `task` as a turn that can wait. */
+  private def turn(task: () => Unit): Unit =
+    js.async {
+      task()
+      () // `js.async(task())` alone hands the function itself on, which the compiler (3.9.0) cannot take
+    }: Unit
+
+  /** How long a connection that listens may be silent before it is asked whether it is still there. */
+  private val ListenSilence = 20.seconds
+
+  /** Hears how `promise` ends: its value, or what it failed with. */
+  private def settled(promise: js.Dynamic)(ended: (js.Any, Option[js.Any]) => Unit): Unit =
+    val ok: js.Function1[js.Any, Unit]  = v => ended(v, None)
+    val not: js.Function1[js.Any, Unit] = e => ended(js.undefined, Some(e))
+    promise.applyDynamic("then")(ok, not): Unit
 
   private[node] def await[T](p: js.Promise[T]): T =
     LinkingInfo.linkTimeIf[T](LinkingInfo.isWebAssembly) {

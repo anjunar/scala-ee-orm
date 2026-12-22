@@ -5,7 +5,7 @@ import scala.scalajs.js.wasm.JSPI.allowOrphanJSAwait
 
 import scala.concurrent.duration.*
 
-import com.anjunar.scalaee.orm.{Database, DatabaseError, Session, TransactionOptions, sql}
+import com.anjunar.scalaee.orm.*
 import com.anjunar.scalaee.orm.node.NodePgSource
 import com.anjunar.scalaee.orm.spi.SqlFailure
 
@@ -21,10 +21,12 @@ object WasmMain:
       val source = NodePgSource(conn, max = 4)
       try
         Conformance.run(source, println)
+        js.await(new js.Promise[Unit]((done, _) => LiveConformance.run(source, println)(() => done(()): Unit)))
         interleaved(source)
         WebStack.run(source).foreach(println)
         lostConnections(conn)
         timedOut(source)
+        js.await(new js.Promise[Unit]((done, _) => relayed(conn)(() => done(()): Unit)))
       finally source.close()
     }
     val failed: js.Function1[Any, Unit | js.Thenable[Unit]] = e =>
@@ -66,6 +68,33 @@ object WasmMain:
       catch case _: DatabaseError => (System.nanoTime() - t0).nanos < 10.seconds
     val next = db.session(Session.current.rows(sql"select 1 as one")).size == 1
     println(s"wasm: a statement past its transaction's time-out is ended by the server $ended, then the next works $next")
+
+  /** Two servers of one application (8.5.3), here in one process: what one commits runs the other's live query, also after
+    * the database ended the connection it listens with.
+    */
+  private def relayed(conn: String)(done: () => Unit): Unit =
+    def node(name: String) =
+      val source = new NodePgSource(js.Dictionary[js.Any]("connectionString" -> conn, "max" -> 2, "application_name" -> name))
+      val db     = new Database(source)
+      db.liveSettings = LiveSettings(report = _ => ())
+      (source, db, ChangeRelay(db, source, "orm_conf"))
+    val (sourceA, a, relayA) = node("orm_conf_a")
+    val (sourceB, b, relayB) = node("orm_conf_b")
+    var names                = ""
+    var query: LiveQuery     = null
+    def save(name: String): Unit = a.session { val m = CMaker(); m.name.set(name); Session.current.save(m): Unit }
+    LiveConformance.follow(println, () => { relayA.close(); relayB.close(); done() },
+      LiveConformance.Step("both listen", (), relayA.isListening && relayB.isListening, ""),
+      LiveConformance.Step("the query",
+        { query = b.live { names = Session.current.query[CMaker].where(_.name.like("relayed%")).orderBy(_.name.asc).list.map(_.name.get).mkString(",") } },
+        query.runs > 0, ""),
+      LiveConformance.Step("the other server", save("relayed 1"), names == "relayed 1", s"wasm: a live query shows what another server committed: $names"),
+      LiveConformance.Step("the loss", a.session {
+        Session.current.rows(sql"select pg_terminate_backend(pid)::text as t from pg_stat_activity where application_name = 'orm_conf_b' and query like 'listen%'")
+      }: Unit, !relayB.isListening, ""),
+      LiveConformance.Step("meanwhile", save("relayed 2"), relayB.isListening && names.endsWith("relayed 2"), s"wasm: the connection it listens with was ended, then it shows $names"),
+      LiveConformance.Step("closing", { query.close(); sourceA.close(); sourceB.close() }, true, "")
+    )
 
   /** The database ends the pool's connections, as its restart does: once while they are idle, once while one is leased
     * between two statements. Node ends a process whose 'error' event nobody hears, so this line shows that it lives on,

@@ -237,7 +237,9 @@ final class Update[T <: Root] private[orm] (
   /** Runs it; answers how many roots it changed. */
   def execute(): Int =
     session.checkWritable("update")
-    session.queryCount(compiled).toInt
+    val changed = session.queryCount(compiled).toInt
+    session.wrote(_.table(mapping.base.table))
+    changed
 
 /** The elements of a root's owned collection (1.1, WP15, D-S5; F-UP12): `s.elements[User, EMail](_.emails)`. Its
   * lambdas take the root and the element: `where((u, e) => lower(e.value.col) === key)`. `list` answers each matching

@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+* Live queries: `db.live { show(Session.current.query[Task].list) }` runs its body now and again after each commit that
+  changed something of what it read, whoever committed it: `save`, bulk statements, `execute`, a cascade. An aggregate
+  read by its id counts by itself, a query by its tables, and another tenant's changes not at all. On the JVM, in a native
+  image and on Node.js, with PostgreSQL and SQLite (`docs/ARCHITECTURE.md` 8.5, `docs/live/report.md`).
+* `ChangeRelay(db, source)` tells the live queries of an application's other servers on the same PostgreSQL database, with
+  `LISTEN` and `NOTIFY`. `Database.onChange` and `Database.changed` are the two ends for anything else.
 * `ormValidate` runs before a module's tests, `run` and `package` without a setting, so that a mapping that cannot work
   stops the build and not the application's start. `ormValidateOn := Set.empty` switches it off. A build that enables
   the plug-in and has findings fails now where it passed with 1.1 (`docs/orm-validate/report.md`).

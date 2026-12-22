@@ -14,5 +14,10 @@ object JsMain:
     val fs   = js.Dynamic.global.require("node:fs")
     for suffix <- Seq("", "-wal", "-shm") do fs.rmSync(path + suffix, js.Dynamic.literal(force = true))
     val source = new NodeSqliteSource(path)
-    try Conformance.run(source, println, Sqlite.dialect)
-    finally source.close()
+    Conformance.run(source, println, Sqlite.dialect)
+    // the timers of a live query keep no process alive
+    val alive = js.timers.setInterval(1000.0)(())
+    LiveConformance.run(source, println, Sqlite.dialect) { () =>
+      js.timers.clearInterval(alive)
+      source.close()
+    }

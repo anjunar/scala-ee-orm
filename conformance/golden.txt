@@ -43,3 +43,13 @@ codecs: stored secret emases; queries 1,1,1,1,1
 rules: LoadInBatch inside Property.batch; still not loaded true
 rules: NotLoaded after close
 rules: deleted; find None
+live: shows live a,live b; tags of the first red
+live: an insert shows live a,live b,live c
+live: an update shows live a,live bb,live c
+live: the query by an id slept through both true
+live: a link shows green,red
+live: a rollback shows live a,live bb,live c
+live: a transaction shows live a,live b,live c,live d
+live: a bulk update shows live a,live b,live c,live z
+live: a delete shows live a,live c,live z
+live: closed, it still shows live a,live c,live z

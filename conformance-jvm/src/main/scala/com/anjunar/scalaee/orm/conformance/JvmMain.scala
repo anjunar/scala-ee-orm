@@ -14,9 +14,18 @@ object JvmMain:
       val file = java.nio.file.Paths.get(url.stripPrefix("jdbc:sqlite:"))
       for suffix <- Seq("", "-wal", "-shm") do java.nio.file.Files.deleteIfExists(java.nio.file.Paths.get(file.toString + suffix))
       val source = new SqliteJdbcSource(url)
-      try Conformance.run(source, println, Sqlite.dialect)
+      try
+        Conformance.run(source, println, Sqlite.dialect)
+        live(LiveConformance.run(source, println, Sqlite.dialect))
       finally source.close()
     else
       val source = new JdbcSource(url)
-      try Conformance.run(source, println)
+      try
+        Conformance.run(source, println)
+        live(LiveConformance.run(source, println))
       finally source.close()
+
+  private def live(program: (() => Unit) => Unit): Unit =
+    val over = new java.util.concurrent.CountDownLatch(1)
+    program(() => over.countDown())
+    over.await()

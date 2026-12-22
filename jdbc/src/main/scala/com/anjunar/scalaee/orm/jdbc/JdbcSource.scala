@@ -8,7 +8,7 @@ import scala.collection.mutable
 
 import org.postgresql.{PGConnection, PGStatement}
 
-import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, PostgresVersion, SqlFailure}
+import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, NotificationListener, Notifications, PostgresVersion, SqlFailure}
 
 /** The connection source over pgJDBC (10.2, `scala-ee-orm-jdbc`): connections that use the generic plan of every
   * statement from its first execution (`plan_cache_mode`, 5.5 point 3, E-O19). Statements are prepared on the server
@@ -35,7 +35,7 @@ import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, PostgresVers
   * refused when its first connection is leased (`PostgresVersion`).
   */
 final class JdbcSource private (connect: () => Connection, maxIdle: Int, pooled: Boolean, genericPlans: Boolean)
-    extends ConnectionSource:
+    extends ConnectionSource, Notifications:
   private val idle = mutable.ArrayDeque.empty[Connection]
   // the physical connections of a pool that are checked and have the plan setting already
   private val configured = java.util.Collections.synchronizedMap(new java.util.WeakHashMap[AnyRef, java.lang.Boolean])
@@ -77,6 +77,58 @@ final class JdbcSource private (connect: () => Connection, maxIdle: Int, pooled:
       case e: (SQLException | SqlFailure) =>
         JdbcSource.discard(c)
         throw e
+
+  /** Listens on a virtual thread, with a connection that `close` does not touch: one more than `maxIdle`, or one of the
+    * pool's for as long as it listens.
+    */
+  def listen(channel: String, listener: NotificationListener): AutoCloseable =
+    val listening = new Listening(channel, listener)
+    Thread.ofVirtual().name("scala-ee-orm-listen").inheritInheritableThreadLocals(false).start(listening)
+    listening
+
+  private final class Listening(channel: String, listener: NotificationListener) extends Runnable, AutoCloseable:
+    private var closed                       = false
+    private var connection: Connection | Null = null
+
+    def close(): Unit =
+      val c = synchronized { closed = true; notifyAll(); connection }
+      if c != null then JdbcSource.discard(c.nn) // its socket: the thread waits at it
+
+    private def isClosed: Boolean = synchronized(closed)
+
+    def run(): Unit =
+      var failures = 0
+      while !isClosed do
+        try
+          val c = connect()
+          synchronized { connection = c }
+          try
+            c.setAutoCommit(true)
+            val st = c.createStatement()
+            try st.execute("listen \"" + channel.replace("\"", "\"\"") + "\"")
+            finally st.close()
+            failures = 0
+            if !isClosed then listener.began()
+            val pg = c.unwrap(classOf[PGConnection])
+            while !isClosed do
+              val told = pg.getNotifications(JdbcSource.ListenMillis)
+              // a connection cut without a word looks like silence
+              if told == null || told.isEmpty then
+                if !c.isValid(5) then throw new SQLException("the connection that listens does not answer any more", "08006")
+              else told.foreach(n => if !isClosed then listener.heard(n.getParameter))
+          finally
+            synchronized { connection = null }
+            JdbcSource.discard(c)
+        catch
+          case t: Throwable =>
+            if !isClosed then
+              failures += 1
+              listener.lost(t match
+                case e: SQLException => failure(e)
+                case other           => other)
+              val until = System.nanoTime() + (1000000000L << math.min(failures - 1, 5)).min(30000000000L)
+              synchronized:
+                while !closed && System.nanoTime() < until do wait(math.max(1L, (until - System.nanoTime()) / 1000000))
 
   override def close(): Unit = synchronized:
     idle.foreach(c => try c.close() catch case _: SQLException => ())
@@ -153,6 +205,9 @@ final class JdbcSource private (connect: () => Connection, maxIdle: Int, pooled:
         if !keep then c.close()
 
 object JdbcSource:
+  /** How long a connection that listens may be silent before it is asked whether it is still there. */
+  private final val ListenMillis = 20000
+
   private val cache = new java.util.concurrent.ConcurrentHashMap[String, (String, Vector[Int])]
 
   /** Connections from `dataSource`, which opens a new one each time (`PGSimpleDataSource`); up to `maxIdle` kept idle
