@@ -15,6 +15,8 @@ Scala 3, where it stands in for Jakarta Persistence and Hibernate ORM.
 
 **Documentation: [docs.anjunar.com/en/guides/orm](https://docs.anjunar.com/en/guides/orm)**
 
+The family's entry on GitHub, with a link to every library: [anjunar/scala-ee](https://github.com/anjunar/scala-ee)
+
 ## Adding it to a build
 
 ```scala
