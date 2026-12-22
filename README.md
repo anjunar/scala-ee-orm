@@ -124,7 +124,8 @@ result, and only what differs is sent.
 
 ## Documentation
 
-The family's documentation is one site, [docs.anjunar.com](https://docs.anjunar.com/en). It describes the 1.1 line.
+The family's documentation is one site, [docs.anjunar.com](https://docs.anjunar.com/en). It describes the 1.1 line and
+[marks what comes with 1.2](https://github.com/anjunar/scala-ee-docs/blob/master/content/en/start/next.md).
 
 * [ORM guide](https://docs.anjunar.com/en/guides/orm): the model, the database and the session, loading and saving,
   versions, queries, validation, transactions, texts in several languages, schema migrations.
