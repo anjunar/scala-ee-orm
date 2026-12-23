@@ -12,7 +12,8 @@ the JVM, in a GraalVM native image, on Node.js (WebAssembly with JSPI) and, over
 * **Queries can stay live** (from 1.2 on): `db.live` runs a piece of code again when a commit changed what it read.
 
 The ORM is a member of the [Scala EE family](https://docs.anjunar.com/en/start/family), Jakarta EE's concepts in
-Scala 3, where it stands in for Jakarta Persistence and Hibernate ORM.
+Scala 3, where it stands in for Jakarta Persistence and Hibernate ORM. A transaction of the ORM ends at its database;
+[Scala EE Transaction](https://github.com/anjunar/scala-ee-transaction) takes mail and a second database into it.
 
 **Documentation: [docs.anjunar.com/en/guides/orm](https://docs.anjunar.com/en/guides/orm)**
 
@@ -129,6 +130,8 @@ The family's documentation is one site, [docs.anjunar.com](https://docs.anjunar.
 
 * [ORM guide](https://docs.anjunar.com/en/guides/orm): the model, the database and the session, loading and saving,
   versions, queries, validation, transactions, texts in several languages, schema migrations.
+* [Transaction guide](https://github.com/anjunar/scala-ee-docs/blob/master/content/en/guides/transaction/index.md):
+  one transaction over the database, mail and a second database, with a log and recovery.
 * [Tutorial, chapter 2](https://docs.anjunar.com/en/tutorial/database): the database of a complete application.
 * Reference: [annotations](https://docs.anjunar.com/en/reference/annotations),
   [the plug-in's keys](https://docs.anjunar.com/en/reference/build),
