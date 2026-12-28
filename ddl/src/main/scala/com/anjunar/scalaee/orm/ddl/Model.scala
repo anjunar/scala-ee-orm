@@ -25,9 +25,12 @@ object Model:
     "name" -> Json.Str(t.name), "id" -> opt(t.id), "source" -> Json.Str(t.source),
     "columns" -> Json.Arr(t.columns.map(c => obj("name" -> Json.Str(c.name), "type" -> Json.Str(c.sqlType),
       "nullable" -> Json.Bool(c.nullable), "default" -> opt(c.default), "id" -> opt(c.id), "source" -> Json.Str(c.source)))),
-    "constraints" -> Json.Arr(t.constraints.map(k => obj("name" -> Json.Str(k.name), "kind" -> Json.Str(k.kind.toString),
-      "columns" -> strs(k.columns), "references" -> opt(k.references), "cascade" -> Json.Bool(k.cascade),
-      "deferrable" -> Json.Bool(k.deferrable), "values" -> strs(k.values), "source" -> Json.Str(k.source)))),
+    "constraints" -> Json.Arr(t.constraints.map { k =>
+      val base = Vector("name" -> Json.Str(k.name), "kind" -> Json.Str(k.kind.toString),
+        "columns" -> strs(k.columns), "references" -> opt(k.references), "cascade" -> Json.Bool(k.cascade),
+        "deferrable" -> Json.Bool(k.deferrable), "values" -> strs(k.values), "source" -> Json.Str(k.source))
+      new Json.Obj(base ++ k.expression.map("expression" -> Json.Str(_)))
+    }),
     "indexes" -> Json.Arr(t.indexes.map(i => obj("name" -> Json.Str(i.name), "columns" -> strs(i.columns))))
   )
 
@@ -49,7 +52,7 @@ object Model:
     TableDef(s(t, "name"), os(t, "id"),
       objs(t, "columns").map(c => ColumnDef(s(c, "name"), s(c, "type"), b(c, "nullable"), os(c, "default"), os(c, "id"), s(c, "source"))),
       objs(t, "constraints").map(k => ConstraintDef(s(k, "name"), ConstraintKind.valueOf(s(k, "kind")), vs(k, "columns"),
-        os(k, "references"), b(k, "cascade"), b(k, "deferrable"), vs(k, "values"), s(k, "source"))),
+        os(k, "references"), b(k, "cascade"), b(k, "deferrable"), vs(k, "values"), s(k, "source"), os(k, "expression"))),
       objs(t, "indexes").map(i => IndexDef(s(i, "name"), vs(i, "columns"))),
       s(t, "source"))
 

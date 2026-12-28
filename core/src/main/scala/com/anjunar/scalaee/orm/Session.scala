@@ -5,7 +5,7 @@ import java.util.UUID
 import scala.collection.mutable
 
 import com.anjunar.scalaee.json.Json
-import com.anjunar.scalaee.orm.core.{CollectionMapping, LinkMapping, LiveQueries, Codec, ColumnMapping, Compiled, CountingCompiled, EntityMapping, Mapping, QueryCompiler, Reads, RefBinder, RowReader, Schema, SchemaDef, Statements, AggregateStatements, WriteCheck, WriteStep, Writes}
+import com.anjunar.scalaee.orm.core.{CollectionMapping, LinkMapping, LiveQueries, Codec, ColumnMapping, Compiled, CountingCompiled, EntityMapping, Mapping, QueryCompiler, Reads, RefBinder, RowReader, Schema, SchemaDef, Statements, AggregateStatements, ValueDiff, ValueSnapshot, WriteCheck, WriteStep, Writes}
 import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, Dialect, FailureKind, SqlFailure, Validator}
 import com.anjunar.scalaee.property.{Observable, Property, ReadOnlyListProperty, ReadOnlySetProperty}
 import com.anjunar.scalaee.property.path.{PathStep, PropertyPath}
@@ -69,7 +69,8 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
   private[orm] def tenantTables: Set[String] = synchronized:
     if tenantTablesFound == null then
       tenantTablesFound = Reflection.registry.classes.iterator
-        .filter(c => c.kind == ClassKind.Class && !c.modifiers.isAbstract && mapping.isRoot(c) && Mapping.annotatedUp[TenantScoped](c))
+        .filter(c => c.kind == ClassKind.Class && !c.modifiers.isAbstract && mapping.isRoot(c) &&
+          (Mapping.annotatedUp[TenantScoped](c) || scala.util.Try(mapping.of(c).tenantScoped).getOrElse(false)))
         .flatMap(c => scala.util.Try(aggregateTables(mapping.of(c))).getOrElse(Vector.empty))
         .toSet
     tenantTablesFound.nn
@@ -310,6 +311,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   var defaultBatchSize: Int = db.defaultBatchSize
 
   private val identity  = mutable.HashMap.empty[(String, UUID), Root]                // roots: one instance per id
+  private val valueSnapshots = mutable.HashMap.empty[(String, UUID), ValueSnapshot]
   private val byMapping = mutable.LinkedHashMap.empty[String, mutable.ArrayBuffer[Entity]] // every entity read, for chunks
   private val pending   = mutable.HashMap.empty[String, mutable.LinkedHashSet[UUID]] // references read, targets not loaded
   private var closed    = false
@@ -455,8 +457,10 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   private val binder: RefBinder = new RefBinder:
     def bind(target: EntityMapping, id: UUID): Ref[?] =
-      if !identity.contains((target.table, id)) then pending.getOrElseUpdate(target.table, mutable.LinkedHashSet.empty) += id
-      Ref.bound[Root](id, key => resolveReference(target, key))
+      if target.immutable then Ref.bound[Any](id, key => valueById(target, key))
+      else
+        if !identity.contains((target.table, id)) then pending.getOrElseUpdate(target.table, mutable.LinkedHashSet.empty) += id
+        Ref.bound[Root](id, key => resolveReference(target, key))
     override def deferred(column: Codec.DeferredColumn, id: UUID): Deferred[?] =
       Deferred.stored[Any](s"${column.holder.nn.descriptor.name}.${column.column} of $id", () => readDeferred(column, id))
 
@@ -864,6 +868,13 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   def query[T <: Root](using t: TypeToken[T]): Query[T] =
     new Query[T](QueryBase(this, db.mappingOf(Reflection.of[T]), Vector.empty, Vector.empty, Vector.empty, None, None))
 
+  /** Entry point for the case-class frontend. Its clauses are the same predicates and expressions as classic queries. */
+  def valueSelection(sources: Vector[TypeToken[?]], predicates: Vector[Pred], sorts: Vector[Sort],
+      limit: Option[Int], offset: Option[Int]): ValueSelection =
+    val mappings = sources.map(t => db.mappingOf(Reflection.of(using t)))
+    if mappings.isEmpty || !mappings.forall(_.isRoot) then throw new MappingException("a value selection requires mapped root sources")
+    new ValueSelection(QueryBase(this, mappings.head, mappings.tail, predicates, sorts, limit, offset))
+
   /** A bulk update of `T`'s table (7.3). */
   def update[T <: Root](using t: TypeToken[T]): Update[T] =
     new Update[T](this, db.mappingOf(Reflection.of[T]), Vector.empty, Vector.empty)
@@ -918,14 +929,25 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   inline def deleteWhere[T <: Root](inline body: T => Pred)(using t: TypeToken[T]): Int =
     deleteMatching[T](com.anjunar.scalaee.property.path.PathCapture.rooted1[T, Pred](body))
 
-  def deleteMatching[T <: Root](p: Pred)(using t: TypeToken[T]): Int =
-    val m = db.mappingOf(Reflection.of[T])
-    val c = compilerOf(m).delete(Seq(p))
+  private[orm] def executeBulkDelete(m: EntityMapping, c: Compiled): Int =
     checkOpen(s"delete ${m.descriptor.name}")
+    if readOnly then throw new IllegalStateException("delete in a read-only session (4.2)")
     checkWritable("deleteWhere")
     val rows = run(c.sql, c.params.asInstanceOf[Seq[String]], deleteError)
     wrote { w => w.table(m.base.table); w.deleted(m.base.table) }
     if c.isInstanceOf[CountingCompiled] then rows.size else rows.head.nn.toInt
+
+  private[orm] def executeBulkUpdate(m: EntityMapping, c: Compiled): Int =
+    checkOpen(s"update ${m.descriptor.name}")
+    if readOnly then throw new IllegalStateException("update in a read-only session (4.2)")
+    checkWritable("update")
+    val changed = queryCount(c).toInt
+    wrote(_.table(m.base.table))
+    changed
+
+  def deleteMatching[T <: Root](p: Pred)(using t: TypeToken[T]): Int =
+    val m = db.mappingOf(Reflection.of[T])
+    executeBulkDelete(m, compilerOf(m).delete(Seq(p)))
 
   private[orm] def compilerOf(m: EntityMapping): QueryCompiler = db.compiler(m)
   private[orm] def rootRow(m: EntityMapping, alias: String): String = db.statements(m).rootRowAt(alias)
@@ -1043,9 +1065,272 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   private[orm] def queryRows(c: Compiled): Vector[Vector[Json]] =
     runQuery(c, "select").map(r => rowReader.elements(r.nn))
 
+  private[orm] def queryValues(m: EntityMapping, c: Compiled): Vector[Any] =
+    valueRows(m, queryRows(c))
+
+  private[orm] def queryValuePairs(a: EntityMapping, b: EntityMapping, c: Compiled): Vector[(Any, Any)] =
+    val rows = queryRows(c)
+    val as = rows.map(_(0).asInstanceOf[Json.Arr].elements)
+    val bs = rows.map(_(1).asInstanceOf[Json.Arr].elements)
+    val left = if a.immutable then valueRows(a, as) else as.map(hydrateRoot(a, _))
+    val right = if b.immutable then valueRows(b, bs) else bs.map(hydrateRoot(b, _))
+    left.zip(right)
+
+  private def valueById(m: EntityMapping, id: UUID): Any =
+    val p = Pred.Cmp(Expr.Key[UUID](0), "=", Expr.Value(id))
+    val c = compilerOf(m).roots(rootRow(m, "r"), Vector(p), Vector.empty, Some(1), None)
+    queryValues(m, c).headOption.getOrElse(throw new NotFound(m.descriptor.name, id))
+
+  /** Read an immutable aggregate through the same row codecs and batched collection statements as property roots.
+    * All constructor arguments are present before a case class is instantiated, including its owned vectors.
+    * Deferred owned vectors (`Deferred[Vector[Child]]`) stay unloaded until their `.get` is called.
+    */
+  private def valueRows(m: EntityMapping, rows: Vector[Vector[Json]]): Vector[Any] =
+    if rows.isEmpty then Vector.empty
+    else
+      val rowM = m.base
+      def idOfRow(mapping: EntityMapping, row: Vector[Json]): UUID =
+        mapping.base.id.codec.decode(row.head, binder).asInstanceOf[UUID]
+      def build(mapping: EntityMapping, data: Vector[Vector[Json]], contexts: Map[UUID, (UUID, Long)]): Vector[Any] =
+        if data.isEmpty then return Vector.empty
+        val baseMapping = mapping.base
+        val eagerOwned = mapping.collections.filterNot(_.deferred).map { collection =>
+          val ids = data.map(idOfRow(baseMapping, _)).distinct
+          val rm = baseMapping.rootMapping
+          val roots = ids.map(id => contexts(id)._1).distinct
+          val raw = runFor(rm.table, roots, db.statements(rm).loadCollection(collection), Seq(uuidArray(ids)))
+          val grouped = mutable.LinkedHashMap.empty[UUID, mutable.ArrayBuffer[Vector[Json]]]
+          for row <- raw do
+            val values = rowReader.elements(row.nn)
+            val owner = idOfRow(baseMapping, values)
+            val (root, version) = contexts(owner)
+            val actual = rm.version.get.codec.decode(values(1), binder).asInstanceOf[Long]
+            if actual != version then throw new StaleAggregate(rm.descriptor.name, root, version, s"the root is at version $actual; ${collection.path} would mix two states")
+            val elements = grouped.getOrElseUpdate(owner, mutable.ArrayBuffer.empty)
+            if values(2) != Json.Null then elements += values(2).asInstanceOf[Json.Arr].elements
+          ids.foreach { id =>
+            if !grouped.contains(id) then
+              val (root, version) = contexts(id)
+              throw new StaleAggregate(rm.descriptor.name, root, version, s"the owner of ${collection.path} was deleted")
+          }
+          val child = collection.element
+          val childRows = grouped.valuesIterator.flatMap(_.iterator).toVector
+          val childContexts = grouped.iterator.flatMap((id, es) => es.iterator.map(row => idOfRow(child, row) -> contexts(id))).toMap
+          val children = build(child, childRows, childContexts)
+          val byId = childRows.zip(children).map((row, value) => idOfRow(child, row) -> value).toMap
+          collection.name -> grouped.iterator.map((id, es) => id -> es.toVector.map(row => byId(idOfRow(child, row)))).toMap
+        }.toMap
+        val deferredCols = mapping.collections.filter(_.deferred)
+        data.map { row =>
+          val id = idOfRow(baseMapping, row)
+          val am = classOf(baseMapping, row)
+          val pos = am.rowPositions
+          val columns = am.columns.zipWithIndex.map((c, idx) => c.name -> c.codec.decode(row(pos(idx)), binder)).toMap
+          val (rootId, rootVersion) = contexts(id)
+          val lazyOwned = deferredCols.map { collection =>
+            val what = s"${collection.path} of $id"
+            collection.name -> Deferred.stored[Vector[Any]](what, () => loadDeferredValueCollection(baseMapping, collection, id, rootId, rootVersion, build))
+          }.toMap
+          val collections: Map[String, Any] = eagerOwned.map((name, values) => name -> values(id)) ++ lazyOwned
+          am.shape.instantiate(columns, collections)
+        }
+      val contexts = rows.map { row =>
+        val id = idOfRow(rowM, row)
+        id -> (id, rowM.version.get.codec.decode(row(1), binder).asInstanceOf[Long])
+      }.toMap
+      val values = build(m, rows, contexts).filter(m.accepts)
+      if !readOnly then values.foreach { value =>
+        val am = actual(rowM, value)
+        val snapshot = ValueSnapshot.capture(am, value)
+        rememberValue((rowM.table, snapshot.id), Some(snapshot))
+      }
+      values
+
+  private def loadDeferredValueCollection(
+      ownerMapping: EntityMapping,
+      collection: CollectionMapping,
+      ownerId: UUID,
+      rootId: UUID,
+      expectedVersion: Long,
+      build: (EntityMapping, Vector[Vector[Json]], Map[UUID, (UUID, Long)]) => Vector[Any]
+  ): Vector[Any] =
+    val what = s"${collection.path} of $ownerId"
+    checkOpen(what)
+    checkMayWait(what)
+    val rm = ownerMapping.rootMapping
+    val raw = runFor(rm.table, Seq(rootId), db.statements(rm).loadCollection(collection), Seq(uuidArray(Seq(ownerId))))
+    var found = false
+    val elementRows = Vector.newBuilder[Vector[Json]]
+    for row <- raw do
+      val values = rowReader.elements(row.nn)
+      val id = ownerMapping.id.codec.decode(values(0), binder).asInstanceOf[UUID]
+      if id == ownerId then
+        found = true
+        val actualVersion = rm.version.get.codec.decode(values(1), binder).asInstanceOf[Long]
+        if actualVersion != expectedVersion && !readOnly then
+          throw new StaleAggregate(rm.descriptor.name, rootId, expectedVersion, s"the root is at version $actualVersion; ${collection.path} would mix two states")
+        if values(2) != Json.Null then elementRows += values(2).asInstanceOf[Json.Arr].elements
+    if !found then
+      if readOnly then Vector.empty
+      else throw new StaleAggregate(rm.descriptor.name, rootId, expectedVersion, s"the owner of ${collection.path} was deleted")
+    else
+      val rows = elementRows.result()
+      val child = collection.element
+      val childContexts = rows.map(r => child.base.id.codec.decode(r.head, binder).asInstanceOf[UUID] -> (rootId, expectedVersion)).toMap
+      build(child, rows, childContexts)
+
+  /** Batch-loads target aggregates for the requested reference paths in one statement per target table and returns
+    * copies of `values` with their `Ref` fields in the `isLoaded` state.
+    */
+  private[orm] def prefetchReferences(m: EntityMapping, values: Vector[Any], fetches: Vector[Vector[String]]): Vector[Any] =
+    if values.isEmpty || fetches.isEmpty then values
+    else
+      fetches.distinct.foldLeft(values) { (current, path) =>
+        val memberPath = path.mkString(".")
+        val col = m.columns.find(_.name == memberPath).getOrElse(
+          throw new MappingException(s"${m.descriptor.name} has no column $memberPath")
+        )
+        val (refCodec, optionalRef) = col.codec match
+          case r: Codec.Reference => (r, false)
+          case o: Codec.Optional =>
+            o.inner match
+              case r: Codec.Reference => (r, true)
+              case _ => throw new MappingException(s"${m.descriptor.name}.$memberPath is not a Ref column")
+          case _ => throw new MappingException(s"${m.descriptor.name}.$memberPath is not a Ref column")
+        val targetMapping = db.mappingOf(Reflection.registry.bySymbol(refCodec.target).get)
+        val ids = current.flatMap { v =>
+          col.value(v) match
+            case r: Ref[?] => r.id
+            case Some(r: Ref[?]) => r.id
+            case _ => None
+        }.distinct
+        if ids.isEmpty then current
+        else
+          val byId: Map[UUID, Any] =
+            if targetMapping.immutable then
+              val raw = runFor(targetMapping.base.table, ids, db.statements(targetMapping.base).loadRoots, Seq(uuidArray(ids)))
+              val loaded = valueRows(targetMapping, raw.map(r => rowReader.elements(r.nn)))
+              loaded.map(x => actual(targetMapping.base, x).idOf(x) -> x).toMap
+            else findAll(targetMapping.descriptor, ids)
+          val steps = col.via :+ col.property.asInstanceOf[com.anjunar.scalaee.property.resolution.LogicalProperty.Plain[Any]]
+          def replaceRef(owner: Any, idx: Int): Any =
+            val prop = steps(idx)
+            val updatedVal =
+              if idx < steps.size - 1 then replaceRef(prop.get(owner), idx + 1)
+              else if optionalRef then
+                prop.get(owner).asInstanceOf[Option[Ref[Any]]].map {
+                  case r if r.id.exists(byId.contains) => Ref.loaded[Any](r.id.get, byId(r.id.get))
+                  case r => r
+                }
+              else
+                prop.get(owner).asInstanceOf[Ref[Any]] match
+                  case r if r.id.exists(byId.contains) => Ref.loaded[Any](r.id.get, byId(r.id.get))
+                  case r => r
+            prop.member.updatedAny(owner, updatedVal)
+          current.map { v =>
+            val vm = actual(m.base, v)
+            if vm.ownsColumn(col.column) then replaceRef(v, 0) else v
+          }
+      }
+
   private[orm] def decode(j: Json, codec: Option[Codec]): Any = codec match
     case Some(c) => if j == Json.Null && !c.nullable then null else c.decode(j, binder)
     case None    => j
+
+  private def valueMapping[T](using token: TypeToken[T]): EntityMapping =
+    val m = db.mappingOf(Reflection.of[T])
+    if !m.immutable || !m.isRoot then throw new MappingException(s"${m.descriptor.name}: requires a case-class table root")
+    m
+
+  /** Save a constructor value through the same aggregate statements and version guard as a classic root. */
+  def saveValue[T](value: T)(using token: TypeToken[T]): T =
+    checkOpen("saveValue")
+    if readOnly then throw new IllegalStateException("saveValue in a read-only session")
+    checkWritable("saveValue")
+    checkMayWait("saveValue")
+    val declaredM = valueMapping[T]
+    val baseM = declaredM.base
+    val m = actual(baseM, value)
+    val snapshot = ValueSnapshot.capture(m, value, validate = true)
+    val expected = snapshot.version.get
+    val key = (baseM.table, snapshot.id)
+    val validations = (baseM.definition.toVector ++ (if m eq baseM then Vector.empty else m.definition.toVector)).flatMap(_.validate(value))
+    if validations.nonEmpty then throw new ValidationFailed(m.descriptor.name, snapshot.id, validations)
+    def stale(): StaleAggregate = new StaleAggregate(m.descriptor.name, snapshot.id, expected, "another writer saved it, or it was deleted")
+    if expected < -1L then throw IllegalArgumentException("a version must be -1 for a new value or nonnegative")
+    val before = if expected == -1L then None else
+      val original = valueSnapshots.getOrElse(key, {
+        try
+          val existing = valueById(baseM, snapshot.id)
+          ValueSnapshot.capture(actual(baseM, existing), existing)
+        catch case _: NotFound => throw stale()
+      })
+      if !original.version.contains(expected) then throw stale()
+      if original.discriminator != snapshot.discriminator then
+        throw new MappingException(s"${m.descriptor.name}: a stored aggregate cannot change its discriminator")
+      Some(original)
+    val statements = db.statements(baseM)
+    val diff = new ValueDiff(statements, before, snapshot)
+    if diff.isEmpty then value
+    else
+      val params = diff.parameters
+      val steps = if diff.inserting then statements.insertSteps else statements.updateSteps
+      def writeError(f: SqlFailure): Throwable = db.dialect.failure(f) match
+        case FailureKind.AssertionFailed => new AggregateDamaged(m.descriptor.name, Some(snapshot.id), f)
+        case _ => defaultError(f)
+      val rows = if steps.nonEmpty then executeAggregateSteps(baseM, Vector(snapshot.id -> expected), steps, params, writeError)
+      else
+        val sql = if diff.inserting then statements.insert else statements.update
+        val answer = run(sql, params, writeError)
+        answer.headOption.filter(_ != null).toVector.flatMap(r => rowReader.elements(r.nn).map(_.asInstanceOf[Json.Arr].elements))
+      val row = rows.headOption.getOrElse(throw stale())
+      val version = m.version.get.codec.decode(row(1), binder).asInstanceOf[Long]
+      val columns = m.columns.map { c =>
+        val colVal =
+          if c == m.version.get then version
+          else if c.deferred then
+            // Re-bind written Deferred.of(...) values to a stored lazy reader for future saves
+            c.codec match
+              case dc: Codec.DeferredColumn => binder.deferred(dc, snapshot.id)
+              case opt: Codec.Optional =>
+                c.value(value).asInstanceOf[Option[Any]].map(_ => binder.deferred(Codec.deferredOf(opt).get, snapshot.id))
+              case _ => c.value(value)
+          else c.value(value)
+        c.name -> colVal
+      }.toMap
+      val owned: Map[String, Any] = m.collections.map { c =>
+        if c.deferred then
+          val raw = c.property.asInstanceOf[com.anjunar.scalaee.property.resolution.LogicalProperty.Plain[Any]].get(value)
+          c.name -> raw
+        else c.name -> c.elements(value)
+      }.toMap
+      val saved = m.shape.instantiate(columns, owned).asInstanceOf[T]
+      rememberValue(key, Some(ValueSnapshot.capture(m, saved)))
+      wrote(_.aggregate(baseM.table, snapshot.id))
+      saved
+
+  def deleteValue[T](value: T)(using TypeToken[T]): Unit =
+    checkOpen("deleteValue")
+    if readOnly then throw new IllegalStateException("deleteValue in a read-only session")
+    checkWritable("deleteValue")
+    checkMayWait("deleteValue")
+    val declaredM = valueMapping[T]
+    val baseM = declaredM.base
+    val m = actual(baseM, value)
+    val id = m.idOf(value)
+    val expected = m.version.get.value(value).asInstanceOf[Long]
+    val rows = run(db.statements(baseM).delete, Seq(id.toString, expected.toString), deleteError)
+    if rows.isEmpty then throw new StaleAggregate(m.descriptor.name, id, expected, "another writer saved it, or it was deleted")
+    rememberValue((baseM.table, id), None)
+    wrote { w => w.aggregate(baseM.table, id); w.deleted(baseM.table) }
+
+  private def rememberValue(key: (String, UUID), snapshot: Option[ValueSnapshot]): Unit =
+    val before = valueSnapshots.get(key)
+    def set(value: Option[ValueSnapshot]): Unit = value match
+      case Some(v) => valueSnapshots(key) = v
+      case None => valueSnapshots.remove(key)
+    set(snapshot)
+    if pinned != null then provisional += (() => set(before))
 
   // ---- saving (4.3, 5.2) -------------------------------------------------------------------------------------------
 
@@ -1613,6 +1898,10 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     * rolls back, a caller's becomes rollback-only, as after PostgreSQL's assertion (5.4).
     */
   private def executeSteps(m: EntityMapping, plans: Vector[Planned], steps: Vector[WriteStep], params: Vector[String]): Vector[Vector[Json]] =
+    executeAggregateSteps(m, plans.map(p => p.root.id.get -> p.root.version.get), steps, params, f => mapWriteError(m, plans, f))
+
+  private def executeAggregateSteps(m: EntityMapping, guards: Vector[(UUID, Long)], steps: Vector[WriteStep], params: Vector[String],
+      onError: SqlFailure => Throwable): Vector[Vector[Json]] =
     def elements(k: Int): Int = rowReader.elements(params(k)).size
     def failed(t: Throwable): Throwable =
       rollbackOnly = true
@@ -1625,16 +1914,16 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         case WriteCheck.Count(k)    => elements(k) > 0
         case WriteCheck.Answered(k) => elements(k) > 0
         case _                      => true) do
-        val out = run(step.sql, params, f => mapWriteError(m, plans, f))
+        val out = run(step.sql, params, onError)
         step.check match
           case WriteCheck.Roots =>
             roots = out.map(r => rowReader.elements(r.nn))
-            if roots.size != plans.size then
+            if roots.size != guards.size then
               val written = roots.map(r => m.id.codec.decode(r(0), binder).asInstanceOf[UUID]).toSet
-              val p       = plans.find(p => !written.contains(p.root.id.get)).getOrElse(plans.head)
+              val (id, version) = guards.find(p => !written.contains(p._1)).getOrElse(guards.head)
               if roots.isEmpty then
-                throw new StaleAggregate(m.descriptor.name, p.root.id.get, p.root.version.get, "another writer saved it, or it was deleted")
-              throw failed(new StaleAggregate(m.descriptor.name, p.root.id.get, p.root.version.get,
+                throw new StaleAggregate(m.descriptor.name, id, version, "another writer saved it, or it was deleted")
+              throw failed(new StaleAggregate(m.descriptor.name, id, version,
                 "saveAll wrote nothing: this root was saved or deleted by another writer"))
           case WriteCheck.Count(k) => counted(k, out.size, step.sql)
           case WriteCheck.Answered(k) =>
@@ -1645,7 +1934,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     def counted(k: Int, n: Int, sql: String): Unit =
       val expected = elements(k)
       if n != expected then
-        throw failed(new AggregateDamaged(m.descriptor.name, if plans.size == 1 then Some(plans.head.root.id.get) else None,
+        throw failed(new AggregateDamaged(m.descriptor.name, if guards.size == 1 then Some(guards.head._1) else None,
           new IllegalStateException(s"a statement of the save touched $n row(s), the diff named $expected: ${sql.linesIterator.next()}")))
     if pinned == null then transaction(body) else body
 
@@ -2027,7 +2316,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
           s"or clear(discard = true):\n  ${lines.sorted.mkString("\n  ")}")
     for b <- byMapping.values; e <- b do e.ormSnapshot = Detached
     for r <- roots do release(r, held = false)
-    identity.clear(); byMapping.clear(); pending.clear(); editors.clear(); adopted.clear()
+    identity.clear(); byMapping.clear(); pending.clear(); editors.clear(); adopted.clear(); valueSnapshots.clear()
 
   /** The root's changes no save wrote, as one line; none for a read-only one (it cannot be saved). */
   private def unsaved(root: Root): Option[String] =

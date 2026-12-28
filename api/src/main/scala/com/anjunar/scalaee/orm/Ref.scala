@@ -13,7 +13,7 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   * with `NotLoaded` until a session read it.
   */
 @reflect
-sealed trait Ref[T <: Root]:
+sealed trait Ref[T]:
   /** The target's id: a stored value, so that a policy's owner path reads it without loading (Property Policy 5.8, XR-PP2). */
   val id: Option[UUID]
   def isEmpty: Boolean = id.isEmpty
@@ -30,7 +30,7 @@ object Ref:
     override def toString  = "Ref.empty"
 
   /** A target known by its key. `loader` is the session that read it (not part of the value). */
-  private[orm] final class ById[T <: Root](key: UUID, loader: Option[UUID => T]) extends Ref[T]:
+  private[orm] final class ById[T](key: UUID, loader: Option[UUID => T]) extends Ref[T]:
     val id: Option[UUID]  = Some(key)
     def isLoaded: Boolean = false
     def get: T = loader match
@@ -43,21 +43,24 @@ object Ref:
     override def toString: String = s"Ref($key)"
 
   /** A target at hand. */
-  private[orm] final class Loaded[T <: Root](target: T) extends Ref[T]:
-    val id: Option[UUID]  = Some(target.id.get)
+  private[orm] final class Loaded[T](key: UUID, target: T) extends Ref[T]:
+    val id: Option[UUID]  = Some(key)
     def isLoaded: Boolean = true
     def get: T            = target
     override def equals(other: Any): Boolean = other match
       case r: Loaded[?] => r.id == id
       case _            => false
-    override def hashCode: Int    = target.id.get.hashCode * 31 + 2
-    override def toString: String = s"Ref.of(${target.id.get})"
+    override def hashCode: Int    = key.hashCode * 31 + 2
+    override def toString: String = s"Ref.of($key)"
 
-  def empty[T <: Root]: Ref[T] = EmptyRef.asInstanceOf[Ref[T]]
+  def empty[T]: Ref[T] = EmptyRef.asInstanceOf[Ref[T]]
 
-  def apply[T <: Root](id: UUID): Ref[T] = new ById[T](id, None)
+  def apply[T](id: UUID): Ref[T] = new ById[T](id, None)
 
-  def of[T <: Root](target: T): Ref[T] = new Loaded[T](target)
+  def of[T <: Root](target: T): Ref[T] = new Loaded[T](target.id.get, target)
+
+  /** A loaded reference to a value aggregate with its key and target at hand. */
+  def loaded[T](id: UUID, target: T): Ref[T] = new Loaded[T](id, target)
 
   /** A reference a session read: `get` loads through `load`. For the ORM's core. */
-  def bound[T <: Root](id: UUID, load: UUID => T): Ref[T] = new ById[T](id, Some(load))
+  def bound[T](id: UUID, load: UUID => T): Ref[T] = new ById[T](id, Some(load))

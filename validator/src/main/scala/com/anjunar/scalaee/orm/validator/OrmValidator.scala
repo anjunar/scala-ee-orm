@@ -5,7 +5,7 @@ import java.sql.{DriverManager, SQLException}
 import scala.collection.mutable
 import scala.util.control.NonFatal
 
-import com.anjunar.scalaee.orm.{Database, MappingException, Root}
+import com.anjunar.scalaee.orm.{Database, MappingException, Root, TableSource}
 import com.anjunar.scalaee.orm.core.{Codec, EntityMapping, Mapping, Schema}
 import com.anjunar.scalaee.orm.spi.Dialect
 import com.anjunar.scalaee.orm.schema.SchemaManager
@@ -103,13 +103,16 @@ object OrmValidator:
           for d <- chosen do
             val m = db.mappingOf(d)
             val s = db.statements(m)
-            val texts = Vector("load" -> s.loadRoots, "insert" -> s.insert, "save" -> s.update, "delete" -> s.delete,
-              "lock" -> s.lock) ++ s.tree.filterNot(_.eager).map(x => s"load step ${x.path}" -> s.loadCollection(x))
-            for (what, sql) <- texts do
+            val collections = s.tree.size + s.links.size
+            val texts = Vector(("load", s.loadRoots, 1), ("insert", s.insert, 1 + collections),
+              ("save", s.update, 1 + 3 * collections), ("delete", s.delete, 2), ("lock", s.lock, 1)) ++
+              s.tree.filterNot(_.eager).map(x => (s"load step ${x.path}", s.loadCollection(x), 1))
+            for (what, sql, params) <- texts do
               n += 1
               // a plain statement: pgJDBC leaves the text alone, PostgreSQL types the $n parameters from their casts
               try
-                st.execute(s"prepare orm_verify_$n as $sql")
+                val (bound, _, _) = db.dialect.bind(sql, params)
+                st.execute(s"prepare orm_verify_$n as $bound")
                 st.execute(s"deallocate orm_verify_$n")
               catch case e: SQLException => out += Diagnostic("ORM101", s"${d.name} $what", s"${e.getSQLState} ${e.getMessage}")
           st.close()
@@ -138,9 +141,17 @@ object Positions:
   private[validator] def named(message: String): Option[String] =
     Option(message).map(_.stripPrefix("[scala-ee-orm] ").takeWhile(_ != ':')).filter(_.matches("[\\w$]+(\\.[\\w$]+)*"))
 
-  /** The position of what `d` names: the `Class.member` before the message's first colon if it has that form (a
-    * mapping error names the member it refuses) and the class is described, else the subject's first word; a member by its
-    * class's properties, the class otherwise. For a deeper path (`Order.lines.discounts`) the class of the first segment.
+  private val InlinePosition = """^(?:\[scala-ee-orm\] )?(.+):(\d+):(\d+):""".r.unanchored
+
+  private def inlinePosition(message: String): Option[String] =
+    Option(message) match
+      case Some(InlinePosition(file, line, col)) => Some(s"${file.trim}:$line:$col")
+      case _ => None
+
+  /** The position of what `d` names: an inline definition position (`DefinitionPosition`), else the `Class.member`
+    * before the message's first colon if it has that form (a mapping error names the member it refuses) and the class is
+    * described, else the subject's first word; a member by its class's properties, a table definition object where one
+    * exists, the class otherwise. For a deeper path (`Order.lines.discounts`) the class of the first segment.
     */
   def of(d: Diagnostic, positions: Map[SymbolId, SourcePosition]): Option[SourcePosition] =
     (named(d.message).toVector :+ d.subject.takeWhile(_ != ' ')).iterator.flatMap(position(_, positions)).nextOption()
@@ -152,12 +163,15 @@ object Positions:
     classes.sortBy(c => if c.kind == ClassKind.Class then 0 else 1).headOption.flatMap { c =>
       val member =
         if path.size == 2 then c.properties.find(_.name == path(1)).flatMap(p => positions.get(p.id)) else None
-      member.orElse(positions.get(c.id))
+      lazy val tableObject = TableSource.discovered.find(_.model.id == c.id).flatMap { src =>
+        Reflection.registry.forClass(src.getClass).flatMap(od => positions.get(od.id))
+      }
+      member.orElse(tableObject).orElse(positions.get(c.id))
     }
 
   /** `d` as the task prints it, with its position where one is known. */
   def render(d: Diagnostic, positions: Map[SymbolId, SourcePosition]): String =
-    of(d, positions).fold(d.toString)(p => s"$d ($p)")
+    inlinePosition(d.message).orElse(of(d, positions).map(_.toString)).fold(d.toString)(p => s"$d ($p)")
 
 object MigrationPreview:
   /** `ormMigrationPreview` (14.6): what the ORM DDL manager would do on the database at `url` (PostgreSQL by pgJDBC,

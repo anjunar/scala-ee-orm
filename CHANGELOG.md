@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 (2026-12-28)
+
+- Map immutable case-class aggregates through TableSource and EntityShape; use typed queries, snapshot-based writes, references, owned collections, version guards, tenant and locale mappings, deferred fields, hierarchy variants and SQL CHECK constraints.
 
 * Live queries: `db.live { show(Session.current.query[Task].list) }` runs its body now and again after each commit that
   changed something of what it read, whoever committed it: `save`, bulk statements, `execute`, a cascade. An aggregate

@@ -87,9 +87,12 @@ object SchemaDiff:
 
     // constraints: by name; else one of the same definition under another name (after a rename) is renamed
     def cols(c: ConstraintDef) = c.columns.map(n => renamed.getOrElse(n, n))
+    def sameCheck(e: ConstraintDef, x: ConstraintDef): Boolean = e.expression match
+      case Some(_) => e.columns.toSet == cols(x).toSet && e.values == x.values && (x.expression.isEmpty || x.expression == e.expression)
+      case None => e.columns == cols(x) && e.values == x.values && x.expression.isEmpty
     def same(e: ConstraintDef, x: ConstraintDef) =
-      e.kind == x.kind && e.columns == cols(x) && e.references == x.references && e.cascade == x.cascade &&
-        e.deferrable == x.deferrable && (e.kind != ConstraintKind.Check || e.values == x.values)
+      e.kind == x.kind && e.references == x.references && e.cascade == x.cascade && e.deferrable == x.deferrable &&
+        (if e.kind == ConstraintKind.Check then sameCheck(e, x) else e.columns == cols(x))
     val takenC = scala.collection.mutable.Set.empty[String]
     for e <- t.constraints do
       val phase = if e.kind == ConstraintKind.ForeignKey then 4 else 3

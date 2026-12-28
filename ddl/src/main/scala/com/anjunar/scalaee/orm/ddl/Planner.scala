@@ -136,13 +136,17 @@ object Planner:
           for (ck, o) <- pc if !tc.contains(ck) do dropsC += Op.DropColumn(t.name, o.name)
 
           // constraints and indexes by definition, in the target's names
-          def norm(k: ConstraintDef) = (k.kind, k.columns.map(col), k.references.map(renamedTable), k.cascade, k.deferrable, k.values)
+          def renamedExpr(expr: Option[String]): Option[String] =
+            expr.map(s => colRename.foldLeft(s) { case (acc, (oldName, newName)) =>
+              acc.replace(com.anjunar.scalaee.orm.core.Mapping.quote(oldName), com.anjunar.scalaee.orm.core.Mapping.quote(newName))
+            })
+          def norm(k: ConstraintDef) = (k.kind, k.columns.map(col), k.references.map(renamedTable), k.cascade, k.deferrable, k.values, renamedExpr(k.expression))
           val pk = p.constraints
           for k <- t.constraints do
-            pk.find(x => norm(x) == (k.kind, k.columns, k.references, k.cascade, k.deferrable, k.values)) match
+            pk.find(x => norm(x) == (k.kind, k.columns, k.references, k.cascade, k.deferrable, k.values, k.expression)) match
               case Some(x) => if x.name != k.name then renames += Op.RenameConstraint(t.name, x.name, k.name)
               case None    => if k.kind == ConstraintKind.ForeignKey then addFk += Op.AddConstraint(t.name, k) else addK += Op.AddConstraint(t.name, k)
-          for x <- pk if !t.constraints.exists(k => norm(x) == (k.kind, k.columns, k.references, k.cascade, k.deferrable, k.values)) do
+          for x <- pk if !t.constraints.exists(k => norm(x) == (k.kind, k.columns, k.references, k.cascade, k.deferrable, k.values, k.expression)) do
             if x.kind == ConstraintKind.PrimaryKey then
               // the same columns in another order (a Hibernate join table's key, WP18): dropped and added anew
               val same = t.constraints.exists(k => k.kind == ConstraintKind.PrimaryKey && k.columns.sorted == x.columns.map(col).sorted)

@@ -61,15 +61,15 @@ lazy val apiBaselineSettings = Seq(
   mimaPreviousArtifacts := ApiCheck.releaseFor(scalaVersion.value).map(v => organization.value %% moduleName.value % v).toSet
 )
 
-lazy val propertyV   = "1.1.0"
+lazy val propertyV   = "2.0.0"
 // Reflection 1.1 on master since 2026-12-08, in line with the siblings: annotations built by a secondary constructor get
 // an instance (WP13's widened @Column keeps 1.0's @Column(name) as one). The 1.0.x branch stays on Reflection 1.0.1.
-lazy val reflectionV = "1.1.0"
-lazy val jsonV       = "1.1.0"
+lazy val reflectionV = "2.0.0"
+lazy val jsonV       = "2.0.0"
 lazy val munitV      = "1.2.0"
 lazy val pgJdbcV     = "42.7.13"
 lazy val sqliteJdbcV = "3.54.1.0"
-lazy val validationV = "1.1.0"
+lazy val validationV = "2.0.0"
 
 // The API: Entity, Root, Ref, annotations, exceptions. Reflection's plugin describes what carries @reflect, and
 // @reflect is inherited: every entity class of an application is described through Entity.
@@ -203,7 +203,7 @@ lazy val validation = projectMatrix
 
 // The CDI integration (8.3, 10.4): the request's session, @Transactional, save events; on Scala EE CDI 1.1
 // for its TransactionServices SPI (WP10).
-lazy val cdiV = "1.1.0"
+lazy val cdiV = "2.0.0"
 
 lazy val cdi = projectMatrix
   .in(file("cdi"))
@@ -222,7 +222,7 @@ lazy val cdi = projectMatrix
 
 // The JSON mapper adapter (4.3.1): identities, a resolver over the session, references as ids. The mapper stays
 // independent of the ORM; 1.1 at least, for references and owner pointers (WP7).
-lazy val jsonMapperV = "1.1.0"
+lazy val jsonMapperV = "2.0.0"
 
 lazy val jsonMapper = projectMatrix
   .in(file("json-mapper"))
@@ -237,7 +237,7 @@ lazy val jsonMapper = projectMatrix
 
 // The servlet integration (8.3, Servlet XR-S7): a session per request in a filter. The container stays independent of
 // the ORM.
-lazy val servletV = "1.1.0"
+lazy val servletV = "2.0.0"
 
 lazy val servlet = projectMatrix
   .in(file("servlet"))
@@ -252,7 +252,7 @@ lazy val servlet = projectMatrix
 
 // The REST unit of work (docs/uow/design.md 5, A-RS2; 1.1): a provider on the stages of Scala EE JAX-RS 1.1 that opens a
 // UnitOfWork per request and commits a write before the response is written. New in 1.1.
-lazy val jaxRsV = "1.1.0"
+lazy val jaxRsV = "2.0.0"
 
 lazy val rs = projectMatrix
   .in(file("rs"))

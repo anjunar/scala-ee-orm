@@ -2,7 +2,7 @@
 // siblings build with on sbt 2.1. Scala EE Reflection's plug-in, in the same version as reflectionV,
 // describes the mapped classes.
 addSbtPlugin("org.scala-js" % "sbt-scalajs" % "1.23.0")
-addSbtPlugin("com.anjunar" % "sbt-scala-ee-reflection" % "1.1.0")
+addSbtPlugin("com.anjunar" % "sbt-scala-ee-reflection" % "2.0.0")
 // Signing for Maven Central, as in the siblings. The keys stay with the owner; nothing in this build signs or publishes
 // on its own.
 addSbtPlugin("com.github.sbt" % "sbt-pgp" % "2.4.0")

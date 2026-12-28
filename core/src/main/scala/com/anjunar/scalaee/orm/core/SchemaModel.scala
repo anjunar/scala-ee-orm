@@ -28,7 +28,9 @@ final case class ConstraintDef(
     cascade: Boolean = false,
     deferrable: Boolean = false,
     values: Vector[String] = Vector.empty,
-    source: String = ""
+    source: String = "",
+    expression: Option[String] = None,
+    referenceColumns: Vector[String] = Vector.empty
 ):
   /** The clause of `create table` or `alter table … add`. */
   def clause: String =
@@ -37,12 +39,17 @@ final case class ConstraintDef(
       case ConstraintKind.PrimaryKey => s"primary key ($cols)"
       case ConstraintKind.ForeignKey =>
         // two columns: a tenant's foreign key, `(tenant, x)` to `(tenant, id)` (8.1)
-        val target = if columns.size == 2 then "\"tenant\", \"id\"" else "\"id\""
+        val target =
+          if referenceColumns.nonEmpty then referenceColumns.map(quote).mkString(", ")
+          else if columns.size == 2 then "\"tenant\", \"id\""
+          else "\"id\""
         s"foreign key ($cols) references ${quote(references.get)} ($target)${if cascade then " on delete cascade" else ""}"
       case ConstraintKind.Unique =>
         s"unique ($cols)${if deferrable then " deferrable initially immediate" else ""}"
       case ConstraintKind.Check =>
-        s"check (${quote(columns.head)} in (${values.map(v => "'" + v.replace("'", "''") + "'").mkString(", ")}))"
+        expression match
+          case Some(sql) => s"check ($sql)"
+          case None => s"check (${quote(columns.head)} in (${values.map(v => "'" + v.replace("'", "''") + "'").mkString(", ")}))"
     s"constraint ${quote(name)} $body"
 
 /** A plain index (not one that backs a constraint). */
@@ -189,17 +196,21 @@ object Schema:
     for (id, k) <- columns.flatMap(_.id).groupBy(identity).view.mapValues(_.size) if k > 1 do
       throw new MappingException(s"$cls: @SchemaId(\"$id\") is on two members (9)")
 
-    val pk = ConstraintDef(name(t, "pkey"), ConstraintKind.PrimaryKey, Vector("id"), source = s"$cls.id")
+    val pk = ConstraintDef(name(t, "pkey"), ConstraintKind.PrimaryKey, Vector(e.id.column), source = s"$cls.${e.id.name}")
     // a tenant's rows: unique (tenant, id), the target of its foreign keys, so that no row names another tenant's (8.1)
-    val tenantKey = if tenant then Vector(ConstraintDef(name(t, "tenant", "id", "key"), ConstraintKind.Unique,
-      Vector(Statements.TenantColumn, "id"), source = s"$cls (8.1)")) else Vector.empty
+    val tenantKey = if tenant then Vector(ConstraintDef(name(t, "tenant", e.id.column, "key"), ConstraintKind.Unique,
+      Vector(Statements.TenantColumn, e.id.column), source = s"$cls (8.1)")) else Vector.empty
     def keyed(col: String, target: Boolean): Vector[String] =
       if tenant && target then Vector(Statements.TenantColumn, col) else Vector(col)
+    def targetKey(targetIdCol: String, targetScoped: Boolean): Vector[String] =
+      if targetIdCol == "id" then Vector.empty
+      else if tenant && targetScoped then Vector(Statements.TenantColumn, targetIdCol)
+      else Vector(targetIdCol)
     val discCheck = e.discriminatorColumn.toVector.map(d => ConstraintDef(name(t, d, "check"), ConstraintKind.Check, Vector(d),
       values = e.variants.flatMap(_.discriminatorValue), source = s"$cls (3.5)"))
     val ownership = parent.toVector.flatMap { p =>
       val fk  = ConstraintDef(name(t, p.ownerColumn, "fkey"), ConstraintKind.ForeignKey, keyed(p.ownerColumn, true),
-        Some(p.owner.table), cascade = true, source = p.path)
+        Some(p.owner.table), cascade = true, source = p.path, referenceColumns = targetKey(p.owner.id.column, p.owner.tenantScoped))
       val key = p.holding match
         case Holding.List => Vector(ConstraintDef(name(t, p.ownerColumn, "position", "key"), ConstraintKind.Unique,
             Vector(p.ownerColumn, "position"), deferrable = true, source = p.path))
@@ -216,30 +227,50 @@ object Schema:
         case r: Codec.Reference =>
           val target = mapping.of(r.target)
           Some(ConstraintDef(name(t, c.column, "fkey"), ConstraintKind.ForeignKey, keyed(c.column, target.tenantScoped),
-            Some(target.table), source = s"$cls.${c.name}"))
+            Some(target.table), source = s"$cls.${c.name}", referenceColumns = targetKey(target.id.column, target.tenantScoped)))
         case _ =>
           // a plain id naming another aggregate's entity (1.1, WP19, D-S1): a key the database keeps, never loaded
           c.references.map { (sym, cascade) =>
             val target = mapping.of(sym)
             ConstraintDef(name(t, c.column, "fkey"), ConstraintKind.ForeignKey, keyed(c.column, target.tenantScoped),
-              Some(target.table), cascade = cascade, source = s"$cls.${c.name}")
+              Some(target.table), cascade = cascade, source = s"$cls.${c.name}", referenceColumns = targetKey(target.id.column, target.tenantScoped))
           }
     }
-    val checks = e.data.flatMap { c =>
+    val enumChecks = e.data.flatMap { c =>
       base(c.codec) match
         case en: Codec.EnumText if !c.localized => // a localized enum's jsonb holds its names by locale (D-I4)
           Some(ConstraintDef(name(t, c.column, "check"), ConstraintKind.Check, Vector(c.column), values = en.caseNames,
             source = s"$cls.${c.name}"))
         case _ => None
     }
+    def columnOfPath(path: Vector[String], pos: String, what: String): String =
+      val member = path.mkString(".")
+      val where = if pos.nonEmpty then pos else cls
+      e.columns.find(_.name == member).map(_.column).orElse(columns.find(_.name == member).map(_.name)).getOrElse(
+        throw new MappingException(s"$where: the $what names $member, which is neither a member nor a column of $t"))
+    val ruleChecks = e.definition.toVector.flatMap(_.checkDefinitions).map { chk =>
+      val checkCols = chk.paths.map(columnOfPath(_, chk.position, s"check '${chk.name}'")).distinct
+      val sql = chk.render(p => quote(columnOfPath(p, chk.position, s"check '${chk.name}'")))
+      val src = if chk.position.nonEmpty then chk.position else s"$cls.${chk.name}"
+      ConstraintDef(chk.name, ConstraintKind.Check, checkCols, source = src, expression = Some(sql))
+    }
+    val checks = enumChecks ++ ruleChecks
     // a class's composite indexes and unique keys (WP13, A-O4): members by name, or columns of the table
-    def resolve(what: String, members: Seq[String]): Vector[String] =
-      if members.isEmpty then throw new MappingException(s"$cls: a class's $what names its members")
+    def resolve(what: String, members: Seq[String], pos: String = ""): Vector[String] =
+      val where = if pos.nonEmpty then pos else cls
+      if members.isEmpty then throw new MappingException(s"$where: a class's $what names its members")
       members.toVector.map(m => e.data.find(_.name == m).map(_.column).orElse(columns.find(_.name == m).map(_.name)).getOrElse(
-        throw new MappingException(s"$cls: the $what names $m, which is neither a member nor a column of $t")))
+        throw new MappingException(s"$where: the $what names $m, which is neither a member nor a column of $t")))
+    val programmatic = e.definition.toVector.flatMap(_.indexDefinitions).map { index =>
+      val members = index.paths.map(_.mkString("."))
+      val cols = resolve(if index.unique then "unique" else "index", members, index.position)
+      (index, cols)
+    }
     val classAnns = e.descriptor.annotations.iterator.flatMap(_.instance).toVector
     val composite = classAnns.collect { case i: Index => i }.map { i =>
       val cols = resolve("@Index", i.members)
+      IndexDef(if i.name.nonEmpty then i.name else name((t +: cols :+ "idx")*), cols)
+    } ++ programmatic.filterNot(_._1.unique).map { (i, cols) =>
       IndexDef(if i.name.nonEmpty then i.name else name((t +: cols :+ "idx")*), cols)
     }
     def withTenant(cols: Vector[String]) = if tenant && !cols.contains(Statements.TenantColumn) then Statements.TenantColumn +: cols else cols
@@ -252,7 +283,10 @@ object Schema:
       e.data.flatMap(c => annotation[Unique](c.property).map(u => onMember(c, "@Unique", u.name, u.members, withTenant))) ++
         e.data.flatMap(c => annotation[UniqueAcrossTenants](c.property).map(u => onMember(c, "@UniqueAcrossTenants", u.name, u.members, identity))) ++
         classAnns.collect { case u: Unique => u }.map(u => uniqueKey(u.name, withTenant(resolve("@Unique", u.members)), cls)) ++
-        classAnns.collect { case u: UniqueAcrossTenants => u }.map(u => uniqueKey(u.name, resolve("@UniqueAcrossTenants", u.members), cls))
+        classAnns.collect { case u: UniqueAcrossTenants => u }.map(u => uniqueKey(u.name, resolve("@UniqueAcrossTenants", u.members), cls)) ++
+        programmatic.filter(_._1.unique).map { (u, cols) =>
+          uniqueKey(u.name, withTenant(cols), if u.position.nonEmpty then u.position else cls)
+        }
     // indexes: every foreign key's columns that no key or composite index of the table already leads with, in the same
     // order, the tenant included (F-C4-10: (tenant, video_id) next to a unique (tenant, video_id, …) is only a cost on
     // every write); and every @Index member
@@ -276,7 +310,11 @@ object Schema:
     * `@Column(precision = p, scale = s)` `numeric(p,s)` (WP13, A-O4), in PostgreSQL's canonical names; 0 is no size.
     */
   private def sized(c: ColumnMapping, sqlType: String, where: String): String =
-    annotation[Column](c.property).filter(a => a.length != 0 || a.precision != 0 || a.scale != 0) match
+    val size = c.declaredLength.map { length =>
+      if length <= 0 then throw new MappingException(s"$where: column length must be positive")
+      new Column(length = length)
+    }.orElse(annotation[Column](c.property).filter(a => a.length != 0 || a.precision != 0 || a.scale != 0))
+    size match
       case None => sqlType
       case Some(a) if a.length != 0 && (a.precision != 0 || a.scale != 0) =>
         throw new MappingException(s"$where: @Column's length and precision exclude each other")

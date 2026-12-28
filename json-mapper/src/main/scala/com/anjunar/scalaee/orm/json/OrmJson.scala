@@ -192,7 +192,7 @@ object OrmJson:
   object RefAdapter extends ReferenceAdapter[Ref[?]]:
     val referenceClass: ClassDescriptor[?]        = Reflection.of[Ref[Root]]
     def id(reference: Ref[?]): Option[Any]        = reference.id
-    def loaded(reference: Ref[?]): Option[AnyRef] = if reference.isLoaded then Some(reference.get) else None
+    def loaded(reference: Ref[?]): Option[AnyRef] = if reference.isLoaded then Some(reference.get.asInstanceOf[AnyRef]) else None
     def empty: Ref[?]                             = Ref.empty[Root]
     def of(target: AnyRef): Ref[?]                = Ref.of(target.asInstanceOf[Root])
     override def toString: String                 = "OrmJson.RefAdapter"
@@ -204,7 +204,7 @@ object OrmJson:
     * it also reads the mapper's form `{"id": …}`, so that clients can move to it before the server does (D-W1); without
     * this codec a reference goes through the resolver instead ([[configure]]).
     */
-  def ref[T <: Root](accept: Option[UUID] => Boolean = _ => false): JsonCodec[Ref[T]] = new JsonCodec[Ref[T]]:
+  def ref[T](accept: Option[UUID] => Boolean = _ => false): JsonCodec[Ref[T]] = new JsonCodec[Ref[T]]:
     def encode(value: Ref[T]): Json = value.id.fold(Json.Null)(id => Json.Str(id.toString))
     def decode(json: Json): Either[String, Ref[T]] = json match
       case Json.Null => if accept(None) then Right(Ref.empty[T]) else Left("reference-read-only")

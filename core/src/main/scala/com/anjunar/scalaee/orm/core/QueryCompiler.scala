@@ -167,7 +167,8 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       cast(params.size, sqlType)
 
   /** What a path ends at: the column and the alias of its table. */
-  private final case class Column(alias: String, column: ColumnMapping):
+  private final case class Column(alias: String, column: ColumnMapping, resultCodec: Option[Codec] = None):
+    def codec: Codec = resultCodec.getOrElse(column.codec)
     def sql: String =
       if column.localized then localized(s"$alias.${column.quoted}", column) else columnSql(s"$alias.${column.quoted}", column)
 
@@ -206,6 +207,9 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
           m.columns.find(_.name == name) match
             case Some(col) =>
               col.codec match
+                case _: Codec.Reference if steps.lift(i + 1).contains(PathStep.Member("id")) && i + 2 == steps.size =>
+                  result = Column(alias, col, Some(new Codec.Optional(Codec.Uuid)))
+                  i += 2
                 case ref: Codec.Reference if steps.lift(i + 1).contains(PathStep.Member("get")) =>
                   // the ORM's own step: `get` of a `Ref` column is a dereference (7.2), a left join on the target's key
                   val target = m.mapping.of(ref.target)
@@ -308,7 +312,7 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
   private def expr(e: Expr[?], ctx: Ctx, scope: Scope, typeOf: Option[Codec]): (String, Option[Codec]) = e match
     case Expr.Path(c) =>
       val col = column(c, ctx, scope)
-      (col.sql, Some(col.column.codec))
+      (col.sql, Some(col.codec))
     case Expr.InLocale(Expr.Path(c), locale) =>
       val col = column(c, ctx, scope)
       if !col.column.localized then throw new MappingException(s"${c.path.render}: in a locale is for @Localized members (8.2, WP2)")
@@ -736,6 +740,7 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       val col = column(a.target.captured, ctx, main)
       if col.alias != "r" then throw new MappingException(s"${a.target.captured.path.render}: a bulk update sets columns of the root's own table")
       if col.column eq root.id then throw new MappingException("a bulk update cannot set the id")
+      if root.version.contains(col.column) then throw new MappingException("a bulk update cannot set the version")
       val value = a.value match
         case e: Expr[?] =>
           // an expression over the row being updated, `t` (1.1, WP15, D-S5): its own columns only
