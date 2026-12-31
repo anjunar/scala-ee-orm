@@ -1,6 +1,6 @@
 # Spaces of a tenant (2.1)
 
-Draft 0.79, 2026-12-31. For applications in which every member of one site has an area of
+Drafts 0.79 and 0.80, 2026-12-31. For applications in which every member of one site has an area of
 their own. The design is `docs/ARCHITECTURE.md` 8.1.1; the owner's decisions of the same day are the first table.
 
 | Decided by the owner | |
@@ -29,9 +29,9 @@ db.sessionIn(SessionScope.everySpace("berlin")):  // read only
 
 | Where | What |
 |---|---|
-| `api` | `@SpaceScoped`, `@UniqueAcrossSpaces`, `TableSource.isSpaceScoped`, `p.space` in a query (`Expr.SpaceOf`) |
+| `api` | `@SpaceScoped`, `@SpaceScoped(default)`, `@UniqueAcrossSpaces`, `TableSource.isSpaceScoped`, `p.space` in a query (`Expr.SpaceOf`) |
 | `SessionScope` | `space`, `everySpace`, `SessionScope.everySpace(tenant)`; `SessionScopes.of(locales, tenant, space)` |
-| `Session` | `spaceOf(root)`, `spaceOfValue(value)`, `queryOf(descriptor)`, `deleteMatching(descriptor, condition)` |
+| `Session` | `spaceOf(root)`, `spaceOfValue(value)`, `queryOf(descriptor)`, `deleteMatching(descriptor, condition)`, `deleteSpace(space)` |
 | `Database` | `spaceRoots` |
 | `DataChange` | `space`, also in `render` and `parse` |
 | `spi.Dialect` | `bind(sql, params, everySpace)`, `uuidPlaceholder`, both with a default, so a dialect of 2.0 goes on |
@@ -48,7 +48,7 @@ On Linux (x64), JDK 25, Node.js 26.15, PostgreSQL 19.0, SQLite 3.
 
 | | Result |
 |---|---|
-| `SpacePostgresSuite`, `SpaceSqliteSuite`, the same cases on both: columns and keys of every table; two spaces of a tenant and one space value in two tenants, by loads, collections of collections, links, joins, `exists`, bulk statements, `elements`; no statement without a space; a reference, a link and an owned entity's link to another space refused by the database; unique values; a hierarchy and a case-class root; `sql"…"`; the read mode and its refusals, in transactions and a unit of work; deleting one space through `spaceRoots`; live queries; tables with rows that get a space | passed |
+| `SpacePostgresSuite`, `SpaceSqliteSuite`, the same cases on both: columns and keys of every table; two spaces of a tenant and one space value in two tenants, by loads, collections of collections, links, joins, `exists`, bulk statements, `elements`; no statement without a space; a reference, a link and an owned entity's link to another space refused by the database; unique values; a hierarchy and a case-class root; `sql"…"`; the read mode and its refusals, in transactions and a unit of work; deleting one space through `spaceRoots`, and with `deleteSpace`: roots that refer to each other and to themselves, by columns, links and owned entities, from another space's session, with the tenant's root it is named by, and refused where a row without a space names one of its roots; live queries; tables with rows that get a space, with a backfill and with a default | passed |
 | `ChangeRelaySuite`, one more case: another space's change runs nothing on the other server, and of 200 spaces that change at once none is lost | passed |
 | `PolicyConditions` over a root with a space (PostgreSQL) | passed |
 | `pocTests/testFull`, the pilots | passed |
@@ -56,6 +56,18 @@ On Linux (x64), JDK 25, Node.js 26.15, PostgreSQL 19.0, SQLite 3.
 | `apiCheck` against 2.0.0, `reflectionCheck` | PASS |
 
 The native image was not built where this was written; the checks of the pull request do it.
+
+## A default space
+
+An application whose tables get a space in one release may have to go back to the release before. That one names no space in
+its statements, so without more it could not write a row any more. With `@SpaceScoped(default)` the database fills the column
+in, and the version before works on as if nothing had changed. The suites run it with a class of the same tables that knows
+no space: it adds, changes and deletes aggregates with owned rows and links; its unique value is refused twice as ever; a
+reference to a row of another space is refused by the database; and afterwards the version with spaces starts with nothing to
+migrate. Without the default (`SpSiteV2`) the version before is refused its first row.
+
+What it does not keep apart: the version before reads the rows of every space, since it does not know of any. As long as there
+is a way back, only the default space may have rows, or those of the others are visible there.
 
 ## Notes
 
@@ -71,3 +83,5 @@ The native image was not built where this was written; the checks of the pull re
 * **S-F5.** 2.0 dropped a cascade's change of another tenant: deleting a root without a tenant in one tenant's session takes rows
   of others along, and their live queries did not hear of it. Fixed with the same rule as a space's
   (`Writes.change`).
+* **S-F6.** `deleteSpace(space)` goes through every described root with a space. A program whose classes describe more tables than
+  its database has, as a test of one feature may, says which there are: `deleteSpace(space, model)`.

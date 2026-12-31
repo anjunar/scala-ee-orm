@@ -26,7 +26,7 @@ abstract class SpaceCases extends munit.FunSuite:
   protected def foreignKey: String // the state of a refused reference
 
   protected val model: Seq[ClassDescriptor[?]] = Seq(Reflection.of[SpMember], Reflection.of[SpTag], Reflection.of[SpPage],
-    Reflection.of[SpCountry], Reflection.of[SpStay], Reflection.of[SpVisit], Reflection.of[SpRemark], Reflection.of[SpEntry], Reflection.of[SpNews])
+    Reflection.of[SpCountry], Reflection.of[SpStay], Reflection.of[SpVisit], Reflection.of[SpRemark], Reflection.of[SpEntry], Reflection.of[SpNews], Reflection.of[SpEssay], Reflection.of[SpEdition])
 
   override def beforeAll(): Unit =
     db = open()
@@ -377,11 +377,71 @@ abstract class SpaceCases extends munit.FunSuite:
     val mine = roots.filter(r => model.exists(_.id.value == r.id.value))
     db.sessionIn(in(t, g)):
       val s = Session.current
-      assertEquals(mine.filterNot(_.name == "SpNews").map(r => r.name -> s.queryOf(r).count).toMap, Map("SpTag" -> 2L, "SpPage" -> 2L, "SpVisit" -> 0L, "SpRemark" -> 0L, "SpEntry" -> 0L))
+      assertEquals(mine.filterNot(_.name == "SpNews").map(r => r.name -> s.queryOf(r).count).toMap, Map("SpTag" -> 2L, "SpPage" -> 2L, "SpVisit" -> 0L, "SpRemark" -> 0L, "SpEntry" -> 0L,
+        "SpEssay" -> 0L, "SpEdition" -> 0L))
       s.transaction(mine.foreach(r => s.deleteMatching(r, raw(sql"true"))))
     for table <- Seq("sp_page", "sp_block", "sp_note", "sp_tag", "sp_page_tags", "sp_news") do
       assertEquals(sql(s"select count(*) from $table where tenant = '$t' and space = '$g'").head.toString, "0", table)
       assertNotEquals(sql(s"select count(*) from $table where tenant = '$t' and space = '$h'").head.toString, "0", table)
+
+  /** Two essays that refer to each other, each with its current edition and a note on the other's. */
+  private def essays()(using s: Session): Unit =
+    val (a, b) = (SpEssay(), SpEssay())
+    s.save(a); s.save(b)
+    val (x, y) = (SpEdition(), SpEdition())
+    x.essay.set(Ref.of(a)); y.essay.set(Ref.of(b)); s.save(x); s.save(y)
+    for (essay, own, other, others) <- Seq((a, x, b, y), (b, y, a, x)) do
+      essay.current.set(Ref.of(own)); essay.related.add(Ref.of(other))
+      val n = SpEssayNote(); n.about.set(Ref.of(others)); essay.notes.add(n)
+      s.save(essay)
+
+  test("a whole space goes in one step, from another space's session and with the root it is named by"):
+    val (t, u) = (fresh(), fresh())
+    val g      = member(t, "ada") // the space is hers
+    val h      = UUID.randomUUID()
+    val tables = Seq("sp_page", "sp_cover", "sp_block", "sp_note", "sp_tag", "sp_page_tags", "sp_page_related", "sp_news", "sp_essay",
+      "sp_essay_note", "sp_essay_related", "sp_edition_of_essay")
+    def rows(tenant: String, space: UUID) = tables.map(n => n -> sql(s"select count(*) from $n where tenant = '$tenant' and space = '$space'").head.toString.toInt)
+    for (tenant, space) <- Seq(t -> g, t -> h, u -> g) do
+      db.sessionIn(in(tenant, space)):
+        val s = Session.current
+        val (a, b) = (page("a"), page("b"))
+        a.parent.set(Ref.of(b)); a.related.add(Ref.of(b)); s.save(a)
+        b.related.add(Ref.of(a)); s.save(b)
+        s.saveValue(SpNews(UUID.randomUUID(), -1, "n")): Unit
+        essays()
+    val others = Seq(rows(t, h), rows(u, g))
+    assert(others.flatten.forall(_._2 > 0), others.toString)
+    // a row without a space still names one of its pages: nothing goes
+    val eve = member(t, "eve")
+    db.sessionIn(in(t, g)) { val s = Session.current; val m = s.get[SpMember](eve); m.favorite.set(Ref(s.query[SpPage].orderBy(_.slug.asc).list.head.id.get)); s.save(m) }
+    val before = rows(t, g)
+    intercept[StillReferenced](db.sessionIn(in(t, own))(Session.current.deleteSpace(g, model)))
+    assertEquals(rows(t, g), before)
+    db.sessionIn(in(t, own)) { val s = Session.current; val m = s.get[SpMember](eve); m.favorite.set(Ref.empty); s.save(m) }
+    // with the member, in one transaction
+    db.sessionIn(in(t, own)):
+      val s = Session.current
+      s.transaction:
+        assertEquals(s.deleteSpace(g, model), 2 + 2 + 1 + 2 + 2, "pages, tags, news, essays and editions")
+        s.delete(s.get[SpMember](g))
+    assertEquals(rows(t, g).map(_._2).sum, 0)
+    assertEquals(Seq(rows(t, h), rows(u, g)), others, "another space, and another tenant's of the same id")
+    db.sessionIn(in(t, h))(assertEquals(Session.current.deleteSpace(h, model), 9, "and its own"))
+    assertEquals(rows(t, h).map(_._2).sum, 0)
+
+  test("only a writing session of a tenant deletes a space"):
+    val g = UUID.randomUUID()
+    val t = fresh()
+    for s <- Seq(SessionScope.everySpace(t), SessionScope()) do
+      db.sessionIn(s) { given now: Session = Session.current; unsent[IllegalStateException]("")(now.deleteSpace(g, model)) }
+    given s: Session = db.openSession(readOnly = true, in(t, g))
+    unsent[IllegalStateException]("read-only")(s.deleteSpace(g, model))
+    s.close()
+
+  test("roots that refer to each other: the one that no required reference names goes first"):
+    val names = db.spaceRoots.map(_.name)
+    assert(names.indexOf("SpEdition") < names.indexOf("SpEssay"), names.toString)
 
   test("whether a root is referenced is asked in the session's space, or across them"):
     val t      = fresh()
@@ -434,6 +494,9 @@ abstract class SpaceCases extends munit.FunSuite:
     settled(v)
     db.sessionIn(in(t, h)) { val s = Session.current; s.delete(s.get[SpMember](ada)) }
     until("the cascade")(visits == 0)
+    // the space itself goes, from another space's session
+    db.sessionIn(in(t, h))(Session.current.deleteSpace(g, model): Unit)
+    until("the space")(seen.isEmpty)
     q.close(); v.close()
 
   test("a live query of a tenant runs for what another tenant's session deletes with a root of nobody"):
@@ -490,6 +553,45 @@ abstract class SpaceCases extends munit.FunSuite:
     intercept[DatabaseError](db.sessionIn(in(t, g)) { val x = SpSiteV2(); x.slug.set("c"); x.home.set(Ref(ids(0))); Session.current.save(x) })
     assertEquals(m.migrate(options, Reflection.of[SpSiteV2]).status, MigrationStatus.NoChange, "and the database is as the model says (checkLive)")
     for name <- Seq("sp_old_link", "sp_old_part", "sp_old_site", DdlManager.History) do sql(db.dialect.dropTable(name))
+
+  test("a default space: the version before goes on writing, and its rows belong to that space"):
+    val t   = fresh()
+    val old = SessionScope(tenant = Some(t))
+    def before(slug: String, home: Option[UUID] = None) = db.sessionIn(old):
+      val x = SpSiteV1(); x.slug.set(slug); val p = SpPartV1(); p.text.set(s"part of $slug"); x.parts.add(p)
+      home.foreach { h => x.home.set(Ref(h)); x.links.add(Ref(h)) }
+      Session.current.save(x)
+      x.id.get
+    def parts(id: UUID) = db.sessionIn(in(t, own))(Session.current.get[SpSiteV3](id).parts.iterator.map(_.text.get).toList)
+    for name <- Seq("sp_old_link", "sp_old_part", "sp_old_site", DdlManager.History) do sql(db.dialect.dropTable(name))
+    val m = new DdlManager(db, backend)
+    assertEquals(m.migrate(Reflection.of[SpSiteV1]).status, MigrationStatus.Created)
+    val a = before("a")
+    assertEquals(m.migrate(Reflection.of[SpSiteV3]).status, MigrationStatus.Migrated, "without a backfill")
+    // the version before: it adds, reads, changes and deletes, and its own rules hold
+    val b = before("b", Some(a))
+    assertEquals(parts(a) ++ parts(b), List("part of a", "part of b"))
+    intercept[UniqueViolation](before("a"))
+    db.sessionIn(old):
+      val x = Session.current.get[SpSiteV1](b)
+      assertEquals((x.home.get.get.slug.get, x.links.iterator.flatMap(_.id).toList), ("a", List(a)))
+      x.slug.set("c"); x.parts.iterator.next().text.set("changed"); val p = SpPartV1(); p.text.set("new"); x.parts.add(p)
+      Session.current.save(x)
+    assertEquals(parts(b), List("changed", "new"))
+    // another space has its own rows of the same names, and the version before cannot refer to them
+    val g    = UUID.randomUUID()
+    val hers = db.sessionIn(in(t, g)) { val x = SpSiteV3(); x.slug.set("a"); Session.current.save(x); x.id.get }
+    intercept[DatabaseError](before("d", Some(hers)))
+    db.sessionIn(old) { val s = Session.current; s.delete(s.get[SpSiteV1](b)) }
+    assertEquals(db.sessionIn(SessionScope.everySpace(t))(Session.current.query[SpSiteV3].list.map(_.id.get).toSet), Set(a, hers))
+    // back at the version with spaces: nothing to do, and the database is as the model says
+    assertEquals(m.migrate(Reflection.of[SpSiteV3]).status, MigrationStatus.NoChange)
+    assertEquals(m.drift(), Vector.empty)
+    // once the version before is gone, the default may go too
+    assertEquals(m.migrate(Reflection.of[SpSiteV2]).status, MigrationStatus.Migrated)
+    intercept[DatabaseError](before("e"))
+    for name <- Seq("sp_old_link", "sp_old_part", "sp_old_site", DdlManager.History) do sql(db.dialect.dropTable(name))
+    assert(intercept[MappingException](new DdlManager(db, backend).preview(Reflection.of[SpWrongDefault])).getMessage.nn.contains("UUID"))
 
 class SpacePostgresSuite extends SpaceCases:
   private val server = sys.env.getOrElse("SCALA_EE_ORM_SERVER", "jdbc:postgresql://127.0.0.1:54329/")

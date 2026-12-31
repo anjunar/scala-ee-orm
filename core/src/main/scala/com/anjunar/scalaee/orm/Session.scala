@@ -100,29 +100,15 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
       mapping.spaceTables.nn
 
   /** Every root whose aggregate belongs to a space (2.1, 8.1.1), as the application's described classes have them, a
-    * hierarchy by its base: for what is done to a whole space whatever features there are, its deletion or its export
-    * (`Session.queryOf`, `Session.deleteMatching`). Each root comes before those it refers to, so that they can be
-    * deleted in this order; roots that refer to each other in a circle are in the order of their tables.
+    * hierarchy by its base: for what is done to a whole space whatever features there are, such as its export
+    * (`Session.queryOf`); `Session.deleteSpace` deletes one. Each root comes before those it refers to. Of roots that
+    * refer to each other in a circle, one that no required reference of the others names comes first.
     */
-  def spaceRoots: Vector[ClassDescriptor[?]] = synchronized:
-    val all   = spaceMappings
-    val byKey = all.map(m => m.table -> m).toMap
-    def refersTo(m: EntityMapping): Vector[EntityMapping] =
-      val columns = (m +: m.tree.map(_.element)).flatMap(_.columns)
-      val targets = columns.flatMap(c => Codec.underlying(c.codec) match
-        case r: Codec.Reference => Some(r.target)
-        case _                  => c.references.map(_._1)).map(mapping.of) ++ m.linkTree.map(_.target)
-      targets.flatMap(t => byKey.get(t.rootMapping.table)).filterNot(_ eq m).distinct
-    // depth first, a root after every root that refers to it
-    val referredBy = all.flatMap(m => refersTo(m).map(_.table -> m)).groupMap(_._1)(_._2)
-    val seen       = mutable.HashSet.empty[String]
-    val out        = Vector.newBuilder[EntityMapping]
-    def visit(m: EntityMapping): Unit =
-      if seen.add(m.table) then
-        referredBy.getOrElse(m.table, Vector.empty).foreach(visit)
-        out += m
-    all.foreach(visit)
-    out.result().map(_.descriptor)
+  def spaceRoots: Vector[ClassDescriptor[?]] = synchronized(new core.SpaceOrder(spaceMappings).roots.map(_.descriptor))
+
+  /** Those of `roots` that have a space, in `spaceRoots`' order, with the statements that empty one. */
+  private[orm] def spaceOrder(roots: Seq[ClassDescriptor[?]]): core.SpaceOrder = synchronized:
+    new core.SpaceOrder(roots.map(mapping.of(_).base).filter(m => m.isRoot && m.spaceScoped).distinctBy(_.table).sortBy(_.table).toVector)
 
   /** A root's table and the tables of everything it owns, at any depth (3.1) and its link tables (WP11); each carries the
     * tenant column (8.1) and the space column (8.1.1) where the root has them.
@@ -419,9 +405,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   // ---- running statements ------------------------------------------------------------------------------------------
 
   /** The text and the parameters to send: the tenant, the locale and the space bound where the text uses them (8.1,
-    * 8.2, 8.1.1).
+    * 8.2, 8.1.1). `of` is the space, the session's unless a whole other one is deleted.
     */
-  private def prepared(sql: String, params: Seq[String | Null]): (String, Seq[String | Null]) =
+  private def prepared(sql: String, params: Seq[String | Null], of: Option[UUID] = scope.space): (String, Seq[String | Null]) =
     val b = db.bind(sql, params.size, scope.everySpace)
     if !b.tenant && !b.locale && !b.space then (b.sql, params)
     else
@@ -434,17 +420,18 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
           "a localized column needs the session's locale or the database's locales (8.2)")))
         else Nil
       val space =
-        if b.space then Seq(scope.space.getOrElse(throw new IllegalStateException(
+        if b.space then Seq(of.getOrElse(throw new IllegalStateException(
           if scope.everySpace then "a session that reads every space writes none (8.1.1)"
           else "a statement of a space-scoped aggregate needs a session with a space (8.1.1): " +
             "SessionScope(tenant = …, space = …); SessionScope.everySpace(…) reads across them")).toString)
         else Nil
       (b.sql, params ++ tenant ++ locale ++ space)
 
-  private def run(sql: String, params: Seq[String], onError: SqlFailure => Throwable = defaultError): Vector[String | Null] =
+  private def run(sql: String, params: Seq[String], onError: SqlFailure => Throwable = defaultError,
+                  of: Option[UUID] = scope.space): Vector[String | Null] =
     checkDeadline()
     if reads != null then reads.nn.statement(sql)
-    val (text, ps) = prepared(sql, params) // refused here, it is not sent
+    val (text, ps) = prepared(sql, params, of) // refused here, it is not sent
     statementCount += 1
     log += sql.linesIterator.next()
     val t0      = System.nanoTime()
@@ -1075,6 +1062,38 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val m = db.mappingOf(root)
     if !m.isRoot then throw new IllegalArgumentException(s"${root.name} is not a root class (3.1)")
     executeBulkDelete(m, compilerOf(m).delete(Seq(p)))
+
+  /** Deletes everything that the space `space` of the session's tenant holds, whatever the application's features are
+    * (2.1, 8.1.1): the rows of every root in `Database.spaceRoots`, with what they own. Answers how many roots went. In
+    * the running transaction, or in one of its own. The space need not be the session's: so an application deletes a
+    * space together with the root of the tenant that it is named by.
+    *
+    * Roots of the space that refer to each other are no obstacle, also in a circle. A row without a space that still
+    * refers to one of them is one: `StillReferenced`, and nothing is deleted. Instances loaded before are not touched;
+    * saving one is stale.
+    */
+  def deleteSpace(space: UUID): Int = deleteSpace(space, db.spaceRoots)
+
+  /** The same where the database has not every table that the described classes stand for: `model` is what its schema was
+    * made of, and those of its roots that have no space are left alone.
+    */
+  def deleteSpace(space: UUID, model: Seq[ClassDescriptor[?]]): Int =
+    checkOpen("deleteSpace")
+    if readOnly then throw new IllegalStateException("deleteSpace in a read-only session (4.2)")
+    checkWritable("deleteSpace")
+    val order = db.spaceOrder(model)
+    def body: Int =
+      var deleted = 0
+      for step <- order.emptying do
+        val c    = db.dialect.countedDml(step.sql, Vector.empty)
+        val rows = run(c.sql, Nil, deleteError, Some(space))
+        if step.roots then deleted += (if c.isInstanceOf[CountingCompiled] then rows.size else rows.head.nn.toInt)
+      wrote { w =>
+        if !scope.space.contains(space) then w.anySpace()
+        for m <- order.roots do { w.table(m.table); w.deleted(m.table) }
+      }
+      deleted
+    if pinned == null then transaction(body) else body
 
   private[orm] def compilerOf(m: EntityMapping): QueryCompiler = db.compiler(m)
   private[orm] def rootRow(m: EntityMapping, alias: String): String = db.statements(m).rootRowAt(alias)

@@ -86,8 +86,13 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   * foreign keys `(tenant, space, id)`, so that no row names one of another space. The entity has no member for it:
   * `Session.spaceOf` answers a root's, `_.space` stands for it in a query, and a session of
   * `SessionScope.everySpace(tenant)` reads across the spaces of one tenant.
+  *
+  * `default`: a UUID, the space the database gives a row that is written without one. No session of the ORM writes such a
+  * row; a program that does not know of the spaces does, as the application's version before them does while the two take
+  * turns on one database. The rows that a table has when it gets its space belong to that one too, without a backfill.
+  * Empty is none: then the database refuses such a row.
   */
-@reflect final class SpaceScoped() extends StaticAnnotation
+@reflect final class SpaceScoped(val default: String = "") extends StaticAnnotation
 
 /** A text member whose column holds one value per locale (8.2): `jsonb`, `{"de": …, "en": …}`. A save writes the
   * session's locale's key only. A load reads (D-I3, since 1.1) the session's exact locale, then `en`, then `fallback`

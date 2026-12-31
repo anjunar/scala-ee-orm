@@ -47,6 +47,10 @@ object Sqlite:
   /** `now()` of a column of the canonical type `sqlType`. */
   def nowFor(sqlType: String): String = if sqlType == "timestamp without time zone" then localNow else now
 
+  /** The default of the model for a column of the canonical type `sqlType`, as SQLite takes it: a UUID (8.1.1) is a text. */
+  def defaultFor(sqlType: String, default: String): String =
+    if default == "now()" then nowFor(sqlType) else default.stripSuffix("::uuid")
+
   /** A localized column read in the session's exact locale, then in `languages` in turn, then in the first language
     * the value has in key order (8.2, D-I3). */
   def localizedRead(column: String, languages: Seq[String], required: Boolean = false): String =
@@ -68,7 +72,7 @@ object Sqlite:
   /** The `create table` of `t` under the name `name` (a rebuild's new table, 14.6), without its indexes. */
   def createTable(t: TableDef, name: String): String =
     val cols = t.columns.map { c =>
-      val default = c.default.map(d => if d == "now()" then nowFor(c.sqlType) else d)
+      val default = c.default.map(defaultFor(c.sqlType, _))
       s"${quote(c.name)} ${columnType(c.sqlType)}${if c.nullable then "" else " not null"}${default.fold("")(d => s" default $d")}"
     }
     val cons = t.constraints.filterNot(c => c.kind == ConstraintKind.Unique && c.deferrable && c.columns.contains("position"))
