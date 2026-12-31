@@ -24,7 +24,7 @@ The family's entry on GitHub, with a link to every library: [anjunar/scala-ee](h
 ```scala
 // project/plugins.sbt
 addSbtPlugin("com.anjunar" % "sbt-scala-ee-reflection" % "2.0.0")
-addSbtPlugin("com.anjunar" % "sbt-scala-ee-orm"        % "2.0.0")
+addSbtPlugin("com.anjunar" % "sbt-scala-ee-orm"        % "2.1.0")
 
 // build.sbt
 lazy val app = project
@@ -32,9 +32,9 @@ lazy val app = project
   .settings(
     reflectionScope := ReflectionScope.Annotated, // Root and Entity carry @reflect, so every entity is described
     libraryDependencies ++= Seq(
-      "com.anjunar" %% "scala-ee-orm-core"        % "2.0.0", // Database, Session, the mapping, the query language
-      "com.anjunar" %% "scala-ee-orm-sqlite-jdbc" % "2.0.0", // SQLite on the JVM; PostgreSQL is scala-ee-orm-jdbc
-      "com.anjunar" %% "scala-ee-orm-ddl"         % "2.0.0"  // the DDL manager: migrations with a history
+      "com.anjunar" %% "scala-ee-orm-core"        % "2.1.0", // Database, Session, the mapping, the query language
+      "com.anjunar" %% "scala-ee-orm-sqlite-jdbc" % "2.1.0", // SQLite on the JVM; PostgreSQL is scala-ee-orm-jdbc
+      "com.anjunar" %% "scala-ee-orm-ddl"         % "2.1.0"  // the DDL manager: migrations with a history
     )
   )
 ```
