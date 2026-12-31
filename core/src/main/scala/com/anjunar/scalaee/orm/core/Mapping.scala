@@ -726,6 +726,13 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
         inSpace = if Mapping.annotatedUp[SpaceScoped](descriptor) || rootSource.exists(_.isSpaceScoped) then 1 else 2
       inSpace == 1
   private var inSpace = 0
+  /** The space of a row that another program writes without one (8.1.1): `default` of the nearest `@SpaceScoped`. */
+  def defaultSpace: Option[java.util.UUID] =
+    Mapping.ancestry(rootMapping.descriptor).flatMap(_.annotation[SpaceScoped]).headOption.map(_.default).filter(_.nonEmpty).map { text =>
+      try java.util.UUID.fromString(text)
+      catch case _: IllegalArgumentException =>
+        throw new MappingException(s"${rootMapping.descriptor.name}: @SpaceScoped(\"$text\"): the default space is a UUID (8.1.1)")
+    }
   def id: ColumnMapping                      = cols(0)
   def version: Option[ColumnMapping]         = if isRoot then Some(cols(1)) else None
   /** The columns other than id and version. */

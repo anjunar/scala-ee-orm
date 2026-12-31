@@ -97,6 +97,23 @@ final class SpRemark extends SpaceRoot:
   val page = Property(Ref.empty[SpPage])
   val text = Property("")
 
+/** Two roots of a space that refer to each other: an essay to its current edition, which it may lack, and to what a note of
+  * it is about; an edition to its essay, always. And essays to each other.
+  */
+@Table("sp_essay")
+final class SpEssay extends SpaceRoot:
+  val current = Property(Ref.empty[SpEdition])
+  val notes   = ListProperty[SpEssayNote]()
+  val related = SetProperty[Ref[SpEssay]]()
+
+@Table("sp_essay_note")
+final class SpEssayNote extends Entity:
+  val about = Property(Ref.empty[SpEdition])
+
+@Table("sp_edition_of_essay")
+final class SpEdition extends SpaceRoot:
+  @Required val essay = Property(Ref.empty[SpEssay])
+
 object SpacePolicy:
   import RowAccess.*
   val remarks = rules[SpRemark] { r =>
@@ -134,3 +151,19 @@ final class SpSiteV2 extends SpaceRoot:
 @Table("sp_old_part") @SchemaId("sp.part")
 final class SpPartV2 extends Entity:
   val text = Property("")
+
+/** The same once more, where the version before still writes rows (`@SpaceScoped(default)`). */
+@Table("sp_old_site") @TenantScoped @SpaceScoped("00000000-0000-0000-0000-000000000000") @SchemaId("sp.site")
+final class SpSiteV3 extends Root:
+  @Unique val slug = Property("")
+  val home         = Property(Ref.empty[SpSiteV3])
+  @Column("site_id") val parts = ListProperty[SpPartV3]()
+  @JoinTable("sp_old_link", ownerColumn = "site_id", targetColumn = "other_id") val links = SetProperty[Ref[SpSiteV3]]()
+
+@Table("sp_old_part") @SchemaId("sp.part")
+final class SpPartV3 extends Entity:
+  val text = Property("")
+
+/** A default that is no UUID. */
+@Table("sp_wrong") @TenantScoped @SpaceScoped("site")
+final class SpWrongDefault extends Root

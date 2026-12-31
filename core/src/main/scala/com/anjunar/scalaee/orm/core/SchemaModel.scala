@@ -171,6 +171,10 @@ object Schema:
         k.columns.toSet == columns.toSet && k.columns.size == columns.size).map(_.name))
       .nextOption()
 
+  /** The column of a space (8.1.1), with the space of the rows that another program writes without one. */
+  private def spaceColumn(e: EntityMapping, source: String): ColumnDef =
+    ColumnDef(Statements.SpaceColumn, "uuid", nullable = false, e.defaultSpace.map(s => s"'$s'::uuid"), None, s"$source (8.1.1)")
+
   private def table(mapping: Mapping, e: EntityMapping, locales: Seq[String]): TableDef =
     val t        = e.table
     val cls      = e.descriptor.name
@@ -183,7 +187,7 @@ object Schema:
     val tenant   = e.tenantScoped
     val tenantCol = if tenant then Vector(ColumnDef(Statements.TenantColumn, "text", nullable = false, None, None, s"$cls (8.1)")) else Vector.empty
     val space    = e.spaceScoped
-    val spaceCol = if space then Vector(ColumnDef(Statements.SpaceColumn, "uuid", nullable = false, None, None, s"$cls (8.1.1)")) else Vector.empty
+    val spaceCol = if space then Vector(spaceColumn(e, cls)) else Vector.empty
     val disc     = e.discriminatorColumn.toVector.map(d => ColumnDef(d, "text", nullable = false, None, None, s"$cls (3.5)"))
     val owner    = parent.toVector.map(p => ColumnDef(p.ownerColumn, "uuid", nullable = false, None, None, p.path))
     val position = parent.filter(_.ordered).toVector.map(p => ColumnDef("position", "integer", nullable = false, None, None, p.path))
@@ -360,7 +364,7 @@ object Schema:
     val tenant = o.tenantScoped
     val space  = o.spaceScoped
     val src    = l.path
-    val spaceCol = if space then Vector(ColumnDef(Statements.SpaceColumn, "uuid", nullable = false, None, None, s"$src (8.1.1)")) else Vector.empty
+    val spaceCol = if space then Vector(spaceColumn(o, src)) else Vector.empty
     val tenantCol = if tenant then Vector(ColumnDef(Statements.TenantColumn, "text", nullable = false, None, None, s"$src (8.1)")) else Vector.empty
     val columns = tenantCol ++ spaceCol ++ Vector(ColumnDef(l.ownerColumn, "uuid", nullable = false, None, None, src)) ++
       l.positionColumn.map(p => ColumnDef(p, "integer", nullable = false, None, None, src)) ++

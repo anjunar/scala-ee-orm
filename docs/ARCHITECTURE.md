@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.79 · 31 December 2026 · 2.0.0 is released; `master` is 2.1 in development**
+**Draft 0.80 · 31 December 2026 · 2.0.0 is released; `master` is 2.1 in development**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 15 or later. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -935,10 +935,20 @@ as well, with these rules:
 * **Live queries.** A `DataChange` names its space beside its tenant, `ChangeRelay` carries it, and another space's change
   of a table with a space runs nothing. A change of a table without one concerns every space. Where a root without a
   space takes rows with one along (`OnDelete.Cascade`), the change is everybody's.
-* **Whole spaces.** `Database.spaceRoots` names every root with a space, those first that refer to others, so that an
-  application can delete or export a space whatever its features are (`Session.deleteMatching`, `Session.queryOf`).
+* **Whole spaces.** `Session.deleteSpace(space)` deletes everything a space of the session's tenant holds, whatever the
+  application's features are, in the running transaction or one of its own. The space need not be the session's: the
+  transaction that deletes it can also delete the tenant's root it is named by. `Database.spaceRoots` names every root with
+  a space, those first that refer to others, for an export (`Session.queryOf`). Where roots refer to each other in a circle,
+  one that no required reference names goes first, what refers to it is emptied before, and so are the rows of links and
+  owned entities that refer to a root of their own table, since PostgreSQL may look at such a reference before its row has
+  gone along with the owner. A row without a space that still refers to one of the roots refuses the deletion.
 * **Existing tables.** The planner needs nothing new: a required column with its backfill, then replaced keys, which lock but
   destroy nothing. `SpaceMigration.backfills(id, db, space)` puts the rows there are in one space.
+* **A default space.** `@SpaceScoped("00000000-0000-0000-0000-000000000000")` gives the column that value as its default in
+  the database. Then a table that has rows gets its space without a backfill, and the application's version before, which
+  names no space in its statements, goes on writing: its rows belong to the default space, and its unique values and
+  references hold there. So the two versions can take turns on one database, and an application that may still have to go
+  back keeps the way open. No session of the ORM uses the default: a statement without a space fails as before.
 
 **[D]** The mode is a scope and not a type of session of its own. A second type would keep `save` out at compile time, but
 `Query`, lazy collections and `Ref.get` are bound to `Session`: it would double the API, or hand out the same `Session`
@@ -1910,6 +1920,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.70 | 2026-12-09 | F-C4-12: `StaleProblemsMapper`'s `@Inject` constructor without parameters; the ORM's beans checked by the CDI validator (`docs/ao14/report.md`) |
 | 0.78 | 2026-12-22 | Live queries: `Database.live`, `onChange`, `changed`, `ChangeRelay`, the SPI `Notifications` (8.5, E-O50, `docs/live/report.md`); header. From the owner's roadmap of that day, phase 3, package 3 |
 | 0.79 | 2026-12-31 | Spaces of a tenant (8.1.1, E-O51, `docs/spaces/report.md`); 8.5.2, 9; header |
+| 0.80 | 2026-12-31 | A default space, `@SpaceScoped(default)`, and `Session.deleteSpace` (8.1.1, `docs/spaces/report.md`); header |
 | 0.77 | 2026-12-22 | `reflectionCheck`, in the CI too: no published class file uses reflection at run time, `JdbcSource`'s `ServiceLoader` apart (10.4, E-O49); header. From the owner's roadmap of that day, phase 1, package 5 |
 | 0.76 | 2026-12-22 | `SqliteJdbcSource` opens a SQLite URL through the driver itself, not `DriverManager` (`docs/sqlite/report.md`, E-O48); header |
 | 0.75 | 2026-12-22 | `ormValidate` before the tests, `run` and `package` by default, cached, on Scala.js too (10.4, `docs/orm-validate/report.md`, E-O47); header |

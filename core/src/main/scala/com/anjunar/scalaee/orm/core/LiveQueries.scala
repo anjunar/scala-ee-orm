@@ -38,6 +38,7 @@ private[orm] final class Writes(tenant: Option[String], space: Option[UUID]):
   private val rows    = mutable.HashMap.empty[String, mutable.HashSet[UUID] | Null] // null: any row of the table
   private val deletes = mutable.HashSet.empty[String]                               // tables that lost rows
   private val texts   = mutable.HashSet.empty[String]                               // statements known by their text only
+  private var spaces  = false                                                       // another space than the session's lost its rows
 
   def aggregate(table: String, id: UUID): Unit = rows.getOrElseUpdate(table, mutable.HashSet.empty) match
     case null => ()
@@ -47,11 +48,12 @@ private[orm] final class Writes(tenant: Option[String], space: Option[UUID]):
   def table(name: String): Unit    = rows(name) = null
   def deleted(from: String): Unit  = deletes += from
   def statement(sql: String): Unit = texts += sql
+  def anySpace(): Unit             = spaces = true
 
   def change(topology: Topology): DataChange =
     val whole      = mutable.HashSet.empty[String]
     var everyTenant = false
-    var everySpace  = false
+    var everySpace  = spaces
     // rows that go with a root of no tenant or no space were anybody's: the change is not of this session's then
     def cascade(from: String): Unit =
       val lost = topology.cascades(from)

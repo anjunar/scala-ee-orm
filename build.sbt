@@ -652,7 +652,8 @@ lazy val conformanceCheckImpl = Def.task {
   def q(a: String) = "\"" + a.replace("\\", "\\\\") + "\""
   def exec(label: String, cmd: Seq[String]): Seq[String] = {
     val lines = scala.collection.mutable.ArrayBuffer.empty[String]
-    val code  = Process(cmd, out).!(ProcessLogger(l => lines += l, l => lines += l))
+    def heard(l: String): Unit = lines.synchronized(lines += l) // two threads: one for each stream of the process
+    val code  = Process(cmd, out).!(ProcessLogger(heard(_), heard(_)))
     IO.writeLines(out / s"$label.txt", lines.toSeq)
     log.info(s"[conformance] $label: exit $code, ${lines.size} lines")
     if (code != 0) lines += s"exit code $code"

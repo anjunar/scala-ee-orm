@@ -10,9 +10,12 @@
   `docs/spaces/report.md`).
 * `SessionScope.everySpace(tenant)` reads across the spaces of one tenant and writes nothing. `p.space` is a root's space in a
   query, `Session.spaceOf(root)` that of a loaded one.
-* `Database.spaceRoots`, `Session.queryOf(descriptor)` and `Session.deleteMatching(descriptor, condition)`, to delete or export
-  a whole space whatever features an application has.
+* `Session.deleteSpace(space)` deletes a whole space whatever features an application has, also where its roots refer to each
+  other. `Database.spaceRoots`, `Session.queryOf(descriptor)` and `Session.deleteMatching(descriptor, condition)`, to export
+  one or to delete parts of it.
 * `SpaceMigration.backfills` puts the rows of existing tables in a space when their classes become `@SpaceScoped`.
+  `@SpaceScoped("00000000-0000-0000-0000-000000000000")` gives the column a default instead: no backfill is needed, and the
+  application's version before goes on writing rows to those tables.
 * `DataChange.space`: a live query sleeps through the changes of other spaces, also through `ChangeRelay`. Servers of 2.0 and
   2.1 understand each other's messages.
 * Fixed: a live query of a tenant was not run again when a root without a tenant was deleted in another tenant's session and
