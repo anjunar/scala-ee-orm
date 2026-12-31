@@ -51,7 +51,8 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   def this() = this("")
 
 /** A unique key (1.1, WP13, A-O4). On a member: its column. On a class: the columns of `members`, as for [[Index]]; a
-  * class may carry several. On a tenant's table (8.1) the key leads with the tenant column: unique within a tenant.
+  * class may carry several. On a tenant's table (8.1) the key leads with the tenant column: unique within a tenant; on a
+  * space's (8.1.1) with the tenant's and the space's: unique within a space.
   * `name`: the constraint's, where the derived `<table>_<columns>_key` is not it; a [[UniqueViolation]] names it.
   */
 @reflect final class Unique(val name: String = "", val members: String*) extends StaticAnnotation
@@ -60,6 +61,12 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   * as the application's keys on a foreign key (`purchase_id`) or a token's hash. On another table it is [[Unique]].
   */
 @reflect final class UniqueAcrossTenants(val name: String = "", val members: String*) extends StaticAnnotation
+
+/** A unique key as [[Unique]], on a space's table (8.1.1) across the spaces of its tenant: the tenant and the columns,
+  * without the space (2.1), as a public address that two spaces of one tenant may not both have. On another table it is
+  * [[Unique]].
+  */
+@reflect final class UniqueAcrossSpaces(val name: String = "", val members: String*) extends StaticAnnotation
 
 /** The stable ids (9) of the columns a class does not declare (1.1, WP13, A-O11): its `id` and a root's `version`, which
   * the ORM's base classes hold. On the class or a class it extends; an empty id is none.
@@ -71,6 +78,16 @@ import com.anjunar.scalaee.reflection.annotation.reflect
   * and query; references and ownership between tenant-scoped tables are composite foreign keys `(tenant, id)`.
   */
 @reflect final class TenantScoped() extends StaticAnnotation
+
+/** A root whose aggregate belongs to a space of its tenant (2.1, 8.1.1): the second level below [[TenantScoped]], which
+  * the root, or a class it extends, has too. Every table of the aggregate gets a `space` column (`uuid`) beside `tenant`;
+  * the session's space (`SessionScope.space`) is written on insert and constrains every load, save, delete and query,
+  * and a session without one is refused before any SQL. Ownership and references between aggregates with a space are
+  * foreign keys `(tenant, space, id)`, so that no row names one of another space. The entity has no member for it:
+  * `Session.spaceOf` answers a root's, `_.space` stands for it in a query, and a session of
+  * `SessionScope.everySpace(tenant)` reads across the spaces of one tenant.
+  */
+@reflect final class SpaceScoped() extends StaticAnnotation
 
 /** A text member whose column holds one value per locale (8.2): `jsonb`, `{"de": …, "en": …}`. A save writes the
   * session's locale's key only. A load reads (D-I3, since 1.1) the session's exact locale, then `en`, then `fallback`

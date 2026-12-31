@@ -107,6 +107,8 @@ object Expr:
     * with a query's own root, `r.comment.col === c.ref`.
     */
   final case class EntityRef[V](path: Path[?]) extends Expr[V]
+  /** The space of the root at a path (2.1, 8.1.1): built by `p.space`. */
+  final case class SpaceOf(path: Path[?]) extends Expr[java.util.UUID]
   /** How alike two texts are, from 0 to 1, by trigrams (1.1, WP22, G9): PostgreSQL's `pg_trgm`, which the database
     * must have; SQLite refuses it. Built by `similarity`.
     */
@@ -314,6 +316,11 @@ extension [R <: Root](inline e: R)
     * `existsIn[Report](x => x.comment.col === c.ref)`, or selected as a `Ref`.
     */
   inline def ref: Expr[Ref[R]] = Expr.EntityRef(Expr.Path(PathCapture.path[R](e)))
+  /** The space the root at this path belongs to (2.1, 8.1.1), of a `@SpaceScoped` root: a column no member stands for. In
+    * a session that reads every space it tells the rows apart, `select(p => tuple(p.space, count))`,
+    * `join[Area]((p, a) => p.space === a.id.col)`; in a session of one space it is always that one.
+    */
+  inline def space: Expr[java.util.UUID] = Expr.SpaceOf(Expr.Path(PathCapture.path[R](e)))
 
 extension [R <: Root](inline p: Property[Ref[R]])
   /** The reference points at `target` (its foreign key, no join). */

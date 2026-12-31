@@ -1,10 +1,10 @@
 package com.anjunar.scalaee.orm
 
-/** Where the tenant and the locale of the current request or job come from (docs/uow/design.md 3): the application
+/** Where the tenant, the locale and the space of the current request or job come from (docs/uow/design.md 3): the application
   * supplies one, and every integration that opens a session asks it, once per unit of work.
   */
 trait SessionScopes:
-  /** The tenant and locale of the current request or job. */
+  /** The tenant, locale and space of the current request or job. */
   def current: SessionScope
 
 object SessionScopes:
@@ -15,6 +15,10 @@ object SessionScopes:
   /** The scope of a [[LocaleResolver]]'s locale and `tenant`'s tenant, asked each time (1.1, WP2). */
   def of(locales: LocaleResolver, tenant: () => Option[String] = () => None): SessionScopes = new SessionScopes:
     def current: SessionScope = SessionScope(tenant = tenant(), locale = locales.current)
+
+  /** The same with `space`'s space of that tenant (2.1, 8.1.1). */
+  def of(locales: LocaleResolver, tenant: () => Option[String], space: () => Option[java.util.UUID]): SessionScopes = new SessionScopes:
+    def current: SessionScope = SessionScope(tenant = tenant(), locale = locales.current, space = space())
 
 /** How a request's unit of work uses its session (design 4). */
 enum WorkMode:

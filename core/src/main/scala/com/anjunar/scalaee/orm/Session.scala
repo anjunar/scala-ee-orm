@@ -6,7 +6,7 @@ import scala.collection.mutable
 
 import com.anjunar.scalaee.json.Json
 import com.anjunar.scalaee.orm.core.{CollectionMapping, LinkMapping, LiveQueries, Codec, ColumnMapping, Compiled, CountingCompiled, EntityMapping, Mapping, QueryCompiler, Reads, RefBinder, RowReader, Schema, SchemaDef, Statements, AggregateStatements, ValueDiff, ValueSnapshot, WriteCheck, WriteStep, Writes}
-import com.anjunar.scalaee.orm.spi.{ConnectionSource, DbConnection, Dialect, FailureKind, SqlFailure, Validator}
+import com.anjunar.scalaee.orm.spi.{BoundText, ConnectionSource, DbConnection, Dialect, FailureKind, SqlFailure, Validator}
 import com.anjunar.scalaee.property.{Observable, Property, ReadOnlyListProperty, ReadOnlySetProperty}
 import com.anjunar.scalaee.property.path.{PathStep, PropertyPath}
 import com.anjunar.scalaee.property.resolution.PropertyResolver
@@ -53,11 +53,13 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
   def compiler(root: EntityMapping): QueryCompiler = synchronized:
     compilers.getOrElseUpdate(root.descriptor.id.value, dialect.compiler(root, locales))
 
-  private val bound = mutable.HashMap.empty[(String, Int), (String, Boolean, Boolean)]
+  private val bound = mutable.HashMap.empty[(String, Int, Boolean), BoundText]
 
-  /** A statement's text with the tenant and locale tokens as parameters after `params` (8.1, 8.2), once per text. */
-  private[orm] def bind(sql: String, params: Int): (String, Boolean, Boolean) = synchronized:
-    bound.getOrElseUpdate((sql, params), dialect.bind(sql, params))
+  /** A statement's text with the tenant, locale and space tokens as parameters after `params` (8.1, 8.2, 8.1.1), once
+    * per text; for a session that reads `everySpace` a text of its own, without the space's condition.
+    */
+  private[orm] def bind(sql: String, params: Int, everySpace: Boolean): BoundText = synchronized:
+    bound.getOrElseUpdate((sql, params, everySpace), dialect.bind(sql, params, everySpace))
 
   def mappingOf(d: ClassDescriptor[?]): EntityMapping = synchronized(mapping.of(d))
 
@@ -75,14 +77,66 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
         .toSet
     tenantTablesFound.nn
 
-  /** A root's table and the tables of everything it owns, at any depth (3.1) and its link tables (WP11); each carries the tenant column (8.1). */
+  /** The described, concrete roots with a space (8.1.1), a hierarchy by its base. A class whose mapping cannot be made is
+    * left out, as in `tenantTables`; `ormValidate` names it.
+    */
+  private def spaceMappings: Vector[EntityMapping] =
+    val bySource = TableSource.discovered.exists(_.isSpaceScoped) // else no class without the annotation needs its mapping for this
+    Reflection.registry.classes.iterator
+      .filter(c => c.kind == ClassKind.Class && !c.modifiers.isAbstract && mapping.isRoot(c) &&
+        (bySource || Mapping.annotatedUp[SpaceScoped](c)))
+      .flatMap(c => scala.util.Try(mapping.of(c)).toOption).filter(_.spaceScoped).map(_.base)
+      .toVector.distinctBy(_.descriptor.id.value).sortBy(_.table)
+
+  /** The tables of every space-scoped root and of what it owns (8.1.1), found once, before the first session: what
+    * `sql"…"` may name only where it is declared, and a fragment inside a query never.
+    */
+  private[orm] def spaceTables: Set[String] =
+    val known = mapping.spaceTables
+    if known != null then known.nn
+    else synchronized:
+      if mapping.spaceTables == null then
+        mapping.spaceTables = spaceMappings.flatMap(m => scala.util.Try(aggregateTables(m)).getOrElse(Vector.empty)).toSet
+      mapping.spaceTables.nn
+
+  /** Every root whose aggregate belongs to a space (2.1, 8.1.1), as the application's described classes have them, a
+    * hierarchy by its base: for what is done to a whole space whatever features there are, its deletion or its export
+    * (`Session.queryOf`, `Session.deleteMatching`). Each root comes before those it refers to, so that they can be
+    * deleted in this order; roots that refer to each other in a circle are in the order of their tables.
+    */
+  def spaceRoots: Vector[ClassDescriptor[?]] = synchronized:
+    val all   = spaceMappings
+    val byKey = all.map(m => m.table -> m).toMap
+    def refersTo(m: EntityMapping): Vector[EntityMapping] =
+      val columns = (m +: m.tree.map(_.element)).flatMap(_.columns)
+      val targets = columns.flatMap(c => Codec.underlying(c.codec) match
+        case r: Codec.Reference => Some(r.target)
+        case _                  => c.references.map(_._1)).map(mapping.of) ++ m.linkTree.map(_.target)
+      targets.flatMap(t => byKey.get(t.rootMapping.table)).filterNot(_ eq m).distinct
+    // depth first, a root after every root that refers to it
+    val referredBy = all.flatMap(m => refersTo(m).map(_.table -> m)).groupMap(_._1)(_._2)
+    val seen       = mutable.HashSet.empty[String]
+    val out        = Vector.newBuilder[EntityMapping]
+    def visit(m: EntityMapping): Unit =
+      if seen.add(m.table) then
+        referredBy.getOrElse(m.table, Vector.empty).foreach(visit)
+        out += m
+    all.foreach(visit)
+    out.result().map(_.descriptor)
+
+  /** A root's table and the tables of everything it owns, at any depth (3.1) and its link tables (WP11); each carries the
+    * tenant column (8.1) and the space column (8.1.1) where the root has them.
+    */
   private[orm] def aggregateTables(m: EntityMapping): Vector[String] =
     (m.table +: (m.base.linkTree.map(_.table) ++ m.base.tree.map(_.element.table))).distinct
 
   /** A session (4.1). `readOnly`: what it loads carries no snapshot to diff against, and `save` refuses it (4.2).
-    * `scope`: the tenant (8.1) and the locale (8.2) the session works in.
+    * `scope`: the tenant (8.1), the locale (8.2) and the space (8.1.1) the session works in. One that reads every space
+    * (`SessionScope.everySpace`) is read-only whatever `readOnly` says.
     */
-  def openSession(readOnly: Boolean = false, scope: SessionScope = SessionScope()): Session = new Session(this, readOnly, scope)
+  def openSession(readOnly: Boolean = false, scope: SessionScope = SessionScope()): Session =
+    spaceTables
+    new Session(this, readOnly || scope.everySpace, scope)
 
   /** A session of a tenant and a locale for `body`, closed after it (4.1, 8.1, 8.2). */
   def sessionIn[A](scope: SessionScope)(body: Session ?=> A): A =
@@ -107,8 +161,11 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
     */
   def live(body: Session ?=> Unit): LiveQuery = liveIn(SessionScope())(body)
 
-  /** [[live]] for a tenant and a locale (8.1, 8.2): another tenant's rows are not its. */
+  /** [[live]] for a tenant, a locale and a space (8.1, 8.2, 8.1.1): another tenant's rows are not its, nor another
+    * space's. Not for a scope that reads every space.
+    */
   def liveIn(scope: SessionScope)(body: Session ?=> Unit): LiveQuery =
+    if scope.everySpace then throw new IllegalArgumentException("a live query reads one space, not every space of its tenant (8.1.1)")
     val query = new LiveQuery(this, scope, body)
     liveQueries.add(query)
     query
@@ -184,10 +241,33 @@ final class Database(val source: ConnectionSource, val defaultBatchSize: Int = 1
         catch case f: SqlFailure => throw new DatabaseError(f.sqlState, s"${f.getMessage} in: $d", f)
     finally c.release(false)
 
-/** The tenant and the locale of a session (8.1, 8.2). A tenant-scoped aggregate needs the tenant; a localized column
-  * is read and written in the locale, without one in the database's first locale.
+/** The tenant, the locale and the space of a session (8.1, 8.2, 8.1.1). A tenant-scoped aggregate needs the tenant; a
+  * localized column is read and written in the locale, without one in the database's first locale; a space-scoped
+  * aggregate needs the space, `SessionScope(tenant = Some("berlin"), space = Some(area))`.
+  *
+  * `everySpace` (2.1): the session reads across the spaces of its one tenant and writes nothing: every query, load,
+  * owned collection, link and declared `sql"…"` drops the space's condition and no other. It is asked for by name,
+  * `SessionScope.everySpace("berlin")`; a session without a space is another thing, one that no statement of a
+  * space-scoped aggregate runs in. `Session.spaceOf` tells each root's space.
   */
-final case class SessionScope(tenant: Option[String] = None, locale: Option[String] = None)
+final case class SessionScope(tenant: Option[String] = None, locale: Option[String] = None, space: Option[UUID] = None,
+                              everySpace: Boolean = false):
+  if tenant.isEmpty && (space.isDefined || everySpace) then
+    throw new IllegalArgumentException("a space belongs to a tenant: name the tenant too (8.1.1)")
+  if everySpace && space.isDefined then
+    throw new IllegalArgumentException("a session reads one space or every space of its tenant, not both (8.1.1)")
+  /** The scope of 2.0, without a space. */
+  def this(tenant: Option[String], locale: Option[String]) = this(tenant, locale, None, false)
+  /** The same space in another tenant or locale (2.0's copy). */
+  def copy(tenant: Option[String], locale: Option[String]): SessionScope = new SessionScope(tenant, locale, space, everySpace)
+
+object SessionScope:
+  /** The scope of 2.0, without a space. */
+  def apply(tenant: Option[String], locale: Option[String]): SessionScope = new SessionScope(tenant, locale, None, false)
+  /** A session that reads across every space of `tenant` and writes nothing (2.1, 8.1.1). */
+  def everySpace(tenant: String, locale: Option[String] = None): SessionScope =
+    new SessionScope(Some(tenant), locale, None, everySpace = true)
+  override def toString: String = "SessionScope"
 
 /** The ORM's snapshot of an entity, root or owned (3.3): its columns as last read or written, and the state of each
   * owned collection. `readOnly`: loaded by a read-only session; no columns kept, and `save` refuses the aggregate.
@@ -338,27 +418,35 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
 
   // ---- running statements ------------------------------------------------------------------------------------------
 
-  /** The text and the parameters to send: the tenant and the locale bound where the text uses them (8.1, 8.2). */
+  /** The text and the parameters to send: the tenant, the locale and the space bound where the text uses them (8.1,
+    * 8.2, 8.1.1).
+    */
   private def prepared(sql: String, params: Seq[String | Null]): (String, Seq[String | Null]) =
-    val (text, t, l) = db.bind(sql, params.size)
-    if !t && !l then (sql, params)
+    val b = db.bind(sql, params.size, scope.everySpace)
+    if !b.tenant && !b.locale && !b.space then (b.sql, params)
     else
       val tenant =
-        if t then Seq(scope.tenant.getOrElse(throw new IllegalStateException(
+        if b.tenant then Seq(scope.tenant.getOrElse(throw new IllegalStateException(
           "a statement of a tenant-scoped aggregate needs a session with a tenant (8.1): db.session(SessionScope(tenant = …))")))
         else Nil
       val locale =
-        if l then Seq(scope.locale.orElse(db.locales.headOption).getOrElse(throw new IllegalStateException(
+        if b.locale then Seq(scope.locale.orElse(db.locales.headOption).getOrElse(throw new IllegalStateException(
           "a localized column needs the session's locale or the database's locales (8.2)")))
         else Nil
-      (text, params ++ tenant ++ locale)
+      val space =
+        if b.space then Seq(scope.space.getOrElse(throw new IllegalStateException(
+          if scope.everySpace then "a session that reads every space writes none (8.1.1)"
+          else "a statement of a space-scoped aggregate needs a session with a space (8.1.1): " +
+            "SessionScope(tenant = …, space = …); SessionScope.everySpace(…) reads across them")).toString)
+        else Nil
+      (b.sql, params ++ tenant ++ locale ++ space)
 
   private def run(sql: String, params: Seq[String], onError: SqlFailure => Throwable = defaultError): Vector[String | Null] =
     checkDeadline()
     if reads != null then reads.nn.statement(sql)
+    val (text, ps) = prepared(sql, params) // refused here, it is not sent
     statementCount += 1
     log += sql.linesIterator.next()
-    val (text, ps) = prepared(sql, params)
     val t0      = System.nanoTime()
     val c       = pinned
     val leased  = if c == null then db.source.lease() else c
@@ -388,21 +476,22 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       try run(sql, params)
       finally reads = all
 
-  /** The row `id` of `m`'s table, as `select` answers it in JSON. */
-  private def readRow(m: EntityMapping, id: UUID, select: String, what: => String): Option[String | Null] =
+  /** The row `id` of `m`'s table, as `columns` of it answer it in JSON: this tenant's and this space's (8.1, 8.1.1). */
+  private def readRow(m: EntityMapping, id: UUID, columns: String, what: => String): Option[String | Null] =
     checkOpen(what)
     checkMayWait(what)
-    val text   = db.dialect.rowsAsJson(select)
+    val text   = db.dialect.rowsAsJson(s"select $columns from ${m.quotedTable} where ${m.id.quoted} = ${db.dialect.placeholder(1)}" +
+      Statements.inScope(m, m.quotedTable).map(" and " + _).mkString)
     val params = Seq(id.toString)
     (if m.isRoot then runFor(m.base.table, Seq(id), text, params) else run(text, params)).headOption
 
   /** Tells the live queries what was written: now, or with the running transaction's commit (8.5). */
   private[orm] def wrote(what: Writes => Unit): Unit =
     if pinned != null then
-      if writes == null then writes = new Writes(scope.tenant)
+      if writes == null then writes = new Writes(scope.tenant, scope.space)
       what(writes.nn)
     else if db.liveQueries.listening then
-      val w = new Writes(scope.tenant)
+      val w = new Writes(scope.tenant, scope.space)
       what(w)
       db.liveQueries.committed(w)
 
@@ -472,8 +561,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val what = s"${m.descriptor.name}.${column.column} of $id"
     checkOpen(what)
     checkMayWait(what)
-    val text = s"select ${Mapping.quote(column.column)} as \"v\" from ${m.quotedTable} where ${m.id.quoted} = ${db.dialect.placeholder(1)}"
-    readRow(m, id, text, "deferred") match
+    readRow(m, id, s"${Mapping.quote(column.column)} as \"v\"", "deferred") match
       case None      => throw new NotLoaded(what, "the row is gone")
       case Some(row) =>
         val v = Json.parse(row.nn).asInstanceOf[Json.Obj].fields.collectFirst { case ("v", j) => j }.getOrElse(Json.Null)
@@ -622,6 +710,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   private def hydrateRoot(m: EntityMapping, values: Vector[Json]): Root =
     val rowM = m.base
     val id   = rowM.id.codec.decode(values(0), binder).asInstanceOf[UUID]
+    noteSpace(rowM, id, values)
     identity.get((m.table, id)) match
       case Some(r) => r // identity (4.1 rule 1): the instance this session holds, with its local edits
       case None =>
@@ -631,6 +720,28 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         identity((m.table, id)) = e
         pending.get(m.table).foreach(_ -= id)
         e
+
+  /** The spaces of the roots this session read across every space (8.1.1): the last value of their rows. */
+  private val spaces = mutable.HashMap.empty[(String, UUID), UUID]
+  private def noteSpace(rowM: EntityMapping, id: UUID, values: Vector[Json]): Unit =
+    if scope.everySpace && rowM.spaceScoped then
+      spaces((rowM.table, id)) = Codec.Uuid.decode(values.last, binder).asInstanceOf[UUID]
+
+  /** The space `root` belongs to (2.1, 8.1.1); `None` where its class has none. In a session of one space it is that one;
+    * one that reads every space knows it of each root it loaded, and refuses another with an `IllegalArgumentException`.
+    */
+  def spaceOf(root: Root): Option[UUID] = spaceIn(mappingOf(root), root.id.get)
+
+  /** The same for a constructor value, a case class with a table (2.0). */
+  def spaceOfValue[T](value: T)(using TypeToken[T]): Option[UUID] =
+    val m = valueMapping[T]
+    spaceIn(m, actual(m.base, value).idOf(value))
+
+  private def spaceIn(m: EntityMapping, id: UUID): Option[UUID] =
+    if !m.spaceScoped then None
+    else if !scope.everySpace then scope.space
+    else Some(spaces.getOrElse((m.base.table, id), throw new IllegalArgumentException(
+      s"${m.descriptor.name} $id was not loaded by this session, so its space is not known (8.1.1)")))
 
   /** Writes a row into `e`: its columns, its owned to-one entities (read with it); its other collections not loaded,
     * each with the session's loader (Property 7.9). On a refresh a loaded collection is cleared first.
@@ -875,6 +986,14 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     if mappings.isEmpty || !mappings.forall(_.isRoot) then throw new MappingException("a value selection requires mapped root sources")
     new ValueSelection(QueryBase(this, mappings.head, mappings.tail, predicates, sorts, limit, offset))
 
+  /** The roots of the class `root`, for a caller that knows it only by its descriptor (2.1), as one that exports a whole
+    * space goes through `Database.spaceRoots`.
+    */
+  def queryOf(root: ClassDescriptor[?]): Query[Root] =
+    val m = db.mappingOf(root)
+    if !m.isRoot || m.immutable then throw new IllegalArgumentException(s"${root.name} is not a root class with properties (3.1)")
+    new Query[Root](QueryBase(this, m, Vector.empty, Vector.empty, Vector.empty, None, None))
+
   /** A bulk update of `T`'s table (7.3). */
   def update[T <: Root](using t: TypeToken[T]): Update[T] =
     new Update[T](this, db.mappingOf(Reflection.of[T]), Vector.empty, Vector.empty)
@@ -949,17 +1068,28 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     val m = db.mappingOf(Reflection.of[T])
     executeBulkDelete(m, compilerOf(m).delete(Seq(p)))
 
+  /** The same for a caller that knows the class only by its descriptor (2.1): `raw(sql"true")` is every root the session
+    * reaches, a space's all in a session of that space.
+    */
+  def deleteMatching(root: ClassDescriptor[?], p: Pred): Int =
+    val m = db.mappingOf(root)
+    if !m.isRoot then throw new IllegalArgumentException(s"${root.name} is not a root class (3.1)")
+    executeBulkDelete(m, compilerOf(m).delete(Seq(p)))
+
   private[orm] def compilerOf(m: EntityMapping): QueryCompiler = db.compiler(m)
   private[orm] def rootRow(m: EntityMapping, alias: String): String = db.statements(m).rootRowAt(alias)
   private[orm] def mappingFor[T <: Root](using t: TypeToken[T]): EntityMapping = db.mappingOf(Reflection.of[T])
 
   /** Whether a row of `key`'s table names `id` in `key`'s column (1.1, WP22, G10): one `select 1 … limit 1` the ORM
     * writes, a key of `Database.referencesTo`. In a session of a tenant a tenant-scoped table is read through the
-    * tenant's rows; a session without a tenant reads every tenant's, as a check before a delete across sites needs.
+    * tenant's rows; a session without a tenant reads every tenant's, as a check before a delete across sites needs. A
+    * space-scoped table is read through the session's space, or across those of the tenant in a session that reads every
+    * space; a session with neither is refused, as with every statement of such a table (8.1.1).
     */
   def isReferenced(key: ForeignKey, id: UUID): Boolean =
     checkOpen("isReferenced")
-    val c = compilerOf(db.mappingOf(key.root)).probe(key.table, key.column, key.tenantScoped && scope.tenant.isDefined, id.toString)
+    val m = db.mappingOf(key.root)
+    val c = compilerOf(m).probe(key.table, key.column, key.tenantScoped && (scope.tenant.isDefined || m.spaceScoped), m.spaceScoped, id.toString)
     runQuery(c, "isReferenced").nonEmpty
 
   /** The database itself (7.3): the rows of a `sql"…"` statement, written in the dialect's SQL (Q-O16), as JSON
@@ -968,14 +1098,16 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     */
   def rows(f: Fragment): Vector[Json.Obj] =
     val text = fragmentText(f)
-    checkTenantTables(text._1, Set.empty)
+    checkScopedTables(text._1, Set.empty)
     runQuery(Compiled(db.dialect.rowsAsJson(text._1), text._2), "sql").map(r => Json.parse(r.nn).asInstanceOf[Json.Obj])
 
   /** `rows` with declared sources (D4, 8.1): in a session of a tenant each declared tenant-scoped table, and each table its
     * aggregate owns (every one has the tenant column, 8.1), is shadowed by a
     * common table expression of the same name that holds the tenant's rows only, `with "note" as (select * from "note"
     * where "tenant" = …) select * from (<the fragment>) q`, so that the fragment, its subqueries and its own `with`
-    * read the tenant's rows. A tenant-scoped table the fragment names but does not declare is refused.
+    * read the tenant's rows. A tenant-scoped table the fragment names but does not declare is refused. A space-scoped
+    * source is filtered by the session's space too (8.1.1), or by the tenant alone where the session reads every space;
+    * a session with neither is refused it, declared or not.
     */
   def rows(d: DeclaredSql): Vector[Json.Obj] =
     val (text, params) = declaredText(d)
@@ -987,15 +1119,22 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     */
   private[orm] def declaredText(d: DeclaredSql): (String, Vector[String | Null]) =
     val (sql, params) = fragmentText(d.fragment)
-    val tenantTables  = d.sources.map(t => db.mappingOf(Reflection.of(using t.asInstanceOf[TypeToken[Any]])))
-      .filter(_.tenantScoped).flatMap(db.aggregateTables).distinct
-    checkTenantTables(sql, tenantTables.toSet)
+    val sources       = d.sources.map(t => db.mappingOf(Reflection.of(using t.asInstanceOf[TypeToken[Any]])))
+    val spaced        = sources.filter(_.spaceScoped).flatMap(db.aggregateTables).toSet
+    val tenantTables  = sources.filter(_.tenantScoped).flatMap(db.aggregateTables).distinct
+    checkScopedTables(sql, tenantTables.toSet)
+    if scope.space.isEmpty && !scope.everySpace then
+      spaced.headOption.foreach(t => throw new IllegalStateException(withoutSpace(t)))
     val text =
       if tenantTables.isEmpty || scope.tenant.isEmpty then sql
       else
         val tc   = Mapping.quote(Statements.TenantColumn)
         val as   = db.dialect.filterCte
-        val ctes = tenantTables.map { t => s"${Mapping.quote(t)} $as (select * from ${db.dialect.tableBehindCte(t)} where $tc = ${Statements.Tenant})" }
+        val ctes = tenantTables.map { t =>
+          val q     = Mapping.quote(t)
+          val space = if spaced(t) then s" and ${Statements.inSpace(q)}" else ""
+          s"$q $as (select * from ${db.dialect.tableBehindCte(t)} where $tc = ${Statements.Tenant}$space)"
+        }
         s"with ${ctes.mkString(", ")} select * from ($sql) q"
     (text, params)
 
@@ -1003,14 +1142,15 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     * `delete` of a `sql"…"` fragment in the dialect's SQL, without a `returning` of its own; answers how many rows it
     * changed. Its arguments are bound parameters. It bypasses the aggregates: no version is raised unless it raises
     * one, no snapshot or instance this session holds is touched, no observer hears of it. In a session of a tenant a
-    * tenant-scoped table is refused, as for `rows` without declared sources. Not in a read-only session or transaction.
+    * tenant-scoped table is refused, as for `rows` without declared sources; a space-scoped one in every session
+    * (8.1.1). Not in a read-only session or transaction.
     */
   def execute(f: Fragment): Int =
     checkOpen("execute")
     if readOnly then throw new IllegalStateException("execute in a read-only session (4.2)")
     checkWritable("execute")
     val (sql, params) = fragmentText(f)
-    checkTenantTables(sql, Set.empty)
+    checkScopedTables(sql, Set.empty)
     val c = db.dialect.countedDml(sql, params)
     val changed = queryCount(c).toInt
     wrote(_.statement(sql))
@@ -1025,15 +1165,29 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     }
     (b.toString, params.result())
 
+  private def withoutSpace(table: String): String =
+    s"sql\"…\" names the space-scoped table $table in a session without a space (8.1.1): SessionScope(tenant = …, space = …); " +
+      "SessionScope.everySpace(…) reads across them"
+
   /** In a session of a tenant, a fragment that names a tenant-scoped table it has not declared is refused (D4, 8.1): its
-    * rows would be every tenant's.
+    * rows would be every tenant's. One that names a space-scoped table is refused in every session (8.1.1).
     */
-  private def checkTenantTables(sql: String, declared: Set[String]): Unit =
+  private def checkScopedTables(sql: String, declared: Set[String]): Unit =
+    val spaced = db.spaceTables
+    if spaced.nonEmpty then
+      Session.named(sql).find(n => spaced.contains(n) && !declared.contains(n)).foreach { t =>
+        if scope.space.isEmpty && !scope.everySpace then throw new IllegalStateException(withoutSpace(t))
+        throw new IllegalArgumentException(s"sql\"…\" names the space-scoped table $t; declare its root type with .from[…] (D4, 8.1.1)")
+      }
+      // the common table expression that holds the session's rows stands for the bare name only
+      Session.qualified(sql).find((_, n) => spaced.contains(n)).foreach { (schema, t) =>
+        throw new IllegalArgumentException(s"sql\"…\" names the space-scoped table $t with its schema $schema, which would read every space; " +
+          "leave the schema out (8.1.1)")
+      }
     if scope.tenant.isDefined then
       val tenant = db.tenantTables
       if tenant.nonEmpty then
-        val named = Session.Identifier.findAllMatchIn(sql).map(m => if m.group(1) != null then m.group(1).replace("\"\"", "\"") else m.group(2).toLowerCase)
-        named.find(n => tenant.contains(n) && !declared.contains(n)).foreach { t =>
+        Session.named(sql).find(n => tenant.contains(n) && !declared.contains(n)).foreach { t =>
           throw new IllegalArgumentException(
             s"sql\"…\" names the tenant-scoped table $t in a session of a tenant; declare its root type with .from[…] (D4, 8.1)")
         }
@@ -1139,6 +1293,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
         id -> (id, rowM.version.get.codec.decode(row(1), binder).asInstanceOf[Long])
       }.toMap
       val values = build(m, rows, contexts).filter(m.accepts)
+      rows.foreach(row => noteSpace(rowM, idOfRow(rowM, row), row))
       if !readOnly then values.foreach { value =>
         val am = actual(rowM, value)
         val snapshot = ValueSnapshot.capture(am, value)
@@ -1360,9 +1515,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
   private[orm] def storedTranslations(m: EntityMapping, entity: Entity, columns: Vector[ColumnMapping]): Map[String, Map[String, Json]] =
     if columns.isEmpty then Map.empty
     else
-      val text = s"select ${columns.map(c => s"${c.quoted} as ${Mapping.quote(c.name)}").mkString(", ")} from ${m.quotedTable} " +
-        s"where ${m.id.quoted} = ${db.dialect.placeholder(1)}"
-      readRow(m, entity.id.get, text, "translations") match
+      readRow(m, entity.id.get, columns.map(c => s"${c.quoted} as ${Mapping.quote(c.name)}").mkString(", "), "translations") match
         case None => Map.empty
         case Some(row) =>
           val fields = Json.parse(row.nn).asInstanceOf[Json.Obj].fields.toMap
@@ -2046,8 +2199,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     * `RequiresNew` runs `body` in a new session of the same database and scope, its own transaction, closed afterwards
     * (design 2.2). The body gets the session it runs in.
     */
-  def transactionWith[A](options: TransactionOptions)(body: Session ?=> A): A =
+  def transactionWith[A](asked: TransactionOptions)(body: Session ?=> A): A =
     checkOpen("transaction")
+    val options = reading(asked)
     options.propagation match
       case Propagation.RequiresNew =>
         if pinned != null then
@@ -2074,6 +2228,10 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       case _ =>
         begin(options, body(using this))
 
+  /** A transaction of a session that reads every space is a read-only one for the database too (8.1.1). */
+  private def reading(options: TransactionOptions): TransactionOptions =
+    if scope.everySpace && !options.readOnly then options.copy(readOnly = true) else options
+
   private def begin[A](options: TransactionOptions, body: => A): A =
     openTransaction(options)
     val result =
@@ -2086,8 +2244,9 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
     result
 
   /** Begins a transaction that is not bound to a body: the unit of work's (design 4), ended by [[endTransaction]]. */
-  private[orm] def openTransaction(options: TransactionOptions): Unit =
+  private[orm] def openTransaction(asked: TransactionOptions): Unit =
     checkOpen("transaction")
+    val options = reading(asked)
     if pinned != null then throw new IllegalStateException("a transaction is running already (design 4)")
     val c = db.source.lease()
     try
@@ -2201,9 +2360,11 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
       throw new TransactionTimedOut(txOptions.nn.timeout.getOrElse(scala.concurrent.duration.Duration.Zero))
 
   /** Saves and deletes are refused in a read-only transaction before any statement (design 2.3), and in a live query,
-    * which would wake itself for ever (8.5).
+    * which would wake itself for ever (8.5), and in a session that reads every space (8.1.1).
     */
   private[orm] def checkWritable(what: => String): Unit =
+    if scope.everySpace then
+      throw new IllegalStateException(s"$what in a session that reads every space, which writes nothing (8.1.1)")
     if reads != null then throw new IllegalStateException(s"$what in a live query, whose body only reads (8.5)")
     if pinned != null && txOptions.nn.readOnly then
       throw new IllegalStateException(s"$what in a read-only transaction (design 2.3)")
@@ -2316,7 +2477,7 @@ final class Session private[orm] (val db: Database, val readOnly: Boolean = fals
           s"or clear(discard = true):\n  ${lines.sorted.mkString("\n  ")}")
     for b <- byMapping.values; e <- b do e.ormSnapshot = Detached
     for r <- roots do release(r, held = false)
-    identity.clear(); byMapping.clear(); pending.clear(); editors.clear(); adopted.clear(); valueSnapshots.clear()
+    identity.clear(); byMapping.clear(); pending.clear(); editors.clear(); adopted.clear(); valueSnapshots.clear(); spaces.clear()
 
   /** The root's changes no save wrote, as one line; none for a read-only one (it cannot be saved). */
   private def unsaved(root: Root): Option[String] =
@@ -2387,8 +2548,25 @@ object Session:
   /** The session in scope: `summon[Session]`. */
   def current(using s: Session): Session = s
 
-  /** A quoted or a plain SQL identifier (`checkTenantTables`). */
+  /** A quoted or a plain SQL identifier (`checkScopedTables`). */
   private[orm] val Identifier: scala.util.matching.Regex = """"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$]*)""".r
+
+  /** The identifiers of an SQL text, a plain one in the database's lower case. */
+  private[orm] def named(sql: String): Iterator[String] = Identifier.findAllMatchIn(sql)
+    .map(name)
+
+  private def name(m: scala.util.matching.Regex.Match): String =
+    if m.group(1) != null then m.group(1).replace("\"\"", "\"") else m.group(2).toLowerCase
+
+  /** The names an SQL text gives with their schema, as `public.page`: what stands before the dot is no table's name and
+    * no alias, so it stands nowhere in the text without a dot after it. An alias's column, `p.page`, is none.
+    */
+  private[orm] def qualified(sql: String): Vector[(String, String)] =
+    val all  = Identifier.findAllMatchIn(sql).toVector
+    def dotted(m: scala.util.matching.Regex.Match) = sql.substring(m.end).stripLeading.startsWith(".")
+    val bare = all.filterNot(dotted).map(name).toSet
+    all.lazyZip(all.drop(1)).toVector.collect { case (a, b) if dotted(a) && sql.substring(a.end, b.start).forall(c => c == '.' || c.isWhitespace) && !bare(name(a)) =>
+      (name(a), name(b)) }
 
 /** The mark of an entity a session let go of (`insert`, `detach`, `clear`; F-C4-11), in place of its snapshot. */
 private[orm] object Detached

@@ -1,5 +1,7 @@
 package com.anjunar.scalaee.orm
 
+import java.util.UUID
+
 import scala.collection.mutable
 import scala.concurrent.duration.*
 import scala.util.{Success, Try}
@@ -33,7 +35,7 @@ final class ChangeRelay private (db: Database, source: Notifications, channel: S
   private val me = Uuid7.next().toString
 
   // Guarded by `this`.
-  private val unsent    = mutable.LinkedHashMap.empty[Option[String], DataChange] // by tenant
+  private val unsent    = mutable.LinkedHashMap.empty[(Option[String], Option[UUID]), DataChange] // by tenant and space
   private var sending   = false
   private var failures  = 0
   private var greeted   = false
@@ -90,10 +92,17 @@ final class ChangeRelay private (db: Database, source: Notifications, channel: S
     if begin then send(Duration.Zero)
 
   private def add(change: DataChange): Unit =
-    if change.isEverything || unsent.contains(None) && unsent(None).isEverything || unsent.size >= ChangeRelay.MostTenants then
+    if unsent.size >= ChangeRelay.MostScopes then // many spaces: those of a tenant in one
+      val all = unsent.values.toVector
       unsent.clear()
-      unsent(None) = DataChange.everything
-    else unsent(change.tenant) = unsent.get(change.tenant).fold(change)(_.and(change))
+      all.foreach(c => put((c.tenant, None), c))
+    if change.isEverything || unsent.get((None, None)).exists(_.isEverything) || unsent.size >= ChangeRelay.MostScopes then
+      unsent.clear()
+      unsent((None, None)) = DataChange.everything
+    else put((change.tenant, change.space), change)
+
+  private def put(scope: (Option[String], Option[UUID]), change: DataChange): Unit =
+    unsent(scope) = unsent.get(scope).fold(change)(_.and(change))
 
   private def send(delay: FiniteDuration): Unit = Background.after(delay)(() => Waits.start(() => sendNow()))
 
@@ -135,7 +144,7 @@ final class ChangeRelay private (db: Database, source: Notifications, channel: S
     Iterator(change, change.coarse).map(text).find(_.getBytes("UTF-8").length < 8000).getOrElse(text(DataChange.everything))
 
 object ChangeRelay:
-  private final val MostTenants = 50
+  private final val MostScopes = 50
 
   /** Relays on `channel`, which every server of the application names alike, and no other application in the database. */
   def apply(db: Database, source: Notifications, channel: String = "scala_ee_orm"): ChangeRelay = new ChangeRelay(db, source, channel)

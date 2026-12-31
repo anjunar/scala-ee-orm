@@ -21,6 +21,9 @@ case class Compiled(sql: String, params: Vector[String | Null])
 private[orm] final class CountingCompiled(sql: String, params: Vector[String | Null]) extends Compiled(sql, params)
 
 private[orm] object SqlQueryCompiler:
+  /** What a fragment that reads another table has: `select … from`, `table …`, a `join`. */
+  val Subquery: scala.util.matching.Regex = """(?i)\b(?:from|join|table)\b""".r
+
   /** A locale a query names, as it stands in the statement: letters, digits, `-` and `_`, as in `de`, `de-CH` and
     * `de_CH`, else an `IllegalArgumentException`. It may come from a request, and a literal is safe only as far as the
     * database reads it as this compiler does (PostgreSQL's `standard_conforming_strings`).
@@ -57,7 +60,8 @@ private[orm] final class PostgresQueryCompiler(root: EntityMapping, locales: Seq
   * subquery's source. A join is reused for the same route in the same scope. Parameters are bound as text and cast to
   * the column's type.
   *
-  * Every source, join and `exists` source of a tenant-scoped aggregate carries the tenant condition (8.1); a variant of
+  * Every source, join and `exists` source of a tenant-scoped aggregate carries the tenant condition (8.1), one of a
+  * space-scoped aggregate the space's too (8.1.1); a variant of
   * a hierarchy its discriminator (3.5); a localized column is read in the session's locale (8.2).
   */
 private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val locales: Seq[String] = Nil) extends QueryCompiler:
@@ -132,9 +136,9 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
     val (from, where) = fromWhere(preds, ctx, main)
     s"select r.${root.id.quoted} from $from$where"
 
-  /** The conditions every row of `m` at `alias` meets: its tenant's (8.1), its variant's (3.5). */
+  /** The conditions every row of `m` at `alias` meets: its tenant's (8.1), its space's (8.1.1), its variant's (3.5). */
   private def conds(m: EntityMapping, alias: String): Seq[String] =
-    (if m.tenantScoped then Seq(s"$alias.${quote(Statements.TenantColumn)} = ${Statements.Tenant}") else Nil) ++
+    Statements.inScope(m, alias) ++
       (if m.isVariant then Seq(s"$alias.${quote(m.discriminatorColumn.get)} = '${m.discriminatorValue.get.replace("'", "''")}'") else Nil)
 
   private def on(m: EntityMapping, alias: String): String = conds(m, alias).map(" and " + _).mkString
@@ -357,6 +361,11 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       val (m, a) = entityAt(c, ctx, scope)
       if !m.isRoot then throw new MappingException(s"${c.path.render}: ref is for a root; an owned entity has no reference (3.2)")
       (s"$a.${m.id.quoted}", Some(new Codec.Reference(m.descriptor.id, root.mapping)))
+    case Expr.SpaceOf(Expr.Path(c)) =>
+      val (m, a) = entityAt(c, ctx, scope)
+      if !m.isRoot || !m.spaceScoped then
+        throw new MappingException(s"${c.path.render}: space is for a @SpaceScoped root; ${m.descriptor.name} has none (8.1.1)")
+      (s"$a.${quote(Statements.SpaceColumn)}", Some(Codec.Uuid))
     case Expr.Similarity(a, b) =>
       (similarity(expr(a, ctx, scope, Some(Codec.Text))._1, expr(b, ctx, scope, Some(Codec.Text))._1), Some(Codec.Float8))
     case Expr.Cast(x, sqlType) =>
@@ -533,6 +542,7 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
       case Expr.Locales(x)             => ofExpr(x)
       case Expr.Translations(x)        => ofExpr(x)
       case Expr.EntityRef(x)           => ofExpr(x)
+      case Expr.SpaceOf(x)             => ofExpr(x)
       case Expr.Similarity(a, b)       => ofExpr(a).orElse(ofExpr(b))
       case Expr.Op(_, l, r)            => ofExpr(l).orElse(ofExpr(r))
       case Expr.Path(c)                => Some(c.scope)
@@ -567,11 +577,26 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
 
   /** A `sql"…"` fragment (7.3): its arguments bound as untyped parameters, which PostgreSQL types from the context. */
   private def fragment(f: Fragment, ctx: Ctx): String =
+    checkSpaces(f)
     val b = new StringBuilder(f.parts.head)
     for (arg, part) <- f.args.zip(f.parts.tail) do
       ctx.params += Fragment.text(arg)
       b.append(placeholder(ctx.params.size)).append(part)
     b.toString
+
+  /** A fragment inside a query cannot declare its sources, so one that reads a space-scoped table is refused (8.1.1): its
+    * rows would be every space's. The ORM's own (a policy's condition) carries the space's condition itself. A name
+    * alone is a column's or an alias's; another table's rows come only through a subquery.
+    */
+  private def checkSpaces(f: Fragment): Unit =
+    val spaced = root.mapping.spaceTables
+    if spaced != null && spaced.nn.nonEmpty then
+      val text = f.parts.mkString(" ? ")
+      if SqlQueryCompiler.Subquery.findFirstIn(text).isDefined && !text.contains(Statements.inSpaceMark) then
+        Session.named(text).find(spaced.nn.contains).foreach { t =>
+          throw new IllegalArgumentException(s"sql\"…\" inside a query names the space-scoped table $t, whose rows it would read from " +
+            "every space; use existsIn, isIn with a query, or Session.rows with .from[…] (8.1.1)")
+        }
 
   private def fromWhere(preds: Seq[Pred], ctx: Ctx, main: Scope): (String, String) =
     val where = preds.map(p => { ctx.scope = null; pred(p, ctx, main) })
@@ -836,8 +861,12 @@ private[orm] class SqlQueryCompiler(val root: EntityMapping, protected val local
     Compiled(s"update ${root.quotedTable} as t set $v = t.$v + 1 where t.${root.id.quoted} in (select o from ($matched) m)", params)
 
   override def probe(table: String, column: String, tenant: Boolean, id: String): Compiled =
+    probe(table, column, tenant, space = false, id)
+
+  override def probe(table: String, column: String, tenant: Boolean, space: Boolean, id: String): Compiled =
     val t = if tenant then s" and ${quote(Statements.TenantColumn)} = ${Statements.Tenant}" else ""
-    Compiled(s"select 1 from ${quote(table)} where ${quote(column)} = ${cast(1, "uuid")}$t limit 1", Vector(paramText(id, "uuid")))
+    val s = if space then s" and ${Statements.inSpace(quote(table))}" else ""
+    Compiled(s"select 1 from ${quote(table)} where ${quote(column)} = ${cast(1, "uuid")}$t$s limit 1", Vector(paramText(id, "uuid")))
 
   /** A bulk delete of roots (7.3); their owned rows go by cascade. Answers the count. */
   def delete(preds: Seq[Pred], extra: Vector[EntityMapping]): Compiled =

@@ -46,6 +46,11 @@ final class Mapping(val resolver: PropertyResolver):
             byClass.remove(d.id.value)
             throw e
 
+  /** The tables of the aggregates with a space (8.1.1), which `Database.spaceTables` finds before its first session;
+    * `null` before that.
+    */
+  @volatile private[orm] var spaceTables: Set[String] | Null = null
+
   /** The mappings derived so far. */
   private[orm] def known: Vector[EntityMapping] = byClass.values.toVector
 
@@ -710,6 +715,17 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
   /** Whether the aggregate belongs to a tenant (8.1): `@TenantScoped` on its root class or `tenantScoped` in its table source. */
   def tenantScoped: Boolean =
     Mapping.annotatedUp[TenantScoped](rootMapping.descriptor) || rootMapping.rootSource.exists(_.isTenantScoped)
+  /** Whether the aggregate belongs to a space of its tenant (2.1, 8.1.1): `@SpaceScoped` on its root class or
+    * `isSpaceScoped` in its table source. Kept once known: a session that reads every space asks it per row.
+    */
+  def spaceScoped: Boolean =
+    val r = rootMapping
+    if !(r eq this) then r.spaceScoped
+    else
+      if inSpace == 0 && isRoot then
+        inSpace = if Mapping.annotatedUp[SpaceScoped](descriptor) || rootSource.exists(_.isSpaceScoped) then 1 else 2
+      inSpace == 1
+  private var inSpace = 0
   def id: ColumnMapping                      = cols(0)
   def version: Option[ColumnMapping]         = if isRoot then Some(cols(1)) else None
   /** The columns other than id and version. */
@@ -915,6 +931,9 @@ final class EntityMapping(val mapping: Mapping, val descriptor: ClassDescriptor[
 
   private[core] def complete(): Unit =
     if !mapping.isEntity(descriptor) then throw new MappingException(s"${descriptor.fullName} does not extend Entity")
+    if isRoot && Mapping.annotatedUp[SpaceScoped](descriptor) && !Mapping.annotatedUp[TenantScoped](descriptor) ||
+        rootSource.exists(s => s.isSpaceScoped && !s.isTenantScoped) then
+      throw new MappingException(s"${descriptor.name}: @SpaceScoped needs @TenantScoped too; a space belongs to a tenant (8.1.1)")
     if (descriptor.modifiers.isAbstract || descriptor.kind == ClassKind.Trait) && definition.exists(_.discriminatorColumn.isEmpty) then
       throw new MappingException(s"${descriptor.fullName}: a sealed or abstract table model requires discriminator(...)")
     if immutable && isHierarchyBase then

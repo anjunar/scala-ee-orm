@@ -1,6 +1,6 @@
 package com.anjunar.scalaee.orm.spi
 
-import com.anjunar.scalaee.orm.core.{AggregateStatements, EntityMapping, PostgresDialect, QueryCompiler, SchemaDef}
+import com.anjunar.scalaee.orm.core.{AggregateStatements, EntityMapping, PostgresDialect, QueryCompiler, SchemaDef, Statements}
 
 /** The SQL a database speaks (Q-O16, 14.4): the statements of an aggregate, the rendering of queries, the binding of
   * parameters, the meaning of failures and the schema's DDL. `Database(source, dialect = …)` takes one; PostgreSQL is
@@ -20,8 +20,19 @@ trait Dialect:
     * and whether the tenant and the locale are used.
     */
   def bind(sql: String, params: Int): (String, Boolean, Boolean)
+  /** [[bind]] with the space (2.1, 8.1.1), the last parameter: for a session of one space, or for one that reads
+    * `everySpace` of its tenant and has no condition on it (`Statements.spaced`).
+    */
+  def bind(sql: String, params: Int, everySpace: Boolean): BoundText =
+    val (text, tenant, locale) = bind(Statements.spaced(sql, everySpace), params)
+    if !text.contains(Statements.Space) then BoundText(text, tenant, locale, space = false)
+    else
+      val n = params + (if tenant then 1 else 0) + (if locale then 1 else 0) + 1
+      BoundText(text.replace(Statements.Space, uuidPlaceholder(n)), tenant, locale, space = true)
   /** The placeholder of the `i`th parameter (from 1) in a `sql"…"` fragment's text. */
   def placeholder(i: Int): String
+  /** The same for a parameter that is a `uuid`, where the database needs to be told (2.1). */
+  def uuidPlaceholder(i: Int): String = placeholder(i)
   /** The smallest statement the database answers, for `Database.ping` (1.1, WP22). */
   def ping: String = "select 1"
   /** A select that answers each row of `select` as one JSON object of text, keyed by column name (`Session.rows`). */
@@ -74,6 +85,11 @@ trait Dialect:
     * where locks never wait on a row.
     */
   def lockTimeout: Option[(String, String)] = None
+
+/** A statement's text as a session sends it (`Dialect.bind`): which of its tenant, its locale and its space (8.1, 8.2,
+  * 8.1.1) follow the statement's own parameters, in this order.
+  */
+final case class BoundText(sql: String, tenant: Boolean, locale: Boolean, space: Boolean)
 
 object Dialect:
   /** PostgreSQL 15 and later (11), the default. */

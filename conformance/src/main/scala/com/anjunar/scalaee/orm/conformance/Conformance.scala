@@ -118,6 +118,18 @@ final class CSample extends Root:
   @Transient var cache: String = ""
   def label: String = secret.get
 
+// 2.1: a space's aggregate (8.1.1)
+@TenantScoped @SpaceScoped
+@Table("c_plant")
+final class CPlant extends Root:
+  @Unique val name = Property("")
+  val parent       = Property(Ref.empty[CPlant])
+  val leaves       = ListProperty[CLeaf]()
+
+@Table("c_leaf")
+final class CLeaf extends Entity:
+  val colour = Property("")
+
 /** Counts the connections a source leases and releases (1.1, WP5, P4-F6). */
 final class CountingSource(inner: ConnectionSource) extends ConnectionSource:
   var leased   = 0
@@ -142,7 +154,7 @@ final class CountingSource(inner: ConnectionSource) extends ConnectionSource:
 
 object Conformance:
 
-  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder], Reflection.of[CNotice], Reflection.of[CTag], Reflection.of[CArticle], Reflection.of[CSample], Reflection.of[CBlob], Reflection.of[CStamp], Reflection.of[CKey])
+  def roots = Seq(Reflection.of[CMaker], Reflection.of[CProduct], Reflection.of[CCustomer], Reflection.of[COrder], Reflection.of[CNotice], Reflection.of[CTag], Reflection.of[CArticle], Reflection.of[CSample], Reflection.of[CBlob], Reflection.of[CStamp], Reflection.of[CKey], Reflection.of[CPlant])
 
   /** Runs the slice against `source` in `dialect` (14.4), in a freshly created schema, and reports each observation
     * through `out`. Each dialect has its golden file: the statement counts differ (a SQLite save is several steps).
@@ -438,6 +450,30 @@ object Conformance:
           s.query[CSample].where(_.amount === new java.math.BigDecimal("1234567890.0123456789")).count,
           s.query[CSample].where(_.bytes === Array[Byte](0, 1, 127, -128, -1)).count, s.query[CSample].where(_.secret === "sesame").count)
         out(s"codecs: stored secret ${stored.mkString}; queries ${found.mkString(",")}")
+
+    // 2.1 (8.1.1): two spaces of a tenant, the read mode across them, what is refused
+    step("spaces"):
+      val (g, h) = (new java.util.UUID(1, 1), new java.util.UUID(2, 2))
+      def in(space: java.util.UUID) = SessionScope(tenant = Some("t"), space = Some(space))
+      def plant(name: String, parent: Option[java.util.UUID] = None)(using s: Session): java.util.UUID =
+        val p = CPlant(); p.name.set(name); parent.foreach(x => p.parent.set(Ref(x)))
+        val l = CLeaf(); l.colour.set(s"$name's green"); p.leaves.add(l); s.save(p); p.id.get
+      val names = (s: Session) => s.query[CPlant].orderBy(_.name.asc).orderBy(_.id.asc).list.map(_.name.get).mkString(",")
+      val rose  = db.sessionIn(in(g)) { plant("rose") }
+      db.sessionIn(in(h)) { plant("rose"); plant("tulip") }
+      db.sessionIn(SessionScope(tenant = Some("u"), space = Some(g))) { plant("fern") }
+      def refused(work: => Any): String = try { work; "no" } catch { case _: IllegalStateException => "yes"; case _: UniqueViolation => "unique"; case _: DatabaseError => "key" }
+      out(s"spaces: one ${db.sessionIn(in(g))(names(Session.current))}; the other ${db.sessionIn(in(h))(names(Session.current))}; " +
+        s"found there ${db.sessionIn(in(h))(Session.current.find[CPlant](rose).isDefined)}")
+      out(s"spaces: a second rose ${refused(db.sessionIn(in(g)) { plant("rose") })}; a parent of the other ${refused(db.sessionIn(in(h)) { plant("moss", Some(rose)) })}; " +
+        s"none named ${refused(db.sessionIn(SessionScope(tenant = Some("t")))(names(Session.current)))}")
+      db.sessionIn(SessionScope.everySpace("t")):
+        val s = Session.current
+        val p = s.get[CPlant](rose)
+        val each = s.query[CPlant].select(x => tuple(x.space, count)).groupBy(_.space).list.sortBy(_._1.toString).map((x, n) => s"${x.getMostSignificantBits}:$n")
+        val raw  = s.rows(sql"select count(*) as n from c_leaf".from[CPlant]).head.render
+        out(s"spaces: every one ${names(s)}; ${each.mkString(",")}; leaves ${p.leaves.snapshot.map(_.colour.get).mkString(",")} in ${s.spaceOf(p) == Some(g)}; " +
+          s"by hand $raw; saving refused ${refused { p.name.set("x"); s.save(p) }}")
 
     // 7. rules: LoadInBatch, NotLoaded after close, delete
     step("rules"):

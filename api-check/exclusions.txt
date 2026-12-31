@@ -12,3 +12,7 @@ private-package com.anjunar.scalaee.orm.policy
 # WP17: the default getter of JdbcSource's private `failure`, public in the class files only while the inner class
 # `Leased` called it with the default; private in Scala, nothing outside the class can call it.
 exclude com\.anjunar\.scalaee\.orm\.jdbc\.JdbcSource\.com\$anjunar\$scalaee\$orm\$jdbc\$JdbcSource\$\$failure\$default\$2
+# 2.1, spaces (8.1.1): what a live query's run read, `private[orm]` classes that MiMa sees through the setter of the
+# session's `private[orm] var reads`; no code outside the ORM can name them.
+exclude com\.anjunar\.scalaee\.orm\.core\.Reads\.settled
+exclude com\.anjunar\.scalaee\.orm\.core\.Seen\.this

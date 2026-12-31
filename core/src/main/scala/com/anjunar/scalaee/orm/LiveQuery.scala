@@ -21,12 +21,14 @@ final class DataChange private (
     val tables: Map[String, Option[Set[UUID]]],
     /** The tenant of the session that changed it (8.1). */
     val tenant: Option[String],
+    /** The space of the session that changed it (2.1, 8.1.1); it says something of the tables that have a space only. */
+    val space: Option[UUID],
     /** Whether anything may have changed, whatever `tables` says. */
     val isEverything: Boolean):
 
   def isEmpty: Boolean = !isEverything && tables.isEmpty
 
-  /** Both in one, of the same tenant. */
+  /** Both in one, of the same tenant; of its space where both are of the same. */
   private[orm] def and(other: DataChange): DataChange =
     if isEverything || other.isEverything then DataChange.everything
     else
@@ -34,11 +36,11 @@ final class DataChange private (
         all.updated(table, all.get(table) match
           case None       => ids
           case Some(here) => for a <- here; b <- ids if a.size + b.size <= DataChange.MostIds yield a ++ b)
-      }, tenant)
+      }, tenant, if space == other.space then space else None)
 
   /** The same without ids: any aggregate of the tables may have changed. */
   private[orm] def coarse: DataChange =
-    if isEverything then this else DataChange(tables.map((table, _) => table -> None), tenant)
+    if isEverything then this else DataChange(tables.map((table, _) => table -> None), tenant, space)
 
   /** As JSON, for another process. */
   def render: String =
@@ -46,12 +48,13 @@ final class DataChange private (
     else
       val rows = tables.toVector.sortBy(_._1).map((table, ids) =>
         table -> ids.fold[Json](Json.Null)(xs => Json.Arr(xs.toVector.map(id => Json.Str(id.toString)))))
-      new Json.Obj((tenant.map(t => "tenant" -> Json.Str(t)).toVector: Vector[(String, Json)]) :+ ("rows" -> new Json.Obj(rows))).render
+      val whose = tenant.map(t => "tenant" -> Json.Str(t)).toVector ++ space.map(s => "space" -> Json.Str(s.toString))
+      new Json.Obj((whose: Vector[(String, Json)]) :+ ("rows" -> new Json.Obj(rows))).render
 
   override def equals(other: Any): Boolean = other match
-    case o: DataChange => tables == o.tables && tenant == o.tenant && isEverything == o.isEverything
+    case o: DataChange => tables == o.tables && tenant == o.tenant && space == o.space && isEverything == o.isEverything
     case _             => false
-  override def hashCode: Int    = (tables, tenant, isEverything).hashCode
+  override def hashCode: Int    = (tables, tenant, space, isEverything).hashCode
   override def toString: String = s"DataChange($render)"
 
 object DataChange:
@@ -59,11 +62,15 @@ object DataChange:
   private[orm] final val MostIds = 1000
 
   /** Anything may have changed: what a process says that has missed messages. */
-  val everything: DataChange = new DataChange(Map.empty, None, true)
+  val everything: DataChange = new DataChange(Map.empty, None, None, true)
 
   /** `tables`: the tables of roots, each with the ids of the aggregates that changed, or `None` for any of them. */
   def apply(tables: Map[String, Option[Set[UUID]]], tenant: Option[String] = None): DataChange =
-    new DataChange(tables, tenant, false)
+    new DataChange(tables, tenant, None, false)
+
+  /** The same of one space of the tenant (2.1, 8.1.1). */
+  def apply(tables: Map[String, Option[Set[UUID]]], tenant: Option[String], space: Option[UUID]): DataChange =
+    new DataChange(tables, tenant, space, false)
 
   /** What `render` wrote. An `IllegalArgumentException` where the text is something else. */
   def parse(text: String): DataChange =
@@ -74,13 +81,14 @@ object DataChange:
     if fields.get("everything").contains(Json.True) then everything
     else
       val tenant = fields.get("tenant").map { case Json.Str(t) => t; case _ => bad }
+      val space  = fields.get("space").map { case Json.Str(s) => Try(UUID.fromString(s)).getOrElse(bad); case _ => bad }
       fields.get("rows") match
         case Some(rows: Json.Obj) =>
           DataChange(rows.fields.map {
             case (table, Json.Null)    => table -> None
             case (table, Json.Arr(xs)) => table -> Some(xs.iterator.map { case Json.Str(id) => Try(UUID.fromString(id)).getOrElse(bad); case _ => bad }.toSet)
             case _                     => bad
-          }.toMap, tenant)
+          }.toMap, tenant, space)
         case _ => bad
 
 /** How a database's live queries run (docs/ARCHITECTURE.md 8.5).
@@ -195,7 +203,7 @@ final class LiveQuery private[orm] (db: Database, scope: SessionScope, body: Ses
         try body(using session)
         finally session.close()
       catch case t: Throwable => failure = t
-      try read = reads.settled(scope.tenant, db.liveQueries.topology)
+      try read = reads.settled(scope.tenant, scope.space, db.liveQueries.topology)
       catch case t: Throwable => if failure == null then failure = t
       ended(read, failure)
 
