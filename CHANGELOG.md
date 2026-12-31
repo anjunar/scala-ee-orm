@@ -1,6 +1,6 @@
 # Changelog
 
-## 2.1.0 (not released)
+## 2.1.0 (2026-12-31)
 
 * Spaces: a second level below the tenant, for an application whose members each have something of their own on one site. A
   root that is `@SpaceScoped` beside `@TenantScoped` gets a `space uuid` column in every table of its aggregate, and a session
