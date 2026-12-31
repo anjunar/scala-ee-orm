@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.78 · 22 December 2026 · 1.1.0 is released (14.8); `master` is 1.2 in development**
+**Draft 0.79 · 31 December 2026 · 2.0.0 is released; `master` is 2.1 in development**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 15 or later. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
@@ -904,6 +904,47 @@ lock, query source, join and `exists` source. A tenant-scoped statement in a ses
 a root saved under another tenant is stale. Open (P5-F3): `Session.rows(sql"…")` cannot declare its sources yet and gets
 no tenant condition; its caller writes it.
 
+#### 8.1.1 Spaces of a tenant (2.1)
+
+**[D]** The owner's decisions for an application whose members each have an area of their own on one site
+(2026-12-31, E-O51): the separation belongs in the ORM, as the tenant's does; the level is named `space`; its column is
+a `uuid`; and reading across the spaces has a mode of its own, for typed queries too.
+
+**[V]** (`docs/spaces/report.md`) A root class, or a class it extends, that is `@SpaceScoped` beside `@TenantScoped`
+belongs to a space of its tenant. The entity has no member for it. Everything 8.1 says of the tenant holds for the space
+as well, with these rules:
+
+* **Schema.** Every table of the aggregate, the owned ones and the link tables too, has `space uuid not null` and a unique
+  key `(tenant, space, id)`. A foreign key between two tables with a space is `(tenant, space, x)`, for ownership,
+  references and links: the database refuses a row that names one of another space. A key between a table with a space and one
+  without stays `(tenant, x)`, and so does its target, the key `(tenant, id)`. `@Unique` is led by the tenant and the
+  space; `@UniqueAcrossSpaces` by the tenant alone; `@UniqueAcrossTenants` by neither.
+* **Sessions.** `SessionScope(tenant = …, space = …)`. The space is a second token of the fixed statement texts, on every
+  load, guard, delete, lock, query source, join and `exists` source, and written on insert. A statement of such an aggregate
+  in a session without a space fails before it is sent. A space without a tenant is no scope. The same value in two tenants
+  is two spaces; an application may use one, as the all-zero UUID, for what belongs to the site itself.
+* **`sql"…"`.** A declared source is shadowed by the rows of the session's tenant and space (D4). An undeclared one is refused,
+  in every session: without a tenant too, where 8.1 lets a statement read every tenant's rows. `execute` never takes one, nor
+  does a fragment inside a query that reads a table; and a name with its schema is refused, since it would pass the
+  shadow by. A view or a function that hides a table is not seen.
+* **Every space.** `SessionScope.everySpace(tenant)` reads across the spaces of one tenant: the space's condition goes, in
+  loads, collections, links, queries and declared `sql"…"`; the tenant's stays in every one of them. The session is
+  read-only whatever it is asked for, its transactions are read-only for the database too, and it has no live queries. In a
+  query `p.space` is the space of a root at a path, to select, compare, group and join by; `Session.spaceOf(root)` tells a
+  loaded root's. A session's scope tells which of the three it is: `space`, `everySpace` or neither.
+* **Live queries.** A `DataChange` names its space beside its tenant, `ChangeRelay` carries it, and another space's change
+  of a table with a space runs nothing. A change of a table without one concerns every space. Where a root without a
+  space takes rows with one along (`OnDelete.Cascade`), the change is everybody's.
+* **Whole spaces.** `Database.spaceRoots` names every root with a space, those first that refer to others, so that an
+  application can delete or export a space whatever its features are (`Session.deleteMatching`, `Session.queryOf`).
+* **Existing tables.** The planner needs nothing new: a required column with its backfill, then replaced keys, which lock but
+  destroy nothing. `SpaceMigration.backfills(id, db, space)` puts the rows there are in one space.
+
+**[D]** The mode is a scope and not a type of session of its own. A second type would keep `save` out at compile time, but
+`Query`, lazy collections and `Ref.get` are bound to `Session`: it would double the API, or hand out the same `Session`
+behind it. As a scope it passes through `UnitOfWork`, `OrmFilter` and the integrations without a change, and a write is
+refused before SQL.
+
 ### 8.2 Locale and translations
 
 **[P]** `@Localized val title = Property("")` is a `jsonb` column with one key per locale. A load reads the session's
@@ -995,7 +1036,7 @@ one in that came from elsewhere. Where nobody listens and no live query is open,
 The body gets a read-only session of its own, in the scope of `liveIn`, and that session notes its statements. A read by
 id (`get`, `find`, a `Ref`, a collection, a deferred column) is noted as the ids of its roots; every other statement as
 the tables of roots that its text names. A change concerns the query when it names one of those ids, or one of those
-tables, and is not another tenant's where the table has a tenant. So a page that shows one order sleeps through the
+tables, and is not another tenant's where the table has a tenant, nor another space's where it has a space (8.1.1). So a page that shows one order sleeps through the
 changes of all others, and a list runs again for every change of its table, though it may show the same after it. To
 tell these apart, the database would have to evaluate each open query's condition for each change; what a run costs is
 one indexed query, and the live model behind it sends nothing where nothing differs.
@@ -1062,7 +1103,7 @@ produced what the mapping expects (Q-O9).
 come with phase 5 (8.1).
 
 **[V]** (1.1, WP13, `docs/wp13/report.md`) Keys, indexes and sizes the application declares:
-* `@Unique` on a member or a class, led by the tenant on a tenant's table; `@UniqueAcrossTenants` for a key without it.
+* `@Unique` on a member or a class, led by the tenant on a tenant's table; `@UniqueAcrossTenants` for a key without it (a space's: 8.1.1).
 * `@Index(name, members*)` on a class for a composite index.
 * `@Column(length = n)` and `@Column(precision = p, scale = s)` for `character varying(n)` and `numeric(p,s)`; 1.0's `@Column(name)` stays a constructor of its own (Reflection 1.1 gives annotations built by a secondary constructor an instance; master is on Reflection 1.1.0-SNAPSHOT).
 * `@SchemaIds(id, version)` for the stable ids of the columns the ORM's base classes declare.
@@ -1813,6 +1854,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | E-O48 | code, test | SQLite's driver in a second class loader of one JVM (1.2): the first connection failed with "No suitable driver" before the change; the conformance program in SQLite on the JVM and in the native image after it; the examples of Scala EE Docs, two suites on SQLite in one sbt JVM | `docs/sqlite/report.md`, `poc-tests/…/SqliteDriverSuite.scala` |
 | E-O49 | code | No reflection at run time (1.2): the class files of the published libraries' JARs, every row, scanned after a self-test that has to find every forbidden form; a `Class.forName` put into the core fails the scan | `build.sbt` (`reflectionCheck`), `project/ReflectionScan.scala` |
 | E-O50 | code, test | Live queries (1.2): what a commit tells and which queries run again, on PostgreSQL 19 and SQLite; two servers with a relay each, ended connections included; ten lines of the conformance program on every runtime; two Chrome windows at one server and at two | `docs/live/report.md`, `poc-tests/…/LiveQueriesSuite.scala`, `ChangeRelaySuite.scala`, `conformance/…/LiveConformance.scala` |
+| E-O51 | decision, code, test | Spaces of a tenant (2.1): the owner's decisions of 2026-12-31 on the separation, its name, its type and the read mode; `SpacePostgresSuite` and `SpaceSqliteSuite` (PostgreSQL 19.0, SQLite), one more case in `ChangeRelaySuite`, three more lines of the conformance program | `docs/spaces/report.md`, `poc-tests/…/SpaceSuite.scala`, `conformance/…/Conformance.scala` |
 | E-O34 | decision | The owner's answer to Q-O15 on a decision card, 2026-12-08: "@Owner-Feld im Kind, in 1.1" ("Das Kind bekommt ein Besitzer-Feld, das beim Hinzufügen/Entfernen sofort gesetzt wird; braucht einen Hook in Property 1.1"), passed on by the coordinator | This document, 3.1, 14, 14.1, 14.3 |
 | E-O33 | measurement | G3-F3: the ORM page's allocation profile after the changes, by first ORM frame and by class (JFR) | `perf-alloc/report.md`, `perf-alloc/evidence/E-O33-alloc-profile-after.txt` |
 | E-O32 | measurement | G3-F3: `g3Bench` before (`9f83a7c`) and after, alternating, four runs pinned under `LOADRUN.lock`: 1.93 to 1.18 MiB per page, page median 1.19–1.24 to 1.07–1.10 of Hibernate's | `perf-alloc/report.md`, `perf-alloc/evidence/E-O32-alloc-before-after.txt` |
@@ -1867,6 +1909,7 @@ source and report review on 6 December 2026. No new ORM measurement is claimed.
 | 0.43 | 2026-12-08 | WP2 steps 5 to 7: the index per locale, `LocaleResolver`, the move from `hibernate-i18n` (`I18nMigration`); G2 lines for i18n; header |
 | 0.70 | 2026-12-09 | F-C4-12: `StaleProblemsMapper`'s `@Inject` constructor without parameters; the ORM's beans checked by the CDI validator (`docs/ao14/report.md`) |
 | 0.78 | 2026-12-22 | Live queries: `Database.live`, `onChange`, `changed`, `ChangeRelay`, the SPI `Notifications` (8.5, E-O50, `docs/live/report.md`); header. From the owner's roadmap of that day, phase 3, package 3 |
+| 0.79 | 2026-12-31 | Spaces of a tenant (8.1.1, E-O51, `docs/spaces/report.md`); 8.5.2, 9; header |
 | 0.77 | 2026-12-22 | `reflectionCheck`, in the CI too: no published class file uses reflection at run time, `JdbcSource`'s `ServiceLoader` apart (10.4, E-O49); header. From the owner's roadmap of that day, phase 1, package 5 |
 | 0.76 | 2026-12-22 | `SqliteJdbcSource` opens a SQLite URL through the driver itself, not `DriverManager` (`docs/sqlite/report.md`, E-O48); header |
 | 0.75 | 2026-12-22 | `ormValidate` before the tests, `run` and `package` by default, cached, on Scala.js too (10.4, `docs/orm-validate/report.md`, E-O47); header |

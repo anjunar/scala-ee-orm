@@ -107,11 +107,15 @@ object OrmValidator:
             val texts = Vector(("load", s.loadRoots, 1), ("insert", s.insert, 1 + collections),
               ("save", s.update, 1 + 3 * collections), ("delete", s.delete, 2), ("lock", s.lock, 1)) ++
               s.tree.filterNot(_.eager).map(x => (s"load step ${x.path}", s.loadCollection(x), 1))
-            for (what, sql, params) <- texts do
+            // as a session of one space sends them, and one that reads every space the loads too (8.1.1)
+            val sent = texts.map((what, sql, params) => (what, db.dialect.bind(sql, params, everySpace = false).sql)) ++
+              (if !m.spaceScoped then Vector.empty
+               else texts.filter(_._1.startsWith("load")).map((what, sql, params) =>
+                 (s"$what in every space", db.dialect.bind(sql, params, everySpace = true).sql)))
+            for (what, bound) <- sent do
               n += 1
               // a plain statement: pgJDBC leaves the text alone, PostgreSQL types the $n parameters from their casts
               try
-                val (bound, _, _) = db.dialect.bind(sql, params)
                 st.execute(s"prepare orm_verify_$n as $bound")
                 st.execute(s"deallocate orm_verify_$n")
               catch case e: SQLException => out += Diagnostic("ORM101", s"${d.name} $what", s"${e.getSQLState} ${e.getMessage}")

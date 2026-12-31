@@ -42,6 +42,8 @@ final case class CheckDefinition(
   def keyField: String = "id"
   def versionField: String = "version"
   def isTenantScoped: Boolean = false
+  /** Whether the aggregate belongs to a space of its tenant, as `@SpaceScoped` (2.1, 8.1.1); only with `isTenantScoped`. */
+  def isSpaceScoped: Boolean = false
   def discriminatorColumn: Option[String] = None
   def variants: Vector[VariantDefinition] = Vector.empty
   def columnDefinitions: Vector[ColumnDefinition]

@@ -1,5 +1,25 @@
 # Changelog
 
+## 2.1.0 (not released)
+
+* Spaces: a second level below the tenant, for an application whose members each have something of their own on one site. A
+  root that is `@SpaceScoped` beside `@TenantScoped` gets a `space uuid` column in every table of its aggregate, and a session
+  with `SessionScope(tenant = Some("berlin"), space = Some(area))` reads and writes that space only: loads, collections,
+  links, queries, bulk statements and declared `sql"…"`. The foreign keys carry the space, so the database refuses a row that
+  names one of another space. `@Unique` is a space's, `@UniqueAcrossSpaces` its tenant's (`docs/ARCHITECTURE.md` 8.1.1,
+  `docs/spaces/report.md`).
+* `SessionScope.everySpace(tenant)` reads across the spaces of one tenant and writes nothing. `p.space` is a root's space in a
+  query, `Session.spaceOf(root)` that of a loaded one.
+* `Database.spaceRoots`, `Session.queryOf(descriptor)` and `Session.deleteMatching(descriptor, condition)`, to delete or export
+  a whole space whatever features an application has.
+* `SpaceMigration.backfills` puts the rows of existing tables in a space when their classes become `@SpaceScoped`.
+* `DataChange.space`: a live query sleeps through the changes of other spaces, also through `ChangeRelay`. Servers of 2.0 and
+  2.1 understand each other's messages.
+* Fixed: a live query of a tenant was not run again when a root without a tenant was deleted in another tenant's session and
+  took rows of this one's along (`OnDelete.Cascade`).
+* `Session.statementCount` counts the statements that were sent, no longer one that was refused for a missing tenant or
+  locale.
+
 ## 2.0.0 (2026-12-28)
 
 - Map immutable case-class aggregates through TableSource and EntityShape; use typed queries, snapshot-based writes, references, owned collections, version guards, tenant and locale mappings, deferred fields, hierarchy variants and SQL CHECK constraints.

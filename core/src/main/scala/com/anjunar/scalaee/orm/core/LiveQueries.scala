@@ -18,21 +18,23 @@ private[orm] final class Reads:
   def statement(sql: String): Unit                    = statements += sql
   def aggregates(table: String, ids: Iterable[UUID]): Unit = rows.getOrElseUpdate(table, mutable.HashSet.empty) ++= ids
 
-  def settled(tenant: Option[String], topology: Topology): Seen =
-    new Seen(statements.iterator.flatMap(topology.named).toSet, rows, tenant, topology)
+  def settled(tenant: Option[String], space: Option[UUID], topology: Topology): Seen =
+    new Seen(statements.iterator.flatMap(topology.named).toSet, rows, tenant, space, topology)
 
 /** What a run read, once it is over: compared with every commit, so by the roots' tables. */
 private[orm] final class Seen(tables: Set[String], rows: collection.Map[String, collection.Set[UUID]], tenant: Option[String],
-                              topology: Topology):
+                              space: Option[UUID], topology: Topology):
   def touchedBy(change: DataChange): Boolean =
     change.isEverything || change.tables.exists { (table, ids) =>
       (tables.contains(table) || rows.get(table).exists(read => ids.forall(_.exists(read.contains)))) &&
         // another tenant's rows of a table that has a tenant were never read
-        !(tenant.isDefined && change.tenant.isDefined && tenant != change.tenant && topology.tenantScoped(table))
+        !(tenant.isDefined && change.tenant.isDefined && tenant != change.tenant && topology.tenantScoped(table)) &&
+        // nor another space's of one that has a space (8.1.1)
+        !(space.isDefined && change.space.isDefined && space != change.space && topology.spaceScoped(table))
     }
 
 /** What a session wrote, until its commit tells the live queries of it (docs/ARCHITECTURE.md 8.5). */
-private[orm] final class Writes(tenant: Option[String]):
+private[orm] final class Writes(tenant: Option[String], space: Option[UUID]):
   private val rows    = mutable.HashMap.empty[String, mutable.HashSet[UUID] | Null] // null: any row of the table
   private val deletes = mutable.HashSet.empty[String]                               // tables that lost rows
   private val texts   = mutable.HashSet.empty[String]                               // statements known by their text only
@@ -47,14 +49,23 @@ private[orm] final class Writes(tenant: Option[String]):
   def statement(sql: String): Unit = texts += sql
 
   def change(topology: Topology): DataChange =
-    val whole = mutable.HashSet.empty[String]
+    val whole      = mutable.HashSet.empty[String]
+    var everyTenant = false
+    var everySpace  = false
+    // rows that go with a root of no tenant or no space were anybody's: the change is not of this session's then
+    def cascade(from: String): Unit =
+      val lost = topology.cascades(from)
+      whole ++= lost
+      everyTenant ||= !topology.tenantScoped(from) && lost.exists(topology.tenantScoped)
+      everySpace ||= !topology.spaceScoped(from) && lost.exists(topology.spaceScoped)
     for sql <- texts do
       val named = topology.named(sql)
       whole ++= named
-      if Topology.Deletes.findFirstIn(sql).isDefined then named.foreach(whole ++= topology.cascades(_))
-    for t <- deletes do whole ++= topology.cascades(t)
+      if Topology.Deletes.findFirstIn(sql).isDefined then named.foreach(cascade)
+    deletes.foreach(cascade)
     for t <- rows.keys ++ whole.toVector do whole ++= topology.alsoRead(t)
-    DataChange(rows.iterator.map((t, ids) => t -> Option(ids).map(_.toSet)).toMap ++ whole.map(_ -> None), tenant)
+    DataChange(rows.iterator.map((t, ids) => t -> Option(ids).map(_.toSet)).toMap ++ whole.map(_ -> None),
+      if everyTenant then None else tenant, if everyTenant || everySpace then None else space)
 
 /** Which root's table stands for a table: what a live query compares (docs/ARCHITECTURE.md 8.5). From the described,
   * concrete roots.
@@ -94,6 +105,9 @@ private[orm] final class Topology(db: Database):
 
   private val scoped = roots.filter(_.tenantScoped).map(_.table).toSet
   def tenantScoped(root: String): Boolean = scoped(root)
+
+  private val spaced = roots.filter(_.spaceScoped).map(_.table).toSet
+  def spaceScoped(root: String): Boolean = spaced(root)
 
   private val texts = mutable.HashMap.empty[String, Set[String]]
 

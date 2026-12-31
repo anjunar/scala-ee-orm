@@ -19,12 +19,14 @@ import com.anjunar.scalaee.orm.core.Mapping.quote
   */
 private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[String] = Nil) extends AggregateStatements:
   require(root.isRoot && !root.isVariant)
-  import Statements.{Locale, Tenant}
+  import Statements.Locale
   import SqliteStatements.*
 
-  private val tenant    = root.tenantScoped
-  private val tenantCol = quote(Statements.TenantColumn)
-  private def scoped(alias: String): String = if tenant then s" and $alias.$tenantCol = $Tenant" else ""
+  /** The columns of the aggregate's scope and what an insert writes there: its tenant (8.1), its space (8.1.1). */
+  private val scope: Seq[(String, String)] = Statements.scopeColumns(root)
+  private val scopeCols   = scope.map(_._1)
+  private val scopeValues = scope.map(_._2)
+  private def scoped(alias: String): String = Statements.inScope(root, alias).map(" and " + _).mkString
 
   /** A column's value in a JSON row: a localized one in the session's locale (8.2), JSON text as JSON. */
   private def value(alias: String, c: ColumnMapping): String =
@@ -56,7 +58,7 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
   val tree: Vector[CollectionMapping] = root.tree
 
   /** The JSON row of an entity: its columns, then each owned to-one entity's row or NULL (4.2). */
-  private def row(alias: String, m: EntityMapping): String =
+  private def row(alias: String, m: EntityMapping, last: String = ""): String =
     val cols  = m.columns.map(c => if Codec.deferredOf(c.codec).isDefined then Statements.deferredRead(alias, m, c) else value(alias, c)) ++
       m.discriminatorColumn.map(d => s"$alias.${quote(d)}")
     val eager = m.eager.zipWithIndex.map { (c, k) =>
@@ -65,14 +67,17 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
       // json(…): a subquery's JSON loses its subtype, json() gives it back, so that the row nests it as JSON
       s"json((select ${row(a, e)} from ${e.quotedTable} $a where $a.${quote(c.ownerColumn)} = $alias.${m.id.quoted}))"
     }
-    (cols ++ eager).mkString("json_array(", ", ", ")")
+    (cols ++ eager).mkString("json_array(", ", ", s"$last)")
 
-  val rootRow: String = row("r", root)
+  /** A root's row: with its space at the end where the session reads every one (8.1.1). */
+  private def rootRowOf(alias: String): String = row(alias, root, if root.spaceScoped then Statements.rowSpace(alias) else "")
 
-  def rootRowAt(alias: String): String = if alias == "r" then rootRow else row(alias, root)
+  val rootRow: String = rootRowOf("r")
+
+  def rootRowAt(alias: String): String = if alias == "r" then rootRow else rootRowOf(alias)
 
   val loadRoots: String =
-    s"select ${row("r", root)} from ${root.quotedTable} r where r.${root.id.quoted} in (select value from json_each(?1))${scoped("r")}"
+    s"select $rootRow from ${root.quotedTable} r where r.${root.id.quoted} in (select value from json_each(?1))${scoped("r")}"
 
   /** The owner's table joined up to the root (alias `o0` the owner, the last alias the root). */
   private def chain(owner: EntityMapping): (String, String) =
@@ -148,8 +153,8 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
   private def linkInsertStep(j: Int, param: Int): WriteStep =
     val l    = links(j)
     val pos  = l.positionColumn.toSeq
-    val into = (Seq(quote(l.ownerColumn), quote(l.targetColumn)) ++ pos.map(quote) ++ (if tenant then Seq(tenantCol) else Nil)).mkString(", ")
-    val sel  = (Seq(linkOwner, linkTarget) ++ pos.map(_ => linkPos) ++ (if tenant then Seq(Tenant) else Nil)).mkString(", ")
+    val into = (Seq(quote(l.ownerColumn), quote(l.targetColumn)) ++ pos.map(quote) ++ scopeCols).mkString(", ")
+    val sel  = (Seq(linkOwner, linkTarget) ++ pos.map(_ => linkPos) ++ scopeValues).mkString(", ")
     WriteStep(
       s"""insert into ${l.quotedTable} ($into)
          |select $sel
@@ -186,9 +191,9 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
     val own  = quote(c.ownerColumn)
     val pos  = if c.ordered then Seq("\"position\"") else Nil
     val dc   = e.discriminatorColumn.toSeq
-    val into = (ec.map(_.quoted) ++ Seq(own) ++ pos ++ dc.map(quote) ++ (if tenant then Seq(tenantCol) else Nil)).mkString(", ")
+    val into = (ec.map(_.quoted) ++ Seq(own) ++ pos ++ dc.map(quote) ++ scopeCols).mkString(", ")
     val sel  = (ec.map(inserted) ++ Seq(s"x.value ->> '$$.${label("__owner")}'") ++ pos.map(_ => s"x.value ->> '$$.${label("position")}'") ++
-      dc.map(d => s"x.value ->> '$$.${label(d)}'") ++ (if tenant then Seq(Tenant) else Nil)).mkString(", ")
+      dc.map(d => s"x.value ->> '$$.${label(d)}'") ++ scopeValues).mkString(", ")
     // an element with `@Generated` members answers `[id, generated…]` (1.1, WP3)
     val returned =
       if e.generated.isEmpty then "1"
@@ -205,9 +210,9 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
   override val insertSteps: Vector[WriteStep] =
     val r    = root
     val dc   = r.discriminatorColumn.toSeq
-    val cols = Seq(r.id.quoted, r.version.get.quoted) ++ dc.map(quote) ++ (if tenant then Seq(tenantCol) else Nil) ++ r.written.map(_.quoted)
+    val cols = Seq(r.id.quoted, r.version.get.quoted) ++ dc.map(quote) ++ scopeCols ++ r.written.map(_.quoted)
     val vals = Seq(field("x.value", r.id.column, r.id.codec), "0") ++ dc.map(d => s"x.value ->> '$$.${label(d)}'") ++
-      (if tenant then Seq(Tenant) else Nil) ++ r.written.map(inserted)
+      scopeValues ++ r.written.map(inserted)
     val first = WriteStep(
       s"""insert into ${r.quotedTable} (${cols.mkString(", ")})
          |select ${vals.mkString(", ")}
@@ -218,7 +223,7 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
     (first +: tree.zipWithIndex.map((c, i) => insertStep(c, 2 + i))) ++ links.indices.map(j => linkInsertStep(j, 2 + tree.size + j))
 
   /** A save of aggregates that exist (5.2 with the masks of 5.3): the guard on the roots, then per collection of the
-    * tree its deletes, updates and inserts, each a step. The guard is also the tenant's (8.1).
+    * tree its deletes, updates and inserts, each a step. The guard is also the tenant's (8.1) and the space's (8.1.1).
     */
   override val updateSteps: Vector[WriteStep] =
     val r = root
@@ -271,11 +276,11 @@ private[orm] final class SqliteStatements(val root: EntityMapping, locales: Seq[
   def update: String = updateSteps.head.sql
 
   val delete: String =
-    s"delete from ${root.quotedTable} where ${root.id.quoted} = ?1 and ${root.version.get.quoted} = ?2${if tenant then s" and $tenantCol = $Tenant" else ""} returning ${root.id.quoted}"
+    s"delete from ${root.quotedTable} where ${root.id.quoted} = ?1 and ${root.version.get.quoted} = ?2${scoped(root.quotedTable)} returning ${root.id.quoted}"
 
   override val forceIncrement: String =
     val v = root.version.get.quoted
-    s"update ${root.quotedTable} set $v = $v + 1 where ${root.id.quoted} = ?1 and $v = ?2${if tenant then s" and $tenantCol = $Tenant" else ""} returning $v"
+    s"update ${root.quotedTable} set $v = $v + 1 where ${root.id.quoted} = ?1 and $v = ?2${scoped(root.quotedTable)} returning $v"
 
   /** A locking load (4.5): SQLite has no row locks; the transaction holds the database's write lock from its start
     * (`BEGIN IMMEDIATE`, the sources'), so this only finds the root and answers its version (1.1, WP15).

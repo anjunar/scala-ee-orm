@@ -46,7 +46,7 @@ class ChangeRelaySuite extends munit.FunSuite:
     admin.close()
     a = new Node("relay_a")
     b = new Node("relay_b")
-    a.db.recreateSchema(Reflection.of[Customer], Reflection.of[W11Tag])
+    a.db.recreateSchema(Reflection.of[Customer], Reflection.of[W11Tag], Reflection.of[SpTag])
     until("both listen")(a.relay.isListening && b.relay.isListening)
 
   override def afterAll(): Unit = { a.close(); b.close() }
@@ -110,6 +110,27 @@ class ChangeRelaySuite extends munit.FunSuite:
     assertEquals(q.runs, before)
     a.db.sessionIn(one)(Session.current.save(W11Tag()): Unit)
     until("its own")(n == 1)
+    q.close()
+
+  test("spaces: only their own, and none is lost where many change at once"):
+    def in(space: UUID) = SessionScope(tenant = Some("one"), space = Some(space))
+    val (g, h) = (UUID.randomUUID(), UUID.randomUUID())
+    @volatile var n = -1L
+    val q = b.db.liveIn(in(g)) { n = Session.current.query[SpTag].count }
+    settle(q)
+    val before = q.runs
+    a.db.sessionIn(in(h))(Session.current.save(SpTag()): Unit)
+    settle(q)
+    assertEquals(q.runs, before)
+    a.db.sessionIn(in(g))(Session.current.save(SpTag()): Unit)
+    until("its own")(n == 1)
+    settle(q)
+    // more spaces than a server keeps apart while it sends: this one's is among them, first or last
+    for order <- Seq((0 until 200).map(i => if i == 0 then g else UUID.randomUUID()), (0 until 200).map(i => if i == 199 then g else UUID.randomUUID())) do
+      val now = n
+      for x <- order do a.db.sessionIn(in(x))(Session.current.save(SpTag()): Unit)
+      until("its own among many")(n == now + 1)
+      settle(q)
     q.close()
 
   test("a connection the server ends is opened again, and what was missed is caught up with"):

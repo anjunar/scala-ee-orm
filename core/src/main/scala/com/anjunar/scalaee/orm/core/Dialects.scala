@@ -116,6 +116,10 @@ trait QueryCompiler:
     */
   def probe(table: String, column: String, tenant: Boolean, id: String): Compiled =
     throw new UnsupportedOperationException(s"${getClass.getName} has no probe (1.1)")
+  /** The same with the space's condition where `space` (8.1.1). New in 2.1, so concrete here. */
+  def probe(table: String, column: String, tenant: Boolean, space: Boolean, id: String): Compiled =
+    if !space then probe(table, column, tenant, id)
+    else throw new UnsupportedOperationException(s"${getClass.getName} has no probe of a space's table (2.1)")
   /** The row of a joined query (`Query2`): the two sources' rows as one JSON array, in the dialect's function (1.1). */
   def pairRow(a: String, b: String): String = s"json_build_array($a, $b)"
   /** The roots a locking query locks (1.1, WP15): `<id>:<version>` per row in the query's order, the root rows locked by
@@ -173,6 +177,7 @@ private[orm] object PostgresDialect extends Dialect:
   def bind(sql: String, params: Int): (String, Boolean, Boolean) = Statements.bind(sql, params)
 
   def placeholder(i: Int): String = "$" + i
+  override def uuidPlaceholder(i: Int): String = placeholder(i) + "::uuid"
 
   def rowsAsJson(select: String): String = s"select row_to_json(q)::text from ($select) q"
 

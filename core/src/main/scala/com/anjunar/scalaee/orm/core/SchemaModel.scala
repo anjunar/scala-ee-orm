@@ -1,6 +1,6 @@
 package com.anjunar.scalaee.orm.core
 
-import com.anjunar.scalaee.orm.{Column, Index, MappingException, SchemaId, SchemaIds, Unique, UniqueAcrossTenants}
+import com.anjunar.scalaee.orm.{Column, Index, MappingException, SchemaId, SchemaIds, Unique, UniqueAcrossSpaces, UniqueAcrossTenants}
 import com.anjunar.scalaee.orm.core.Mapping.quote
 import com.anjunar.scalaee.property.resolution.LogicalProperty
 import com.anjunar.scalaee.reflection.ClassDescriptor
@@ -38,9 +38,11 @@ final case class ConstraintDef(
     val body = kind match
       case ConstraintKind.PrimaryKey => s"primary key ($cols)"
       case ConstraintKind.ForeignKey =>
-        // two columns: a tenant's foreign key, `(tenant, x)` to `(tenant, id)` (8.1)
+        // two columns: a tenant's foreign key, `(tenant, x)` to `(tenant, id)` (8.1); three: a space's,
+        // `(tenant, space, x)` to `(tenant, space, id)` (8.1.1)
         val target =
           if referenceColumns.nonEmpty then referenceColumns.map(quote).mkString(", ")
+          else if columns.size == 3 then "\"tenant\", \"space\", \"id\""
           else if columns.size == 2 then "\"tenant\", \"id\""
           else "\"id\""
         s"foreign key ($cols) references ${quote(references.get)} ($target)${if cascade then " on delete cascade" else ""}"
@@ -180,6 +182,8 @@ object Schema:
       keyIds.map(_.version).filter(_.nonEmpty), s"$cls.version")).toVector
     val tenant   = e.tenantScoped
     val tenantCol = if tenant then Vector(ColumnDef(Statements.TenantColumn, "text", nullable = false, None, None, s"$cls (8.1)")) else Vector.empty
+    val space    = e.spaceScoped
+    val spaceCol = if space then Vector(ColumnDef(Statements.SpaceColumn, "uuid", nullable = false, None, None, s"$cls (8.1.1)")) else Vector.empty
     val disc     = e.discriminatorColumn.toVector.map(d => ColumnDef(d, "text", nullable = false, None, None, s"$cls (3.5)"))
     val owner    = parent.toVector.map(p => ColumnDef(p.ownerColumn, "uuid", nullable = false, None, None, p.path))
     val position = parent.filter(_.ordered).toVector.map(p => ColumnDef("position", "integer", nullable = false, None, None, p.path))
@@ -190,7 +194,7 @@ object Schema:
       val nullable = (c.codec.nullable && !c.required) || !e.ownsColumn(c.column)
       ColumnDef(c.column, sqlType, nullable, default, annotation[SchemaId](c.property).map(_.id), s"$cls.${c.name}")
     }
-    val columns = (idCol +: version) ++ tenantCol ++ disc ++ owner ++ position ++ data
+    val columns = (idCol +: version) ++ tenantCol ++ spaceCol ++ disc ++ owner ++ position ++ data
     for (n, k) <- columns.groupBy(_.name).view.mapValues(_.size) if k > 1 do
       throw new MappingException(s"$cls: two members map to the column $n of $t")
     for (id, k) <- columns.flatMap(_.id).groupBy(identity).view.mapValues(_.size) if k > 1 do
@@ -200,17 +204,23 @@ object Schema:
     // a tenant's rows: unique (tenant, id), the target of its foreign keys, so that no row names another tenant's (8.1)
     val tenantKey = if tenant then Vector(ConstraintDef(name(t, "tenant", e.id.column, "key"), ConstraintKind.Unique,
       Vector(Statements.TenantColumn, e.id.column), source = s"$cls (8.1)")) else Vector.empty
-    def keyed(col: String, target: Boolean): Vector[String] =
-      if tenant && target then Vector(Statements.TenantColumn, col) else Vector(col)
-    def targetKey(targetIdCol: String, targetScoped: Boolean): Vector[String] =
-      if targetIdCol == "id" then Vector.empty
-      else if tenant && targetScoped then Vector(Statements.TenantColumn, targetIdCol)
-      else Vector(targetIdCol)
+    // a space's rows (8.1.1): unique (tenant, space, id) too, the target of the foreign keys between tables with a space.
+    // The tenant's key stays: a row without a space may name one with a space, by `(tenant, id)`
+    val spaceKey = if space then Vector(ConstraintDef(name(t, "space", e.id.column, "key"), ConstraintKind.Unique,
+      Vector(Statements.TenantColumn, Statements.SpaceColumn, e.id.column), source = s"$cls (8.1.1)")) else Vector.empty
+    /** The leading columns a foreign key of this table shares with `target`'s: its tenant, its space. */
+    def scope(target: EntityMapping): Vector[String] =
+      if !tenant || !target.tenantScoped then Vector.empty
+      else if space && target.spaceScoped then Vector(Statements.TenantColumn, Statements.SpaceColumn)
+      else Vector(Statements.TenantColumn)
+    def keyed(col: String, target: EntityMapping): Vector[String] = scope(target) :+ col
+    def targetKey(target: EntityMapping): Vector[String] =
+      if target.id.column == "id" then Vector.empty else scope(target) :+ target.id.column
     val discCheck = e.discriminatorColumn.toVector.map(d => ConstraintDef(name(t, d, "check"), ConstraintKind.Check, Vector(d),
       values = e.variants.flatMap(_.discriminatorValue), source = s"$cls (3.5)"))
     val ownership = parent.toVector.flatMap { p =>
-      val fk  = ConstraintDef(name(t, p.ownerColumn, "fkey"), ConstraintKind.ForeignKey, keyed(p.ownerColumn, true),
-        Some(p.owner.table), cascade = true, source = p.path, referenceColumns = targetKey(p.owner.id.column, p.owner.tenantScoped))
+      val fk  = ConstraintDef(name(t, p.ownerColumn, "fkey"), ConstraintKind.ForeignKey, keyed(p.ownerColumn, p.owner),
+        Some(p.owner.table), cascade = true, source = p.path, referenceColumns = targetKey(p.owner))
       val key = p.holding match
         case Holding.List => Vector(ConstraintDef(name(t, p.ownerColumn, "position", "key"), ConstraintKind.Unique,
             Vector(p.ownerColumn, "position"), deferrable = true, source = p.path))
@@ -226,14 +236,14 @@ object Schema:
       base(c.codec) match
         case r: Codec.Reference =>
           val target = mapping.of(r.target)
-          Some(ConstraintDef(name(t, c.column, "fkey"), ConstraintKind.ForeignKey, keyed(c.column, target.tenantScoped),
-            Some(target.table), source = s"$cls.${c.name}", referenceColumns = targetKey(target.id.column, target.tenantScoped)))
+          Some(ConstraintDef(name(t, c.column, "fkey"), ConstraintKind.ForeignKey, keyed(c.column, target),
+            Some(target.table), source = s"$cls.${c.name}", referenceColumns = targetKey(target)))
         case _ =>
           // a plain id naming another aggregate's entity (1.1, WP19, D-S1): a key the database keeps, never loaded
           c.references.map { (sym, cascade) =>
             val target = mapping.of(sym)
-            ConstraintDef(name(t, c.column, "fkey"), ConstraintKind.ForeignKey, keyed(c.column, target.tenantScoped),
-              Some(target.table), cascade = cascade, source = s"$cls.${c.name}", referenceColumns = targetKey(target.id.column, target.tenantScoped))
+            ConstraintDef(name(t, c.column, "fkey"), ConstraintKind.ForeignKey, keyed(c.column, target),
+              Some(target.table), cascade = cascade, source = s"$cls.${c.name}", referenceColumns = targetKey(target))
           }
     }
     val enumChecks = e.data.flatMap { c =>
@@ -274,24 +284,34 @@ object Schema:
       IndexDef(if i.name.nonEmpty then i.name else name((t +: cols :+ "idx")*), cols)
     }
     def withTenant(cols: Vector[String]) = if tenant && !cols.contains(Statements.TenantColumn) then Statements.TenantColumn +: cols else cols
+    // a unique key is a space's (8.1.1): led by the tenant and the space, each where the key does not place it itself
+    def withSpace(cols: Vector[String]) =
+      if space && !cols.contains(Statements.SpaceColumn) then
+        val rest = cols.filterNot(_ == Statements.TenantColumn)
+        if cols.headOption.contains(Statements.TenantColumn) || rest.size == cols.size then
+          Vector(Statements.TenantColumn, Statements.SpaceColumn) ++ rest
+        else Statements.SpaceColumn +: cols
+      else withTenant(cols)
     def uniqueKey(n: String, cols: Vector[String], src: String) =
       ConstraintDef(if n.nonEmpty then n else name((t +: cols :+ "key")*), ConstraintKind.Unique, cols, source = src)
     def onMember(c: ColumnMapping, what: String, n: String, members: Seq[String], key: Vector[String] => Vector[String]) =
       if members.nonEmpty then throw new MappingException(s"$cls.${c.name}: $what on a member is its column; a composite key goes on the class")
       uniqueKey(n, key(Vector(c.column)), s"$cls.${c.name}")
     val uniques =
-      e.data.flatMap(c => annotation[Unique](c.property).map(u => onMember(c, "@Unique", u.name, u.members, withTenant))) ++
+      e.data.flatMap(c => annotation[Unique](c.property).map(u => onMember(c, "@Unique", u.name, u.members, withSpace))) ++
+        e.data.flatMap(c => annotation[UniqueAcrossSpaces](c.property).map(u => onMember(c, "@UniqueAcrossSpaces", u.name, u.members, withTenant))) ++
         e.data.flatMap(c => annotation[UniqueAcrossTenants](c.property).map(u => onMember(c, "@UniqueAcrossTenants", u.name, u.members, identity))) ++
-        classAnns.collect { case u: Unique => u }.map(u => uniqueKey(u.name, withTenant(resolve("@Unique", u.members)), cls)) ++
+        classAnns.collect { case u: Unique => u }.map(u => uniqueKey(u.name, withSpace(resolve("@Unique", u.members)), cls)) ++
+        classAnns.collect { case u: UniqueAcrossSpaces => u }.map(u => uniqueKey(u.name, withTenant(resolve("@UniqueAcrossSpaces", u.members)), cls)) ++
         classAnns.collect { case u: UniqueAcrossTenants => u }.map(u => uniqueKey(u.name, resolve("@UniqueAcrossTenants", u.members), cls)) ++
         programmatic.filter(_._1.unique).map { (u, cols) =>
-          uniqueKey(u.name, withTenant(cols), if u.position.nonEmpty then u.position else cls)
+          uniqueKey(u.name, withSpace(cols), if u.position.nonEmpty then u.position else cls)
         }
     // indexes: every foreign key's columns that no key or composite index of the table already leads with, in the same
     // order, the tenant included (F-C4-10: (tenant, video_id) next to a unique (tenant, video_id, …) is only a cost on
     // every write); and every @Index member
     val leading = ownership.filter(_.kind == ConstraintKind.Unique).map(_.columns.head).toSet
-    val covering = ((pk +: tenantKey) ++ ownership ++ uniques).filter(k => k.kind == ConstraintKind.Unique || k.kind == ConstraintKind.PrimaryKey)
+    val covering = ((pk +: tenantKey) ++ spaceKey ++ ownership ++ uniques).filter(k => k.kind == ConstraintKind.Unique || k.kind == ConstraintKind.PrimaryKey)
       .map(_.columns) ++ composite.map(_.columns)
     val fkIdx = (ownership ++ references).filter(_.kind == ConstraintKind.ForeignKey).map(_.columns)
       .filterNot(cols => leading(cols.last) || covering.exists(_.startsWith(cols)))
@@ -301,7 +321,7 @@ object Schema:
       .map((col, n) => IndexDef(if n.nonEmpty then n else name(t, col, "idx"), Vector(col)))
     val byLocale = for c <- e.data if c.localized && c.localeIndexed; l <- locales yield
       IndexDef(name(t, c.column, l.map(ch => if ch.isLetterOrDigit then ch.toLower else '_'), "idx"), Vector(localeKeyOf(c.column, l)))
-    val constraints = (pk +: tenantKey) ++ ownership ++ uniques ++ references ++ discCheck ++ checks
+    val constraints = (pk +: tenantKey) ++ spaceKey ++ ownership ++ uniques ++ references ++ discCheck ++ checks
     for (n, k) <- constraints.groupBy(_.name).view.mapValues(_.size) if k > 1 do
       throw new MappingException(s"$cls: two keys of $t are named $n")
     TableDef(t, e.descriptor.annotation[SchemaId].map(_.id), columns, constraints, fkIdx ++ asked ++ composite ++ byLocale, cls)
@@ -338,16 +358,24 @@ object Schema:
     val o      = l.owner
     val target = l.target
     val tenant = o.tenantScoped
+    val space  = o.spaceScoped
     val src    = l.path
+    val spaceCol = if space then Vector(ColumnDef(Statements.SpaceColumn, "uuid", nullable = false, None, None, s"$src (8.1.1)")) else Vector.empty
     val tenantCol = if tenant then Vector(ColumnDef(Statements.TenantColumn, "text", nullable = false, None, None, s"$src (8.1)")) else Vector.empty
-    val columns = tenantCol ++ Vector(ColumnDef(l.ownerColumn, "uuid", nullable = false, None, None, src)) ++
+    val columns = tenantCol ++ spaceCol ++ Vector(ColumnDef(l.ownerColumn, "uuid", nullable = false, None, None, src)) ++
       l.positionColumn.map(p => ColumnDef(p, "integer", nullable = false, None, None, src)) ++
       Vector(ColumnDef(l.targetColumn, "uuid", nullable = false, None, None, src))
-    def keyed(col: String, scoped: Boolean): Vector[String] = if tenant && scoped then Vector(Statements.TenantColumn, col) else Vector(col)
+    // the column of a space only where the aggregate has one (8.1.1): another link table may name its own so
+    if space && columns.count(_.name == Statements.SpaceColumn) > 1 then
+      throw new MappingException(s"$src: the link table $t needs its column ${Statements.SpaceColumn} for the space (8.1.1); name the owner's, the target's or the position column otherwise with @JoinTable or @OrderColumn")
+    def keyed(col: String, to: EntityMapping): Vector[String] =
+      if !tenant || !to.tenantScoped then Vector(col)
+      else if space && to.spaceScoped then Vector(Statements.TenantColumn, Statements.SpaceColumn, col)
+      else Vector(Statements.TenantColumn, col)
     val pk   = ConstraintDef(name(t, "pkey"), ConstraintKind.PrimaryKey,
       Vector(l.ownerColumn, l.positionColumn.getOrElse(l.targetColumn)), source = src)
-    val own  = ConstraintDef(name(t, l.ownerColumn, "fkey"), ConstraintKind.ForeignKey, keyed(l.ownerColumn, true), Some(o.table),
+    val own  = ConstraintDef(name(t, l.ownerColumn, "fkey"), ConstraintKind.ForeignKey, keyed(l.ownerColumn, o), Some(o.table),
       cascade = true, source = src)
-    val tgt  = ConstraintDef(name(t, l.targetColumn, "fkey"), ConstraintKind.ForeignKey, keyed(l.targetColumn, target.tenantScoped),
+    val tgt  = ConstraintDef(name(t, l.targetColumn, "fkey"), ConstraintKind.ForeignKey, keyed(l.targetColumn, target),
       Some(target.table), source = src)
-    TableDef(t, None, columns, Vector(pk, own, tgt), Vector(IndexDef(name(t, l.targetColumn, "idx"), keyed(l.targetColumn, target.tenantScoped))), src)
+    TableDef(t, None, columns, Vector(pk, own, tgt), Vector(IndexDef(name(t, l.targetColumn, "idx"), keyed(l.targetColumn, target))), src)

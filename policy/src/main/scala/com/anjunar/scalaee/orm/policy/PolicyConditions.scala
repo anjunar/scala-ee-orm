@@ -3,7 +3,7 @@ package com.anjunar.scalaee.orm.policy
 import scala.collection.mutable
 
 import com.anjunar.scalaee.orm.*
-import com.anjunar.scalaee.orm.core.{Codec, EntityMapping, Mapping}
+import com.anjunar.scalaee.orm.core.{Codec, EntityMapping, Mapping, Statements}
 import com.anjunar.scalaee.orm.core.Mapping.quote
 import com.anjunar.scalaee.property.path.PathStep
 import com.anjunar.scalaee.property.policy.{Condition, ReferenceSupport}
@@ -111,7 +111,7 @@ object PolicyConditions:
                     val t = m.mapping.of(target)
                     val a = b.alias("po")
                     val (inner, tpe) = ownerOf(b, t, a, more)
-                    (s"(select $inner from ${t.quotedTable} $a where $a.${t.id.quoted} = $alias.${col.quoted})", tpe)
+                    (s"(select $inner from ${t.quotedTable} $a where $a.${t.id.quoted} = $alias.${col.quoted}${ofSpace(t, a)})", tpe)
               case Some(_) if rest == List(PathStep.Member("id")) =>
                 (s"$alias.${col.quoted}", "uuid") // the reference's own id (`Ref.id`, 5.8): the foreign key
               case _ =>
@@ -124,12 +124,15 @@ object PolicyConditions:
                 val a    = b.alias("po")
                 val more = if rest.headOption.contains(PathStep.Member("get")) then rest.tail else rest // Option's get
                 val (inner, tpe) = ownerOf(b, e, a, more)
-                (s"(select $inner from ${e.quotedTable} $a where $a.${quote(c.ownerColumn)} = $alias.${m.id.quoted})", tpe)
+                (s"(select $inner from ${e.quotedTable} $a where $a.${quote(c.ownerColumn)} = $alias.${m.id.quoted}${ofSpace(e, a)})", tpe)
               case None =>
                 if m.columns.exists(_.name.startsWith(name + ".")) then ownerOf(b, m, alias, rest, via :+ n) // @Embedded
                 else fail(s"no mapped member $name")
       case Nil   => fail("ends at an entity, not at its id")
       case other => fail(s"${other.head} is not a step an owner path takes (policy 9.1)")
+
+  /** A subquery's row is of the session's space, where its aggregate has one (8.1.1). */
+  private def ofSpace(m: EntityMapping, alias: String): String = if m.spaceScoped then s" and ${Statements.inSpace(alias)}" else ""
 
   private def reference(c: Codec): Option[com.anjunar.scalaee.reflection.SymbolId] = c match
     case r: Codec.Reference => Some(r.target)

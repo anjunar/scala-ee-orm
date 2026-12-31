@@ -108,6 +108,20 @@ With several servers on one PostgreSQL database, `ChangeRelay(db, source)` on ea
 the live models of [Scala EE WebSocket](https://github.com/anjunar/scala-ee-websocket) a page in the browser shows the
 result, and only what differs is sent.
 
+From 2.1 on a tenant's data can be divided once more, one space for each member of a site, say:
+
+```scala
+@TenantScoped @SpaceScoped
+final class Page extends Root:
+  @Unique val slug = Property("")           // unique within a space
+
+db.sessionIn(SessionScope(tenant = Some("berlin"), space = Some(area))):
+  Session.current.query[Page].list          // this area's pages, and no statement reads another's
+
+db.sessionIn(SessionScope.everySpace("berlin")): // reads across them, writes nothing
+  Session.current.query[Page].select(p => tuple(p.space, count)).groupBy(_.space).list
+```
+
 ## Modules
 
 | Artifact | Contents |

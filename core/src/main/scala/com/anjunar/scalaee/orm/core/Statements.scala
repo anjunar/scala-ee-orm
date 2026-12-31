@@ -12,11 +12,13 @@ import com.anjunar.scalaee.orm.core.Mapping.quote
   */
 private[orm] final class PostgresStatements(val root: EntityMapping, locales: Seq[String] = Nil) extends AggregateStatements:
   require(root.isRoot && !root.isVariant)
-  import Statements.{Locale, Tenant}
+  import Statements.Locale
 
-  private val tenant = root.tenantScoped
-  private val tenantCol = quote(Statements.TenantColumn)
-  private def scoped(alias: String): String = if tenant then s" and $alias.$tenantCol = $Tenant" else ""
+  /** The columns of the aggregate's scope and what an insert writes there: its tenant (8.1), its space (8.1.1). */
+  private val scope: Seq[(String, String)] = Statements.scopeColumns(root)
+  private val scopeCols   = scope.map(_._1)
+  private val scopeValues = scope.map(_._2)
+  private def scoped(alias: String): String = Statements.inScope(root, alias).map(" and " + _).mkString
 
   /** A column's value in a row: a localized one in the session's locale, falling back through the database's (8.2). */
   private def value(alias: String, c: ColumnMapping): String =
@@ -45,7 +47,7 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
   private def index(c: CollectionMapping): Int = tree.indexWhere(_ eq c)
 
   /** The JSON row of an entity: its columns, then each owned to-one entity's row or NULL (4.2: read with its owner). */
-  private def row(alias: String, m: EntityMapping): String =
+  private def row(alias: String, m: EntityMapping, last: String = ""): String =
     val cols  = m.columns.map(c => if Codec.deferredOf(c.codec).isDefined then Statements.deferredRead(alias, m, c) else value(alias, c)) ++
       m.discriminatorColumn.map(d => s"$alias.${quote(d)}")
     val eager = m.eager.zipWithIndex.map { (c, k) =>
@@ -53,20 +55,23 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
       val e = c.element
       s"(select ${row(a, e)} from ${e.quotedTable} $a where $a.${quote(c.ownerColumn)} = $alias.${m.id.quoted})"
     }
-    (cols ++ eager).mkString("json_build_array(", ", ", ")")
+    (cols ++ eager).mkString("json_build_array(", ", ", s"$last)")
+
+  /** A root's row: with its space at the end where the session reads every one (8.1.1). */
+  private def rootRowOf(alias: String): String = row(alias, root, if root.spaceScoped then Statements.rowSpace(alias) else "")
 
   private def recordset(extra: Seq[String], columns: Seq[ColumnMapping]): String =
     (extra ++ columns.map(c => s"${c.quoted} ${if c.localized then "jsonb" else c.codec.sqlType}")).mkString("(", ", ", ")")
 
   /** The JSON row of a root at alias `r`, as `loadRoots` answers it (for queries, 7.3). */
-  val rootRow: String = row("r", root)
+  val rootRow: String = rootRowOf("r")
 
   /** The JSON row of a root at another alias (a joined source, 7.1). */
-  def rootRowAt(alias: String): String = if alias == "r" then rootRow else row(alias, root)
+  def rootRowAt(alias: String): String = if alias == "r" then rootRow else rootRowOf(alias)
 
   /** The roots with their columns and owned to-one entities, for `$1::uuid[]` (4.2: collections stay unloaded). */
   val loadRoots: String =
-    s"select ${row("r", root)}::text from ${root.quotedTable} r where r.${root.id.quoted} = any($$1::uuid[])${scoped("r")}"
+    s"select $rootRow::text from ${root.quotedTable} r where r.${root.id.quoted} = any($$1::uuid[])${scoped("r")}"
 
   /** The owner's table joined up to the root (alias `o0` the owner, the last alias the root). */
   private def chain(owner: EntityMapping): (String, String) =
@@ -136,8 +141,8 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
     val l      = links(j)
     val owners = ((if insert then None else Some(existingIds(l.owner))) ++ freshIds(l.owner, insert)).mkString(" union all ")
     val pos    = l.positionColumn.toSeq
-    val into   = (Seq(quote(l.ownerColumn), quote(l.targetColumn)) ++ pos.map(quote) ++ (if tenant then Seq(tenantCol) else Nil)).mkString(", ")
-    val sel    = (Seq("x.\"o\"", "x.\"t\"") ++ pos.map(_ => "x.\"p\"") ++ (if tenant then Seq(Tenant) else Nil)).mkString(", ")
+    val into   = (Seq(quote(l.ownerColumn), quote(l.targetColumn)) ++ pos.map(quote) ++ scopeCols).mkString(", ")
+    val sel    = (Seq("x.\"o\"", "x.\"t\"") ++ pos.map(_ => "x.\"p\"") ++ scopeValues).mkString(", ")
     s""", li_$j as (
        |  insert into ${l.quotedTable} ($into)
        |  select $sel from jsonb_to_recordset($$$param::jsonb) as x("o" uuid, "t" uuid, "p" int4)
@@ -214,9 +219,9 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
     val own  = quote(c.ownerColumn)
     val pos  = if c.ordered then Seq("\"position\"") else Nil
     val dc   = e.discriminatorColumn.map(quote).toSeq
-    val into = (ec.map(_.quoted) ++ Seq(own) ++ pos ++ dc ++ (if tenant then Seq(tenantCol) else Nil)).mkString(", ")
+    val into = (ec.map(_.quoted) ++ Seq(own) ++ pos ++ dc ++ scopeCols).mkString(", ")
     val sel  = (ec.map(inserted) ++ Seq("x.\"__owner\"") ++ pos.map("x." + _) ++ dc.map("x." + _) ++
-      (if tenant then Seq(Tenant) else Nil)).mkString(", ")
+      scopeValues).mkString(", ")
     val rs   = recordset(pos.map(_ + " int4") ++ disc(e) :+ "\"__owner\" uuid", ec)
     s""", i_${index(c)} as (
        |  insert into ${e.quotedTable} ($into)
@@ -228,14 +233,14 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
 
   /** A new aggregate (5.2): the root and every element at every level, in one statement; foreign keys are checked at
     * its end. Parameters: the roots, then the new elements of each collection of the tree. A tenant-scoped aggregate's
-    * rows get the session's tenant (8.1); a hierarchy's rows their discriminator (3.5).
+    * rows get the session's tenant (8.1), a space-scoped one's its space (8.1.1); a hierarchy's rows their
+    * discriminator (3.5).
     */
   val insert: String =
     val r    = root
     val dc   = r.discriminatorColumn.map(quote).toSeq
-    val tc   = if tenant then Seq(tenantCol) else Nil
-    val cols = Seq(r.id.quoted, r.version.get.quoted) ++ dc ++ tc ++ r.written.map(_.quoted)
-    val vals = Seq(s"x.${r.id.quoted}", "0") ++ dc.map("x." + _) ++ (if tenant then Seq(Tenant) else Nil) ++ r.written.map(inserted)
+    val cols = Seq(r.id.quoted, r.version.get.quoted) ++ dc ++ scopeCols ++ r.written.map(_.quoted)
+    val vals = Seq(s"x.${r.id.quoted}", "0") ++ dc.map("x." + _) ++ scopeValues ++ r.written.map(inserted)
     val b    = new StringBuilder
     b.append(s"with i_root as (\n  insert into ${r.quotedTable} (${cols.mkString(", ")})\n")
     b.append(s"  select ${vals.mkString(", ")}\n")
@@ -253,7 +258,7 @@ private[orm] final class PostgresStatements(val root: EntityMapping, locales: Se
     * guard found no row (stale). Parameters: the roots, then per collection of the tree the deleted, the updated and
     * the inserted elements; the assertion raises SQLSTATE 22004 and undoes everything when a root of `$1` was not
     * guarded or a child statement touched another number of rows than the diff named. The guard is also the tenant's
-    * (8.1): the owned rows are reached through it.
+    * (8.1) and the space's (8.1.1): the owned rows are reached through it.
     */
   val update: String =
     val r = root
@@ -336,6 +341,43 @@ object Statements:
   final val Locale = "__ORM_LOCALE__"
   /** The tenant column of a tenant-scoped table (8.1). */
   final val TenantColumn = "tenant"
+  /** Stands for the session's space (2.1, 8.1.1), bound after the tenant and the locale. */
+  final val Space = "__ORM_SPACE__"
+  /** The space column of a space-scoped table (8.1.1), a `uuid`. */
+  final val SpaceColumn = "space"
+
+  /** Stands for the condition that the row `alias` is of the session's space (8.1.1): `alias."space" = <the space>`, or
+    * nothing to meet where the session reads every space of its tenant. So a statement's text is one for both, and
+    * only this condition ever goes; the tenant's stays.
+    */
+  def inSpace(alias: String): String = s"$inSpaceMark$alias]__"
+  private[orm] final val inSpaceMark = "__ORM_IN_SPACE["
+  private val InSpace = """__ORM_IN_SPACE\[(.*?)\]__""".r
+
+  /** Stands for the last value of a root's row (8.1.1): its space, where the session reads every one; else nothing. */
+  def rowSpace(alias: String): String = s"$rowSpaceMark$alias]__"
+  private final val rowSpaceMark = "__ORM_ROW_SPACE["
+  private val RowSpace = """__ORM_ROW_SPACE\[(.*?)\]__""".r
+
+  /** The conditions that a row of `m`'s table at `alias` is of the session's tenant (8.1) and space (8.1.1). */
+  def inScope(m: EntityMapping, alias: String): Seq[String] =
+    (if m.tenantScoped then Seq(s"$alias.${quote(TenantColumn)} = $Tenant") else Nil) ++
+      (if m.spaceScoped then Seq(inSpace(alias)) else Nil)
+
+  /** The columns every table of `m`'s aggregate has for its tenant and its space, with what an insert writes there. */
+  def scopeColumns(m: EntityMapping): Seq[(String, String)] =
+    (if m.tenantScoped then Seq(quote(TenantColumn) -> Tenant) else Nil) ++
+      (if m.spaceScoped then Seq(quote(SpaceColumn) -> Space) else Nil)
+
+  /** `sql` for a session of one space, or for one that reads every space of its tenant (8.1.1). */
+  def spaced(sql: String, everySpace: Boolean): String =
+    if !sql.contains(inSpaceMark) && !sql.contains(rowSpaceMark) then sql
+    else
+      val column    = quote(SpaceColumn)
+      val condition = InSpace.replaceAllIn(sql, m =>
+        java.util.regex.Matcher.quoteReplacement(if everySpace then "true" else s"${m.group(1)}.$column = $Space"))
+      RowSpace.replaceAllIn(condition, m =>
+        java.util.regex.Matcher.quoteReplacement(if everySpace then s", ${m.group(1)}.$column" else ""))
 
   /** A localized column read in the session's exact locale, then in `languages` in turn, then in the first language
     * the value has in key order (8.2, D-I3). */
