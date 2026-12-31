@@ -1,6 +1,6 @@
 # Scala EE ORM — Architecture
 
-**Draft 0.80 · 31 December 2026 · 2.1.0**
+**Draft 0.80 · 31 December 2026 · 2.1.0 is released; `master` is 2.2 in development**
 
 Scala EE ORM maps aggregates of property-based Scala 3 classes to PostgreSQL 15 or later. An ordinary graph load, a
 changed aggregate save, a delete or a query takes **one atomic SQL statement and one round trip**. An unchanged
